@@ -123,6 +123,12 @@ def _kernel_start_matches_ps():
         return False
 
 
+def born_field(pid):
+    """offload_host.born_field: the start a record keeps beside its text, which no time zone changes."""
+    from . import offload_host
+    return offload_host.born_field(pid)
+
+
 def process_start(pid):
     """When pid started, as `ps -o lstart=` prints it, or None when no such process runs.
 
@@ -172,7 +178,8 @@ def kernel_start(pid):
 
 def running(record):
     """Whether the process a guard owner or queued request recorded still runs as itself."""
-    if process_start(record["pid"]) != record.get("start"):
+    from . import offload_host
+    if offload_host.same_process(record, process_start(record["pid"])) is False:
         return False
     try:
         os.kill(record["pid"], 0)
@@ -192,7 +199,8 @@ def guard_path(environment):
 FIELDS, LATER = {"pid": int, "start": str, "label": str, "exclusive": bool}, {"model": bool, "admitted": str, "uncertain": bool,
                                                                                 "wholeHost": bool, "width": int, "origin": dict,
                                                                                 "directory": str, "progressRun": str,
-                                                                                "limitEndsAt": str, "unmovedSeconds": int, "asleep": float}
+                                                                                "limitEndsAt": str, "unmovedSeconds": int, "asleep": float,
+                                                                                "born": int}
 # Where work that asks for admission comes from, as JSON: another Mac's runs of a dispatch read it from the Mac that
 # sent them (remote.dispatch), since their own checkout is a copy that names no session (work_origin).
 ORIGIN = "QUEUEKEEPER_ADMISSION_ORIGIN"
@@ -268,6 +276,17 @@ def withdrawal_owner():
     except (OSError, subprocess.SubprocessError):
         return {}
     return {"shellSession": session, "sessionStart": start} if start else {}
+
+
+def same_owner(stored, owner):
+    """Whether the withdrawal owner a request names is this one (withdrawal_owner): the same, but for a shell
+    session whose leader's start reads in another zone than it did (offload_host.same_start). The record keeps no
+    more than older versions compare whole."""
+    if stored == owner: return True
+    if not (isinstance(stored, dict) and isinstance(owner, dict) and "shellSession" in owner
+            and {**stored, "sessionStart": None} == {**owner, "sessionStart": None}): return False
+    from . import offload_host
+    return offload_host.same_start(stored.get("sessionStart"), owner.get("sessionStart")) is not False
 
 
 # The longest path a guard entry names for where its work runs (work_place); a longer one is left out, not cut.
@@ -844,7 +863,8 @@ def inherited(exclusive=False, model=False):
         owner = owners.get(next(iter(nonces)))
         if not owner or owner.get("uncertain"):
             raise ValueError("Admission owner has no active guard")
-        if process_start(owner["pid"]) != owner.get("start"):
+        from . import offload_host
+        if offload_host.same_process(owner, process_start(owner["pid"])) is False:
             raise ValueError("Admission owner identity changed")
         if any(bool(token.get(kind)) != bool(owner.get(kind)) for kind in ["exclusive", "model"]):
             raise ValueError("Admission capability differs from its owner")
@@ -900,7 +920,8 @@ def queued_alive(record):
         raise ValueError("invalid queued process identity")
     start = process_start(pid)
     if start is not None:
-        return start == record["start"]
+        from . import offload_host
+        return offload_host.same_process(record, start) is not False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -962,7 +983,8 @@ def withdrawal_requested(directory, request, identity):
     start = process_start(os.getpid())
     if start is None:
         raise RuntimeError("cannot verify the accepted admission withdrawal's process; nothing may run")
-    return receipt.get("start") == start
+    from . import offload_host
+    return offload_host.same_process(receipt, start) is not False
 
 
 def record_queue(queue, waiters):
@@ -1111,7 +1133,7 @@ class Place:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = queued_requests(directory / QUEUE)
             waiters.append({"identity": self.identity, "request": self.request, "pid": os.getpid(),
-                            "start": start, "label": label[:LABEL_LIMIT], "queuedAt": self.started,
+                            "start": start, **born_field(os.getpid()), "label": label[:LABEL_LIMIT], "queuedAt": self.started,
                             "seen": 0, "ordinary": True, "withdrawOwner": owner,
                             **({"origin": origin} if origin else {})})
             record_queue(directory / QUEUE, waiters)
@@ -1496,7 +1518,8 @@ class Admission:
                     self.withdraw_owner = withdrawal_owner()
             waited = now - self.started
             record = {"schemaVersion": WAIT_SCHEMA, "identity": self.queued_as, "request": self.request,
-                      "pid": os.getpid(), "start": self.owner_start, "label": self.label[:LABEL_LIMIT],
+                      "pid": os.getpid(), "start": self.owner_start, **born_field(os.getpid()),
+                      "label": self.label[:LABEL_LIMIT],
                       "queueKind": self.queue_kind, **({"width": self.wide} if self.wide else {}),
                       "model": self.model, "queuedAt": self.ordered, "startedAt": time.time() - waited,
                       "sampledAt": time.time(), "waited": round(waited, 3), "refusal": self.refusal,
@@ -2098,7 +2121,7 @@ class Admission:
                 born = process_start(os.getpid())
                 if born is None:
                     raise RuntimeError("Cannot establish the admission owner's process identity")
-                mine = {"identity": self.queued_as, "pid": os.getpid(), "start": born,
+                mine = {"identity": self.queued_as, "pid": os.getpid(), "start": born, **born_field(os.getpid()),
                         "label": self.label[:LABEL_LIMIT], "queuedAt": self.ordered,
                         **({"gateId": self.gate_id} if self.gate_id else {}),
                         # A wide lane's record says whole-host too, so that an older toolkit, which reads a record that
@@ -2250,7 +2273,8 @@ class Admission:
                 # just as a kill before this publication must leave no reservation to recover (#315, #336).
                 self._open_record(born)
                 self.asleep_began = asleep_reading().get("asleep")
-                state["owners"][self.identity] = {"pid": os.getpid(), "start": born, "label": self.label,
+                state["owners"][self.identity] = {"pid": os.getpid(), "start": born, **born_field(os.getpid()),
+                                                   "label": self.label,
                                                    "exclusive": self.exclusive, "model": self.model,
                                                    "admitted": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                                    **({"limitEndsAt": self._limit_ends()} if self.limit else {}),
@@ -2468,7 +2492,8 @@ class Admission:
             while parent > 1 and parent in listed and len(ancestors) < 64:
                 ancestors.append([parent, listed[parent][1]])
                 parent = listed[parent][0]
-            line = {"admission": self.identity, "owner": [os.getpid(), born], "group": os.getpgid(0),
+            line = {"admission": self.identity, "owner": [os.getpid(), born], **born_field(os.getpid()),
+                    "group": os.getpgid(0),
                     "session": os.getsid(0), "ancestors": ancestors, "supervised": self.supervised}
             publish_guard(self.process_record, line)
         except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -3125,7 +3150,8 @@ def entry_age(owner):
     try: return f"admitted {duration(max(0, time.time() - datetime.fromisoformat(owner['admitted']).timestamp()))} ago"
     except (KeyError, TypeError, ValueError): pass
     try:
-        began = time.mktime(time.strptime(" ".join(owner["start"].split()), "%a %b %d %H:%M:%S %Y"))
+        began = owner["born"] if type(owner.get("born")) is int else \
+            time.mktime(time.strptime(" ".join(owner["start"].split()), "%a %b %d %H:%M:%S %Y"))
         return f"its owner started {duration(max(0, time.time() - began))} ago"
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return "admitted at an unknown time"
@@ -3143,6 +3169,11 @@ def liveness(owner):
     try: os.kill(pid, 0)
     except ProcessLookupError: return "ended", f"its PID {pid} is gone"
     except PermissionError: pass
+    from . import offload_host
+    born = offload_host.stated_birth(owner.get("born"), owner.get("start"))
+    now = None if born is None else offload_host.born_of(pid)
+    if now == born and now is not None: return "running", None
+    if now is not None: return "ended", f"its PID {pid} runs another process, started {start_now(pid)}"
     try:
         listed = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True,
                                 timeout=ENDED_PS_SECONDS, stdin=subprocess.DEVNULL)
@@ -3157,7 +3188,7 @@ def liveness(owner):
         except OSError as error: return "unknown", f"{failed}, and the kernel could not say: {error}"
         if start is None: return "ended", f"its PID {pid} is gone"
         start = " ".join(start.split())
-    if start != " ".join(str(owner["start"]).split()):
+    if offload_host.same_start(str(owner["start"]), start) is False:
         return "ended", f"its PID {pid} runs another process, started {start}"
     return "running", None
 
@@ -3190,6 +3221,19 @@ def start_now(pid):
     except (OSError, subprocess.SubprocessError): return ""
 
 
+def started_by(start, admitted):
+    """A moment no later than the process of start had started, in seconds since the epoch, or None: its start read
+    in this zone, but no later than admitted, when the record of its admission was made, since a start written in a
+    zone to the east reads as later than it was (vocaro/queuekeeper#667). admitted is seconds, or an entry's text."""
+    from queuekeeper.processes import birth_time
+    began = birth_time(start)
+    if isinstance(admitted, str):
+        try: admitted = datetime.fromisoformat(admitted).timestamp()
+        except ValueError: admitted = None
+    if began is None or not isinstance(admitted, (int, float)): return began
+    return min(began, int(admitted))
+
+
 def held_processes(guard, identity, entry, start_of=None):
     """{PID: start} of an entry's owner and of every process its process record names, each as recorded: what is
     left of a holder, if anything, is among them and below them. A line that cannot be read is passed over.
@@ -3199,8 +3243,12 @@ def held_processes(guard, identity, entry, start_of=None):
     between the owner's and the record's last write, in whole seconds: the root was the owner's unreaped child when
     that line was written, so its PID could go to another process only after the owner ended, after that write. A
     root the bounds do not prove the command's is passed over (vocaro/queuekeeper#176)."""
+    from queuekeeper import offload_host
     from queuekeeper.processes import birth_time
+    born = offload_host.stated_birth(entry.get("born"), entry["start"])
     found = {entry["pid"]: collapsed(entry["start"])}
+    # A process born at another moment took the owner's PID, whatever its start reads as.
+    if born is not None and offload_host.born_of(entry["pid"]) not in (None, born): del found[entry["pid"]]
     path = record_path(guard, identity) if re.fullmatch(r"[0-9a-f]{32}", identity) else None
     try:
         lines = path.read_bytes().splitlines() if path is not None else []
@@ -3217,11 +3265,12 @@ def held_processes(guard, identity, entry, start_of=None):
             if isinstance(item, list) and len(item) == 2 and type(item[0]) is int and item[0] > 1 \
                     and isinstance(item[1], str):
                 found.setdefault(item[0], collapsed(item[1]))
-    owner = birth_time(entry["start"])
+    owner = born if born is not None else started_by(entry["start"], entry.get("admitted"))
     for root in sorted(roots - found.keys()) if owner is not None and written is not None else []:
         start = (start_of or start_now)(root)
-        born = birth_time(start) if start else None
-        if born is not None and owner <= born <= written:
+        began = None
+        if start: began = (born is not None and offload_host.born_of(root)) or birth_time(start)
+        if began is not None and owner <= began <= written:
             found[root] = start
     return found
 
@@ -3256,9 +3305,15 @@ def stop_holder(guard, identity, entry, condition, *, listing=None, start_of=Non
         try: return listing()
         except (OSError, subprocess.SubprocessError, ValueError): return None
 
+    from . import offload_host
     mine = lineage(listed())
-    known = {pid: start for pid, start in held_processes(guard, identity, entry, start_of).items()
-             if pid > 1 and pid not in mine and start and start_of(pid) == start}
+    known, elsewhere = {}, []
+    for pid, start in held_processes(guard, identity, entry, start_of).items():
+        if pid <= 1 or pid in mine or not start: continue
+        now = start_of(pid)
+        if now == start: known[pid] = start
+        # Likely the holder's, read in another zone: named for a person, and not signaled on a guess.
+        elif now and offload_host.same_start(start, now) is None: elsewhere.append(pid)
     signals = {}
 
     def sweep(number):
@@ -3293,7 +3348,9 @@ def stop_holder(guard, identity, entry, condition, *, listing=None, start_of=Non
             alive = {pid for pid in alive if start_of(pid) == known[pid]}
     return {"signaled": [{"pid": pid, "start": start, "signals": sent} for (pid, start), sent in sorted(signals.items())
                           if sent],
-            "survived": sorted(alive)}
+            "survived": sorted(alive),
+            **({"unsignaled": f"PID {', '.join(map(str, sorted(elsewhere)))} still runs and may be its own: its start "
+                              "was recorded in another time zone, so it was not signaled"} if elsewhere else {})}
 
 
 def free_locks(directory, maximum, identity):
@@ -3354,6 +3411,7 @@ def reclaimed_words(line):
     """What a `reclaimed` line says, for admission's own message: the holder, why and what was signaled."""
     signaled = line.get("signaled") or []
     stopped = ("; signaled " + ", ".join(f"PID {item['pid']} ({' then '.join(item['signals'])})" for item in signaled)
+               + (f"; {line['unsignaled']}" if line.get("unsignaled") else "")
                if signaled else f"; {line['unsignaled']}" if line.get("unsignaled") else
                "; nothing of it still ran to signal")
     survived = f"; still running after SIGKILL: PID {', '.join(map(str, line['survived']))}" if line.get("survived") else ""
@@ -3391,18 +3449,20 @@ def owner_survivors(admission):
 
     It errs toward keeping the entry: work started after the owner by a sibling in the same group, such as another
     lane its shell started beside it, keeps it too until that work ends (#315)."""
+    from queuekeeper import offload_host
     from queuekeeper.processes import birth_time, session, snapshot
     pid, start = admission["owner"]
     group, sid = admission["group"], admission["session"]
     spaces = {group} | ({sid} if sid == group else set())
-    born = birth_time(start)
-    ancestors = {(ancestor, " ".join(began.split())) for ancestor, began in admission["ancestors"]}
+    stated = offload_host.stated_birth(admission.get("born"), start)
+    born = stated if stated is not None else started_by(start, admission.get("admitted"))
+    ancestors = dict(admission["ancestors"])
     current, left = snapshot(), {}
     for other, (parent, other_group, began) in current.items():
         if other in spaces or other == pid or other == os.getpid() or parent == os.getpid() \
-                or (other, " ".join(began.split())) in ancestors:
+                or offload_host.same_start(ancestors.get(other), began) is not False:
             continue
-        birth = birth_time(began)
+        birth = (stated is not None and offload_host.born_of(other)) or birth_time(began)
         if born is not None and birth is not None and birth < born:
             continue
         if other_group in spaces:
@@ -3411,6 +3471,12 @@ def owner_survivors(admission):
             left[other] = f"in its owner's session {sid}, started since its owner"
     # Its group, and its session when the group leads it, are checked: two, though one ID names both.
     return left, 2 if sid == group else 1
+
+
+def made(path):
+    """When a process record was made, with its admission, in seconds since the epoch, or None where unknown."""
+    try: return getattr(path.stat(), "st_birthtime", None)
+    except OSError: return None
 
 
 def census(path):
@@ -3428,6 +3494,7 @@ def census(path):
     live process's PID (#26) or a process born after the last recorded close of the space (#244).
     A command the record settled was confirmed ended by its own supervision.
     """
+    from queuekeeper import offload_host
     from queuekeeper.processes import snapshot, survivors
     commands, admission = {}, None
     with path.open("rb") as stream:
@@ -3435,7 +3502,7 @@ def census(path):
             try:
                 line = json.loads(text)
                 if isinstance(line, dict) and "admission" in line and "command" not in line:
-                    admission = opening(line)
+                    admission = {"admitted": made(path), **opening(line)}
                     continue
                 if not isinstance(line["command"], str) or not isinstance(line.get("argv", []), list):
                     raise TypeError("an unexpected value")
@@ -3476,7 +3543,7 @@ def census(path):
     spaces, unclosed, closed = set(), set(), {}
     for command in unsettled:
         for pid, start in command["processes"]:
-            if pid in current and " ".join(current[pid][2].split()) == " ".join(start.split()):
+            if pid in current and offload_host.same_start(start, current[pid][2]) is not False:
                 left[pid] = "a recorded process, still running"
         if command["root"] in current and all(pid != command["root"] for pid, _start in command["processes"]):
             left.setdefault(command["root"], "its command's PID, whose start the record never saw, is in use")
@@ -3631,6 +3698,7 @@ def remaining(path, entry):
     group or session, or, without an admission line, in a group or session the owner led. Without a record, an
     owner that led neither, as one a shell started in the shell's own group, leaves nothing here to check: that is
     the check by hand `qk admissions remove` asks for (#315)."""
+    from queuekeeper import offload_host
     from queuekeeper.processes import snapshot, survivors
     admission, processes, spaces = None, set(), set()
     if path is not None and path.is_file():
@@ -3641,7 +3709,7 @@ def remaining(path, entry):
                 if not isinstance(line, dict):
                     continue
                 if "admission" in line and "command" not in line:
-                    with contextlib.suppress(ValueError): admission = opening(line)
+                    with contextlib.suppress(ValueError): admission = {"admitted": made(path), **opening(line)}
                     continue
                 listed = line.get("processes")
                 for item in listed if isinstance(listed, list) else []:
@@ -3653,11 +3721,11 @@ def remaining(path, entry):
                     spaces.add(line["root"])
     if admission is None:
         admission = {"owner": [entry["pid"], entry["start"]], "group": entry["pid"], "session": entry["pid"],
-                     "ancestors": []}
+                     "ancestors": [], "born": entry.get("born"), "admitted": entry.get("admitted")}
     left, _checked = owner_survivors(admission)
     current = snapshot()
     for pid, start in processes:
-        if pid in current and " ".join(current[pid][2].split()) == start:
+        if pid in current and offload_host.same_start(start, current[pid][2]) is not False:
             left[pid] = "a recorded process, still running"
     for pid, group, sid in survivors(spaces):
         left.setdefault(pid, f"group {group}, session {sid}")
@@ -3782,12 +3850,14 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
         if record is not None:
             agreed = (isinstance(record, dict) and record.get("schemaVersion") == WAIT_SCHEMA
                       and record.get("request") == request and record.get("identity") == waiter.get("identity")
-                      and record.get("pid") == pid and record.get("start") == start)
+                      and record.get("pid") == pid
+                      and offload_host.same_start(record.get("start"), start) is not False
+                      and record.get("born") == waiter.get("born"))
             stored = record.get("withdrawOwner") if agreed else None
         else:
             agreed, stored = True, waiter.get("withdrawOwner")
         if (not agreed or type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start
-                or process_start(pid) != start):
+                or offload_host.same_process(waiter, process_start(pid)) is False):
             out(f"Cannot verify admission request {request} is still waiting. Nothing was changed.")
             return 1
         owner = withdrawal_owner()
@@ -3801,7 +3871,7 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
                                     or record.get("withdrawDispatch") != dispatch):
             out(f"Admission request {request} is not bound to this dispatch. Nothing was changed.")
             return 1
-        if session is None and (not owner or stored != owner):
+        if session is None and (not owner or not same_owner(stored, owner)):
             out(f"Admission request {request} is not owned by this session or cannot be withdrawn here. "
                 "Nothing was changed.")
             return 1
@@ -3817,7 +3887,8 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
             from . import remote
             return remote.withdraw_dispatch(journal, out=out)
         receipt = {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
-                   "pid": pid, "start": start, "withdrawOwner": stored}
+                   "pid": pid, "start": start, "withdrawOwner": stored,
+                   **({"born": waiter["born"]} if type(waiter.get("born")) is int else {})}
         if session is not None:
             # Publish the binding receipt itself in durable state. The pending admission checks it directly,
             # so there is no interval in which recovery could report success without a binding cancellation.
