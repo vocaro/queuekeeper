@@ -73,7 +73,7 @@ class Session:
 
     def check(self):
         entry = self.lease()
-        if self.backend is not None and reservations.process_start(self.backend.pid) != self.start:
+        if self.backend is not None and not reservations.runs(self.backend.pid, self.start):
             raise Unavailable("the creator's Finder process has ended or been replaced")
         if self.problem: raise Unavailable(self.problem)
         return entry

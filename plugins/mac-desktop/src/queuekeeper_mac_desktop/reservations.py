@@ -132,7 +132,7 @@ def moment(value):
 
 def condition(entry):
     """released, held, active, orphan or uncertain. Reading a condition never changes an entry."""
-    return offload_host.reservation_condition(entry, lambda pid, start: "active" if process_start(pid) == start else "orphan")
+    return offload_host.reservation_condition(entry, lambda pid, start: "active" if runs(pid, start) else "orphan")
 
 
 def identity(entry):
@@ -234,10 +234,16 @@ def window_wait(name, window, measured=None, *, budget=None):
     return waiting
 
 
+def runs(pid, start):
+    """Whether the process a record names by pid and start may still run as itself. A start read in another time zone
+    than it was recorded in counts (offload_host.same_start): a holder kept does no harm."""
+    return offload_host.same_start(start, process_start(pid)) is not False
+
+
 def running(entry):
     """The processes an entry records as its own that still run with their recorded start."""
     return [item for item in entry.get("ownedProcesses", [])
-            if isinstance(item, dict) and item.get("start") and process_start(item.get("pid")) == item["start"]]
+            if isinstance(item, dict) and item.get("start") and runs(item.get("pid"), item["start"])]
 
 
 def carriers(owner):
@@ -296,7 +302,7 @@ def abandoned(entry):
         if recovering(entry) is not None:
             return f"process {claim.get('pid')} is recovering it"
         return f"its automatic recovery by process {claim.get('pid')} ended without a result"
-    if process_start(pid) == start:
+    if runs(pid, start):
         return f"its run's process {pid} still runs"
     alive = running(entry)
     if alive:
@@ -315,7 +321,7 @@ def recovering(entry):
     if not isinstance(claim, dict) or claim.get("failed") or tuple(claim.get("identity") or ()) != identity(entry):
         return None
     pid, start = claim.get("pid"), claim.get("start")
-    return pid if type(pid) is int and pid > 0 and isinstance(start, str) and process_start(pid) == start else None
+    return pid if type(pid) is int and pid > 0 and isinstance(start, str) and runs(pid, start) else None
 
 
 def waiting(record, key):
@@ -327,7 +333,7 @@ def waiting(record, key):
         # foreground report uses the same census and PID/start identity.
         listed = offload_host.census([item["pid"] for item in candidates])
         return [item for item in candidates if offload_host.process_state(item, listed) != "ended"]
-    return [item for item in candidates if process_start(item["pid"]) == item["start"]]
+    return [item for item in candidates if runs(item["pid"], item["start"])]
 
 
 def require_owner(key, entry, owner):
@@ -539,7 +545,7 @@ class Record:
 
         def change(current, _record):
             _require_foreground(owner, current)
-            if process_start(pid) != start:
+            if not runs(pid, start):
                 raise Refused(f"the application at PID {pid} no longer has the recorded process start")
             windows = current.get("openedWindows", [])
             if window not in windows:

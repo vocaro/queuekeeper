@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 
-from . import copies, git_state
+from . import copies, git_state, offload_host
 
 FOLDER = "queuekeeper-restartable"
 POLL = 5.0  # seconds between the watcher's readings of the checkout's HEAD
@@ -89,7 +89,8 @@ def passed(checkout):
         try: record = json.loads(path.read_text())
         except (OSError, ValueError): record = None
         pid = record.get("pid") if isinstance(record, dict) else None
-        if isinstance(pid, int) and record.get("started") and started(pid) == record["started"]:
+        if isinstance(pid, int) and record.get("started") \
+                and offload_host.same_start(record["started"], started(pid)) is not False:
             found[pid] = str(record.get("what") or "a restartable process")
             continue
         try: path.unlink()

@@ -1331,7 +1331,7 @@ class Pool(Holds):
             holder = entry.get(device_record.HOLDER)
             if isinstance(holder, dict) and isinstance(holder.get("pid"), int) and holder.get("start") is not None:
                 try:
-                    running = process_start(holder["pid"]) == holder["start"]
+                    running = offload_host.same_start(holder["start"], process_start(holder["pid"])) is not False
                 except OSError as error:
                     kept.append((key, shown, f"whether its holder process {holder['pid']} runs is unknown: {error}"))
                     continue

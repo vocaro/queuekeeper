@@ -367,8 +367,8 @@ def _slot(purpose, *, timeout, expected, record, poll, ready, said, again, acqui
             # An uncertain entry whose run still runs is that run's to put right as it ends (the Apple plugin's VoiceOver
             # guard restores over its session's unverified restoration), and one being recovered is about to be free:
             # both are waited for like any holder.
-            live = entry.get("activeRun") and reservations.process_start(entry.get("hostProcessIdentifier")) \
-                == entry.get("hostProcessStart") and entry.get("hostProcessStart") is not None
+            live = entry.get("activeRun") and entry.get("hostProcessStart") is not None \
+                and reservations.runs(entry.get("hostProcessIdentifier"), entry.get("hostProcessStart"))
             if state in ("orphan", "uncertain") and not live and reservations.recovering(entry) is None:
                 # A run whose work has stopped is recovered by the next one, which then takes the foreground.
                 why = recover(entry, record=record, said=said)

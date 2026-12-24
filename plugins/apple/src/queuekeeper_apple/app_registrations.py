@@ -151,7 +151,7 @@ def live(entry, table):
     """Whether a journal's run still runs. Only a PID gone, or one with another start, shows it does not."""
     pid, start = entry.get("pid"), entry.get("start")
     if type(pid) is not int or pid not in table: return type(pid) is not int
-    return not isinstance(start, str) or " ".join(start.split()) == table[pid]["start"]
+    return not isinstance(start, str) or offload_host.same_start(start, table[pid]["start"]) is not False
 
 
 def hold(folder, table, others, own):

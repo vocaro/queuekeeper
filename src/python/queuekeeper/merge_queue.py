@@ -800,7 +800,8 @@ def pushing_start(pid):
 
 def push_runs(attempt):
     """Whether the git push of attempt, one of a push's records (Worker.pushing), still runs as itself."""
-    return bool(attempt.get("pid") and attempt.get("start")) and pushing_start(attempt["pid"]) == attempt["start"]
+    if not (attempt.get("pid") and attempt.get("start")): return False
+    return offload_host.same_start(attempt["start"], pushing_start(attempt["pid"])) is not False
 
 
 def pushes_of(entry):

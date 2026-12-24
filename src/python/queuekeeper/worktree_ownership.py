@@ -190,7 +190,8 @@ def maker_state(record):
         except ProcessLookupError: return "ended"
         except OSError: pass
         return "unknown"
-    return "running" if collapsed(now) == collapsed(start) else "ended"
+    # A start read in another zone keeps the worktree (offload_host.same_start).
+    return "ended" if offload_host.same_start(start, now) is False else "running"
 
 
 def unlanded(root, head, git=run_git):

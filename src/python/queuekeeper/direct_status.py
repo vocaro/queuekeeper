@@ -8,7 +8,7 @@ import re
 import time
 import uuid
 
-from . import lane_progress
+from . import lane_progress, offload_host
 
 ACTIVE = ContextVar("direct_lane_status", default=None)
 RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -72,7 +72,8 @@ def records(root, lane, run_id=None):
                 observed.append(found)
     except OSError: pass
     live = lane_progress.starts([found["pid"] for found in observed])
-    return [found for found in observed if live.get(found["pid"]) == found["processStart"]]
+    return [found for found in observed
+            if offload_host.same_start(found["processStart"], live.get(found["pid"])) is not False]
 
 
 def show(root, lane, run_id=None):
