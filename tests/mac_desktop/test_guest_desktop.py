@@ -33,7 +33,7 @@ class GuestDesktop(unittest.TestCase):
         for change in (dict(unlocked=False), dict(awake=False), dict(active=False), dict(standard=False),
                        dict(uid=502), dict(consoleUid=502), dict(virtual=False), dict(width=800),
                        dict(frame=1), dict(displayAssertion=False), dict(held=False), dict(lease='stale'),
-                       dict(notificationsSuppressed=False), dict(session='parent'), dict(guarded=False),
+                       dict(notificationsAbsent=False), dict(session='parent'), dict(guarded=False),
                        dict(frontmostPid=78), dict(windowPid=78), dict(automationPid=None), dict(axPid=80),
                        dict(runnerSha256='b' * 64), dict(capturePid=13), dict(grants=[]), dict(captureFrame=1),
                        dict(captureSource='offscreen'), dict(rgb=wire.bytes_out(bytes(768))), dict(challenge='replay')):
@@ -47,7 +47,7 @@ class GuestDesktop(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 Login(fault='read', **{key: value}).run()
         for change in (dict(voiceOver=True), dict(voiceRestored=False), dict(released=False),
-                       dict(remaining=['fixture']), dict(fixtureAbsent=False), dict(notificationsRestored=False), dict(unrelatedChanges=True)):
+                       dict(remaining=['fixture']), dict(fixtureAbsent=False), dict(unrelatedChanges=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Login(fault='restore', **change).run()
 

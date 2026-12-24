@@ -37,7 +37,7 @@ class Login:
         reply = {key: request[key] for key in ('protocol', 'lease', 'attempt', 'challenge', 'operation')}
         if 'fixture' in request: reply['fixture'] = request['fixture']
         reply.update(held=True, exclusive=True, active=True, unlocked=True, awake=True, virtual=True,
-                     displayAssertion=True, guarded=True, notificationsSuppressed=True, uninterrupted=True,
+                     displayAssertion=True, guarded=True, notificationsAbsent=True, uninterrupted=True,
                      uid=501, consoleUid=501, dedicated=True, standard=True, width=1440, height=900,
                      runnerSha256='a' * 64, runnerPath='/qk-guest', context='console', grants=self.recipe['guiGrants'],
                      session='guest-login', frame=frame, voiceOver=False, runnerPid=12,
@@ -75,7 +75,7 @@ class Login:
             reply.update(workloadChallenge=self.work['challenge'], loginSession='guest-login', quiescent=True, exitCode=0)
         if restoring:
             reply.update(fixtureAbsent=True, library=dict(source='Books', signedIn=False, iCloudSync=False, items=[]),
-                         quiescent=True, voiceRestored=True, notificationsRestored=True, focusRestored=True,
+                         quiescent=True, voiceRestored=True, focusRestored=True,
                          assertionReleased=True, released=True, remaining=[], unrelatedChanges=False)
         if self.fault == operation: reply.update(self.changes)
         return reply

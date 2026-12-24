@@ -20,7 +20,7 @@ private func freshPassword() throws -> String {
 // The owner's Mac generated this one and keeps it in a private file, so that
 // the owner can grant a desktop guest its privacy permissions.
 private func keptPassword(_ line: String?) throws -> String {
-    guard let line, line.range(of: "^[a-z]{4}(-[a-z]{4}){3}\\z", options: .regularExpression) != nil else {
+    guard let line, line.range(of: "^[a-z]{4}(-[a-z]{4}){1,3}\\z", options: .regularExpression) != nil else {
         throw RotationError.refused
     }
     return line
@@ -67,7 +67,8 @@ try rotate(to: kept, verify: { value in
     }
 }, change: { _, new in stored = new })
 precondition(stored == kept)
-for line in [nil, "", setupPassword, "abcd-efgh-jkmn-pqrs\n", "abcd-efgh-jkmn"] {
+_ = try keptPassword("abcd-efgh")
+for line in [nil, "", setupPassword, "abcd-efgh-jkmn-pqrs\n", "abcd", "abcd-efgh-jkm"] {
     do {
         _ = try keptPassword(line)
         preconditionFailure("unreviewed administrator password accepted")

@@ -711,7 +711,15 @@ class Baseline(PrivateMac):
             self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
         origin = self.baselines.managed_origin(candidate, VM[1])
         self.assertEqual(origin["freshProvisioning"]["events"][-1]["materials"], plan["artifacts"])
-        self.assertRegex(passwords[0], "^" + tart_bootstrap.DESKTOP_PASSWORD_PATTERN + "$")
+        for password in passwords: self.assertRegex(password, "^[a-z]{4}-[a-z]{4}$")
+        # An owner's own longer password is kept, and one the guest would refuse is refused here.
+        own = tart_bootstrap.desktop_password_path(self.here, "qk-own-fixture")
+        tart_bootstrap.write_private(own, "abcd-efgh-jkmn-pqrs\n")
+        self.assertEqual(tart_bootstrap.desktop_password(self.here, "qk-own-fixture", create=True), "abcd-efgh-jkmn-pqrs")
+        own.write_text("short\n")
+        with self.assertRaisesRegex(ValueError, "unreadable"):
+            tart_bootstrap.desktop_password(self.here, "qk-own-fixture", create=True)
+        own.unlink()
         kept = tart_bootstrap.desktop_password_path(self.here, candidate)
         self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
         for admin, password in enumerate(passwords):

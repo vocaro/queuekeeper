@@ -2560,14 +2560,12 @@ asynchronous focus, sleep, session and display interruption latch with an
 independent visibility watchdog and rechecks local mounts, network addresses
 and permissions. Visible system permission or notification windows on the
 display cause refusal even outside the target's bounds.
-It creates and verifies a guest-only display assertion. The supported
-notification observer requires an explicitly active Do Not Disturb and
-explicit no-exception settings in a recognized Accessibility surface; a
-Focus preference alone does not prove suppression. Apple's documented
-[Focus status](https://developer.apple.com/documentation/intents/infocusstatus/isfocused-78wbx)
-describes a preference, and [Focus settings](https://support.apple.com/guide/mac-help/mchl613dc43f/mac)
-allow people, apps, calls and time-sensitive exceptions. The runner refuses
-unknown layouts before mutation. These specific native observations and
+It creates and verifies a guest-only display assertion. It recognizes a notification or a
+question by the program that owns the window (`systemWindow`), because the window list gives the
+owner's name in the user's language and as "Notification Center", with a space. It does not ask
+for Do Not Disturb: that needed System Settings open on one pane in every clone, and a layout
+that differs between macOS releases. The host has the clone's target opened first
+(`tart_desktop_service.open_target`), a step at a time. These specific native observations and
 their behavior on approved guest builds still require physical qualification.
 
 

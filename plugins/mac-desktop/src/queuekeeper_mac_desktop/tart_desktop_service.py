@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import time
 
 from . import desktop_service, guest_desktop, tart_picker, tart_runner
 
@@ -134,6 +135,36 @@ def missing(recipe, status):
             and status.get("booksAccountMenu") not in ("sign-in-shown", "sign-out-shown")):
         needed.append("open Books in the VM")
     return needed
+
+
+WAITING = {"service": "its protected desktop service", "sign-in": "qk-test to be signed in",
+           "system-window": "a macOS notification or question to leave the screen", "app": "the test app to open",
+           "window": "the test app to show a window", "front": "the test app's one window to be in front, uncovered"}
+
+
+def open_target(recipe, endpoint, *, seconds=120):
+    """Have a fresh clone open the approved app, which nobody is there to do. Refuses with what it still waits for."""
+    if recipe["desktop"]["mode"] != "ui": return
+    end, waiting = time.monotonic() + seconds, "service"
+    while True:
+        challenge = os.urandom(16).hex()
+        request = guest_desktop.signed_request(recipe, {"operation": "open", "challenge": challenge})
+        try:
+            result = endpoint([recipe["runnerPath"], "desktop-v1"], data=desktop_service.canonical(request),
+                              timeout=30, interactive=True, restoring=False)
+        except TimeoutError:
+            result = None
+        if result is not None and not result.returncode:
+            if len(result.stdout) > desktop_service.LIMIT:
+                raise ValueError("protected desktop service answer exceeds its limit")
+            reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout))
+            guest_desktop.require(reply, challenge=challenge)
+            waiting = reply.get("waiting")
+            if waiting == "nothing": return
+            if waiting not in WAITING: raise ValueError("unknown guest desktop answer")
+        if time.monotonic() >= end:
+            raise ValueError("the guest's screen was not ready for a test: it still waited for " + WAITING[waiting])
+        time.sleep(1)
 
 
 def request_permissions(recipe, endpoint):

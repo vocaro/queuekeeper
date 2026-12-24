@@ -25,7 +25,7 @@ DESKTOP_PASSWORD_SUFFIX = ".desktop-password"
 # travels and is kept the same way. A command-line guest's administrator password is still discarded.
 ADMIN_PASSWORD = "qk-admin-password"
 ADMIN_PASSWORD_SUFFIX = ".admin-password"
-DESKTOP_PASSWORD_PATTERN = "[a-z]{4}(-[a-z]{4}){3}"
+DESKTOP_PASSWORD_PATTERN = "[a-z]{4}(-[a-z]{4}){1,3}"
 LICENSES = "xcode-licenses.json"
 DESKTOP_FILES = {"desktop-service": "desktop-service.json", "desktop-installer": "install-desktop.py"}
 ALL_FILES = FILES | DESKTOP_FILES
@@ -165,9 +165,10 @@ def desktop_password(directory, name, *, create=False, admin=False):
     text = private_text(path)
     if text is None:
         if not create: return None
-        # Lowercase groups, easy to type at a login window: 16 letters of 23, about 72 bits.
+        # Eight letters, easy to type. The guest has no network, and whoever can reach it on this Mac can
+        # read this file. An owner who wants a longer one writes up to four groups here before the first boot.
         letters = "abcdefghjkmnpqrstuvwxyz"
-        text = "-".join("".join(secrets.choice(letters) for _ in range(4)) for _ in range(4)) + "\n"
+        text = "-".join("".join(secrets.choice(letters) for _ in range(4)) for _ in range(2)) + "\n"
         write_private(path, text)
     if not re.fullmatch(DESKTOP_PASSWORD_PATTERN, text.strip()):
         raise ValueError("the candidate's recorded desktop password is unreadable")

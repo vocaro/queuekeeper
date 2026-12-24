@@ -489,6 +489,8 @@ class TartAttempts:
     @contextlib.contextmanager
     def console(self, attempt, record, deadline, canceled):
         desktop = self.desktop(attempt, record, deadline, canceled)
+        if 'desktopService' in record['recipe']:
+            tart_desktop_service.open_target(record['recipe'], desktop.guest, seconds=min(120, remaining(deadline)))
         record['desktopLease'] = desktop.binding['lease']
         self.save(attempt, record)
         try:

@@ -114,9 +114,38 @@ struct WindowFact: Equatable {
     let bounds: CGRect
 }
 
+func programName(_ pid: pid_t) -> String? {
+    var path = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+    return URL(fileURLWithPath: String(cString: path)).lastPathComponent
+}
+
+// Whether macOS shows a notification or asks something. The window list names
+// its owner for people, in their language and with spaces ("Notification
+// Center"), so the owner's program decides and the name is only a second way
+// to recognize it. Widgets and the desktop are below layer 0.
+func systemWindow(_ rows: [[String: Any]], except target: pid_t? = nil, program: (pid_t) -> String? = programName) -> Bool {
+    let system = ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "NotificationCenter"]
+    return rows.contains { row in
+        guard let owner = row[kCGWindowOwnerPID as String] as? pid_t, owner != target,
+              let layer = row[kCGWindowLayer as String] as? Int, layer >= 0,
+              (row[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return false }
+        let name = (row[kCGWindowOwnerName as String] as? String ?? "").replacingOccurrences(of: " ", with: "")
+        return system.contains(name) || system.contains(program(owner) ?? "")
+    }
+}
+
+func screenWindows() -> [[String: Any]]? {
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+}
+
 // The ordered Quartz on-screen window list is independent of capture. Refuse
 // unknown geometry, multiple candidates and anything overlapping the target.
-func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect) -> WindowFact? {
+func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect,
+                   program: (pid_t) -> String? = programName) -> WindowFact? {
+    // A system permission or notification window is unsafe anywhere on the
+    // dedicated display, even if it does not overlap the test window.
+    if systemWindow(rows, except: pid, program: program) { return nil }
     var candidates: [WindowFact] = []
     var earlier: [CGRect] = []
     for row in rows {
@@ -127,12 +156,6 @@ func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect) -> Wind
               let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
               let number = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
         if alpha <= 0 || bounds.isEmpty { continue }
-        // A system permission or notification window is unsafe anywhere on
-        // the dedicated display, even if it does not overlap the test window.
-        if owner != pid, layer >= 0, let name = row[kCGWindowOwnerName as String] as? String,
-           ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "NotificationCenter"].contains(name) {
-            return nil
-        }
         if owner == pid && layer == 0 {
             guard display.contains(bounds), bounds.width >= 16, bounds.height >= 16,
                   !earlier.contains(where: { $0.intersects(bounds) }) else { return nil }
@@ -447,32 +470,6 @@ func captureWindow(_ window: WindowFact, display: CGDirectDisplayID, fence: Focu
     }
 }
 
-// Focus status by itself cannot establish notification suppression. The
-// supported English surface must expose the active Do Not Disturb item and
-// every exception explicitly. Unknown/localized/incomplete layouts refuse.
-struct AXFact {
-    let role: String
-    let title: String
-    let value: String
-    let detail: String
-}
-
-func dndConfirmed(settings: [AXFact], control: [AXFact], needsIntelligent: Bool) -> Bool {
-    func explicit(_ title: String, _ value: String) -> Bool {
-        let matching = settings.filter { $0.title == title }
-        return matching.count == 1 && matching[0].value == value
-    }
-    let active = control.filter {
-        $0.role == "AXMenuBarItem" &&
-            ($0.detail == "Focus: Do Not Disturb, On" || $0.detail == "Do Not Disturb: On")
-    }
-    return active.count == 1 && settings.contains { $0.title == "Do Not Disturb" }
-        && explicit("Allowed People", "None") && explicit("Allowed Apps", "None")
-        && explicit("Allow Calls From", "No One") && explicit("Allow Repeated Calls", "0")
-        && explicit("Time Sensitive Notifications", "0")
-        && (!needsIntelligent || explicit("Intelligent Breakthrough & Silencing", "0"))
-}
-
 func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
     return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
@@ -481,45 +478,6 @@ func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 func axElements(_ value: CFTypeRef?) -> [AXUIElement]? {
     guard let value, CFGetTypeID(value) == CFArrayGetTypeID() else { return nil }
     return value as? [AXUIElement]
-}
-
-func axFacts(_ roots: [AXUIElement]) -> [AXFact]? {
-    var pending = roots.map { ($0, 0) }
-    var found: [AXFact] = []
-    let deadline = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
-    while let (node, depth) = pending.popLast() {
-        guard depth <= 16, found.count < 600, DispatchTime.now().uptimeNanoseconds < deadline,
-              let role = axAttribute(node, kAXRoleAttribute) as? String else { return nil }
-        let title = axAttribute(node, kAXTitleAttribute) as? String ?? ""
-        let raw = axAttribute(node, kAXValueAttribute)
-        let value = (raw as? String) ?? (raw as? NSNumber)?.stringValue ?? ""
-        let detail = axAttribute(node, kAXDescriptionAttribute) as? String ?? ""
-        found.append(AXFact(role: role, title: title, value: value, detail: detail))
-        if let children = axElements(axAttribute(node, kAXChildrenAttribute)) {
-            pending.append(contentsOf: children.map { ($0, depth + 1) })
-        }
-    }
-    return found
-}
-
-func axApplication(_ bundle: String) -> AXUIElement? {
-    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-    guard apps.count == 1, let app = apps.first, processStart(app.processIdentifier) != nil else { return nil }
-    let element = AXUIElementCreateApplication(app.processIdentifier)
-    AXUIElementSetMessagingTimeout(element, 0.2)
-    return element
-}
-
-func notificationsConfirmed() -> Bool {
-    guard AXIsProcessTrusted(),
-          let settings = axApplication("com.apple.systempreferences"),
-          let windows = axElements(axAttribute(settings, kAXWindowsAttribute)), windows.count == 1,
-          let control = axApplication("com.apple.controlcenter"),
-          let bar = axAttribute(control, "AXExtrasMenuBar"), CFGetTypeID(bar) == AXUIElementGetTypeID(),
-          let settingsFacts = axFacts(windows),
-          let controlFacts = axFacts([unsafeBitCast(bar, to: AXUIElement.self)]) else { return false }
-    return dndConfirmed(settings: settingsFacts, control: controlFacts,
-                        needsIntelligent: ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15)
 }
 
 func voiceState() -> Bool? {
@@ -586,6 +544,34 @@ func askPermissions(_ bundle: String) -> Bool {
         }
     }
     return true
+}
+
+// A disposable clone has only just signed in, with nothing open. Bring the
+// target up a step at a time and say what is still missing, so that no single
+// call has to outlast a login or an app's launch.
+@MainActor
+func openTarget(_ bundle: String, policy: [String: Any]) -> String {
+    let ready = desktopDiagnostics()
+    guard ready["testConsole"] as? String == "confirmed", ready["unlocked"] as? String == "confirmed", virtualMac(),
+          NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.isFinishedLaunching == true,
+          let rows = screenWindows() else { return "sign-in" }
+    // Never act under a system question. A banner leaves by itself.
+    if systemWindow(rows) { return "system-window" }
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return "app" }
+    let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
+    if let app, !app.isFinishedLaunching { return "app" }
+    let shown = app.map { app in
+        rows.contains { $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier
+            && $0[kCGWindowLayer as String] as? Int == 0 }
+    } ?? false
+    if !shown {
+        // Opening a running app that has no window asks it for one.
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        return app == nil ? "app" : "window"
+    }
+    if (try? targetIdentity(policy)) != nil { return "nothing" }
+    app?.activate(options: [.activateIgnoringOtherApps])
+    return "front"
 }
 
 func consoleSessionID() -> String? {
@@ -660,7 +646,6 @@ func authorizedEvidence(_ policy: [String: Any]) async throws -> [String: Any] {
     let frame = try await realEvidence(policy, target: target, monitor: monitor)
     return ["automation": "confirmed", "accessibility": "confirmed", "capture": "confirmed",
             "advancingFrames": true, "targetVisible": true, "frame": frame.time,
-            "notificationsSuppressed": notificationsConfirmed() ? "confirmed" : "unknown",
             "desktopQualified": false]
 }
 
@@ -817,9 +802,9 @@ final class ConsoleLease {
     init(policy: [String: Any], original: [String: Any]) async throws {
         self.policy = policy
         self.original = original
-        guard policy["mode"] as? String == "ui", notificationsConfirmed(),
+        guard policy["mode"] as? String == "ui",
               let session = consoleSessionID(), let voice = voiceState(),
-              original["voiceOver"] as? Bool == voice else { throw ConsoleRefusal.notifications }
+              original["voiceOver"] as? Bool == voice else { throw ConsoleRefusal.speech }
         self.session = session
         target = try targetIdentity(policy)
         guard original["focusPid"] as? pid_t == target.window.pid,
@@ -861,7 +846,7 @@ final class ConsoleLease {
         guard assertion != 0, assertionConfirmed() == true, monitor.fence.intact,
               stillVisible(target, session: session), capture?.healthy == true,
               localMountsOnly() == true, noRoutableAddresses() == true,
-              notificationsConfirmed(), CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
+              CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
             monitor.fence.interrupt()
             throw ConsoleRefusal.guardLost
         }
@@ -883,7 +868,7 @@ final class ConsoleLease {
         lastFrame = frame.time
         guard let voice = voiceState() else { throw ConsoleRefusal.speech }
         return ["held": true, "exclusive": true, "active": true, "unlocked": true, "awake": true,
-                "virtual": true, "displayAssertion": true, "guarded": true, "notificationsSuppressed": true,
+                "virtual": true, "displayAssertion": true, "guarded": true, "notificationsAbsent": true,
                 "uninterrupted": monitor.fence.intact, "uid": getuid(), "consoleUid": getuid(),
                 "dedicated": true, "standard": true, "width": target.width, "height": target.height,
                 "context": "console", "grants": ["automation", "accessibility", "screen-capture"],
@@ -935,22 +920,13 @@ final class ConsoleLease {
                       app.bundleIdentifier == target.bundle else { return false }
                 // Only reacquire the original owned application. Never accept
                 // a substituted process or dismiss a permission prompt.
-                guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                    as? [[String: Any]],
-                      !rows.contains(where: {
-                          let name = $0[kCGWindowOwnerName as String] as? String
-                          return ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "NotificationCenter"].contains(name ?? "")
-                      }), app.activate(options: [.activateIgnoringOtherApps]) else { return false }
+                guard let rows = screenWindows(), !systemWindow(rows), app.activate(options: [.activateIgnoringOtherApps]) else { return false }
                 let end = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
                 while (try? targetIdentity(policy)) != target && DispatchTime.now().uptimeNanoseconds < end {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                 }
                 guard (try? targetIdentity(policy)) == target else { return false }
             }
-        case "notificationsRestored":
-            // This helper requires preconfigured verified Do Not Disturb and
-            // does not change its settings.
-            guard notificationsConfirmed() else { return false }
         case "assertionReleased":
             timer?.invalidate()
             do { try await capture?.stop() }
@@ -968,12 +944,11 @@ final class ConsoleLease {
     }
 
     func restoration() -> [String: Any]? {
-        let expected = Set(["voiceRestored", "fixtureAbsent", "focusRestored", "notificationsRestored", "assertionReleased"])
+        let expected = Set(["voiceRestored", "fixtureAbsent", "focusRestored", "assertionReleased"])
         guard restored == expected, capture == nil, assertion == 0, assertionConfirmed() == false, let voice = voiceState(),
-              voice == original["voiceOver"] as? Bool, (try? targetIdentity(policy)) == target,
-              notificationsConfirmed() else { return nil }
+              voice == original["voiceOver"] as? Bool, (try? targetIdentity(policy)) == target else { return nil }
         return ["quiescent": true, "voiceRestored": true, "fixtureAbsent": true, "focusRestored": true,
-                "notificationsRestored": true, "assertionReleased": true, "released": true,
+                "assertionReleased": true, "released": true,
                 "remaining": [String](), "unrelatedChanges": false, "voiceOver": voice]
     }
 }
@@ -1023,10 +998,14 @@ func desktopConsole() throws {
                     } else if operation == "permissions", let policy = request["policy"] as? [String: Any],
                               policy["mode"] as? String != "picker", let bundle = policy["bundle"] as? String {
                         answer = ["asked": askPermissions(bundle)]
+                    } else if operation == "open", controller.lease == nil, let policy = request["policy"] as? [String: Any],
+                              policy["mode"] as? String == "ui", let bundle = policy["bundle"] as? String {
+                        answer = ["waiting": openTarget(bundle, policy: policy)]
                     } else if operation == "evidence", let policy = request["policy"] as? [String: Any] {
                         answer = try await authorizedEvidence(policy)
                     } else if operation == "snapshot", let policy = request["policy"] as? [String: Any] {
                         guard policy["mode"] as? String != "picker" else { throw ConsoleRefusal.consent }
+                        guard let rows = screenWindows(), !systemWindow(rows) else { throw ConsoleRefusal.notifications }
                         let target = try targetIdentity(policy)
                         _ = try await authorizedEvidence(policy)
                         if policy["mode"] as? String == "books" {
@@ -1037,9 +1016,8 @@ func desktopConsole() throws {
                             if voiceState() == true { _ = try voicePublication() }
                             throw ConsoleRefusal.library
                         }
-                        guard notificationsConfirmed(), let voice = voiceState() else { throw ConsoleRefusal.notifications }
-                        answer = ["voiceOver": voice, "focusPid": target.window.pid, "focusStart": target.start,
-                                  "notifications": "do-not-disturb"]
+                        guard let voice = voiceState() else { throw ConsoleRefusal.speech }
+                        answer = ["voiceOver": voice, "focusPid": target.window.pid, "focusStart": target.start]
                     } else if operation == "reserve", let policy = request["policy"] as? [String: Any],
                               let original = request["original"] as? [String: Any], controller.lease == nil {
                         controller.lease = try await ConsoleLease(policy: policy, original: original)

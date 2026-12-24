@@ -315,6 +315,8 @@ class FirstBoot(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unavailable"): read()
             shared.write_text("abcd-efgh-jkmn-pqrs\n")
             self.assertEqual(read(), b"abcd-efgh-jkmn-pqrs")
+            shared.write_text("abcd-efgh\n")
+            self.assertEqual(read(), b"abcd-efgh")
             for value in ("short\n", "abcd-efgh-jkmn-pqrs", "abcd-efgh-jkmn-pqrs\nmore\n"):
                 shared.write_text(value)
                 with self.subTest(value=value), self.assertRaises(RuntimeError) as refused: read()
