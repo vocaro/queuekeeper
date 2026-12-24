@@ -2154,6 +2154,33 @@ run shows its counts and the kept run that will be held as the baseline next; re
 it, its hash and the reason. A retired run is no baseline on any Mac. If the run below is inflated
 too, retire it next. With no run below, the next whole pass on `main` sets the count.
 
+#### Lines that `swift test` loses
+
+**Before Swift 6.5, `swift test` can drop about 8 KB of its tests' output and still exit 0**, with no notice.
+SwiftPM reads that output 4,096 bytes at a time and discards a read that ends inside a character, such as the
+`➜` or `✔` that begins a Swift Testing line. SwiftPM's release branches from 6.0 to 6.4.4 have the defect
+([swift-package-manager#10647](https://github.com/swiftlang/swift-package-manager/pull/10647) fixes it in 6.5).
+`swift --version` says which one a Mac has. `xcodebuild` and `qk simulator-tests` do not read tests' output
+through SwiftPM.
+
+A lane that runs `swift test` directly is counted from that output, so there:
+
+- **A lost skip line counts the skipped test as executed.** The run passes with a count one too high, and once
+  that is the Mac's baseline, later whole runs fall short by one although nothing was removed. A lost
+  `Unmeasured:` cancellation also reads as a pass.
+- **A lost run total leaves out every Swift Testing test**, so the run itself falls short. Run it again.
+
+**Use [`qk xctest`](#qk-xctest) for these lanes.** It puts back what `swift test` lost. A lane that must call
+`swift test` can pass `--event-stream-output-path FILE --event-stream-version 0`, which makes the tests write
+every result to FILE without going through SwiftPM. Queuekeeper does not read FILE, so the lane's command has to
+print the missing lines itself: the `messages` of `testSkipped`, `testEnded` and `runEnded` events, each after
+its mark, as in `➜ Test NAME skipped: "REASON"`. Leave `--quiet` out of a counted lane: with it `swift test`
+prints no skip lines at all, and every skipped test counts as executed.
+
+If a wrong count is already the baseline, compare the kept run's log with a later one to confirm that a skip line
+is missing, then [retire that baseline](#retiring-an-inflated-baseline) and run the lane again. A
+`Tests-Removed` trailer is the wrong remedy, since no test was removed.
+
 ### Compiling before the tests
 
 A lane whose tests need a build first names that build in `compileFirst`:
@@ -2534,6 +2561,11 @@ case under it. The test counts once as skipped, however many of its cases were c
 unmeasured when a case's reason begins `Unmeasured:`. Use `qk xctest` for Swift package lanes
 that rely on parameterized cancellations. A lane that runs `swift test` directly only has its
 console output for counting, which reports those cases as passed.
+
+Swift Testing's tests run in `swift test`, whose output [can lose lines](#lines-that-swift-test-loses) before
+Swift 6.5. `qk xctest` compares it with the event stream and prints each lost skip, cancellation, failure and run
+total under a line that says so, so the counts and the verdict are those of a complete log. XCTest classes run
+without SwiftPM and lose nothing.
 
 #### `qk simulator-tests`
 

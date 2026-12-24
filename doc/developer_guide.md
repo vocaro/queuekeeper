@@ -1831,6 +1831,10 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   counts inside a `qk unittest` process's output. Swift Testing's per-test skip lines are subtracted. Swift Testing prints a canceled case of a
   parameterized test as passed, so `qk xctest` adds a skip line for each test with one, from the
   process's event stream (`xctest_shards.canceled_cases`, vocaro/queuekeeper#312).
+  It also puts back from that stream the result lines `swift test` dropped (`xctest_shards.lost_lines`). A bare
+  `swift test` lane's log is not checked for lost lines: fewer finished tests than the run's total can also mean
+  `--quiet`, a wrapper that prints only some lines, or a test that redirects standard error, and refusing such
+  runs as baselines would leave those lanes without a floor (vocaro/queuekeeper#643).
   A run short of its floor because a test was left unmeasured is unmeasured, not failed.
 - **Lane groups.** A group writes no `LANE/source.json` for its lanes, and its own receipt has no
   `tests`. Each lane's `executedTests` and `skippedTests` (`null` when its log reports none) are

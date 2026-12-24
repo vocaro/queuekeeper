@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk xctest` now puts back the Swift Testing result lines that `swift test` drops before Swift 6.5, reading them from the event stream. Without them a skipped test counted as executed, a test canceled as `Unmeasured:` passed, and a lost run total failed the run. A lane that runs `swift test` directly is still exposed: the user guide says how to recognize it, to use `qk xctest` instead, and to retire a wrong count with `qk test-count retire` (vocaro/queuekeeper#643).
 - `qk gradle-tests` lanes with `testMap` now record what Robolectric tests enter, so a function map can narrow them. Before, most Robolectric classes always ran, and one that uses a test runner of the project's own could be left out of a gate that changed code it tests. A map recorded before this stays in use until the next whole passing run replaces it, so run such a lane whole once (vocaro/queuekeeper#634).
 - `qk emulator-tests` with `--shards` or `--record-coverage` is now unmeasured (exit 3) when the list of test classes cannot be read or stops partway. With `--shards` it passed, having run no test or only those listed so far (vocaro/queuekeeper#634).
 - When `--skip-class`, which the merge queue passes for a lane's function map, leaves no test class for `qk emulator-tests --shards`, each shard's line now says that no test ran and why, so that the passing exit cannot be read as tests that passed. The exit status is still 0 (vocaro/queuekeeper#634).

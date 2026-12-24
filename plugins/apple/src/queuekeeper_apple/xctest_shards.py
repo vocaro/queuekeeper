@@ -8,7 +8,8 @@ tests run once beside them, in `swift test --skip-build --disable-xctest`, which
 concurrently itself; with --split-swift-testing their suites are packed into the shards as the
 classes are, each shard's in a `swift test --no-parallel` process of its own that runs one test at a
 time, as xctest does. A Swift Testing test with a case that canceled itself, which Swift Testing
-prints as passed, gets a line from its process's event stream that counts it skipped (canceled_cases).
+prints as passed, gets a line from its process's event stream that counts it skipped (canceled_cases), and a
+result's line that swift test lost from the output is put back from it (lost_lines).
 Several packages build one after another and share one pool of processes.
 A project passes what its run needs as options: a scratch path, a configuration, other swift
 options.
@@ -235,6 +236,39 @@ def canceled_cases(events):
     return lines
 
 
+# The marks Swift Testing's console gives the messages lost_lines restores, by the stream's symbols.
+MARKS = {"skip": "➜", "fail": "✘", "pass": "✔", "passWithKnownIssue": "━"}
+# What `swift test --verbose` adds, on the console alone, to the name of a test that has a display name.
+ALSO_KNOWN_AS = re.compile(r" \(aka '[^'\n]*'\)")
+
+
+def lost_lines(output, events):
+    """The lines that decide a process's counts and name its failures, each skipped, canceled or failed test's and
+    the run's total, that its event stream holds and its output does not.
+
+    `swift test` reads the test process's output 4,096 bytes at a time and, through Swift 6.4, throws away each read
+    that is not whole UTF-8 characters, so a mark such as ➜ split between two reads loses both, about 8 KB, with exit
+    status 0 (swiftlang/swift-package-manager#10647, in Swift 6.5). Without them a skipped test counted as executed,
+    and one canceled as Unmeasured: passed (vocaro/queuekeeper#643). A test's line is there only where
+    lane_results.SWIFT_TESTING_SKIP would read it, from a line's start; the total is read anywhere in a line. Lines
+    alike, as same-named tests of two suites print, are compared by how many there are."""
+    output, wanted, lines = ALSO_KNOWN_AS.sub("", output), {}, []
+    for kind, payload in stream_records(events):
+        event = payload.get("kind")
+        if kind != "event" or event not in ("testSkipped", "testCancelled", "testEnded", "runEnded"): continue
+        for message in payload.get("messages") or []:
+            if not isinstance(message, dict): continue
+            symbol, text = message.get("symbol"), str(message.get("text", ""))
+            if event == "runEnded" and lane_results.SWIFT_TESTING_RUN.match(text): pattern = re.escape(text)
+            elif event != "runEnded" and symbol in ("skip", "fail") and text.startswith("Test "):
+                pattern = rf"^\S+ {re.escape(text)}$"
+            else: continue
+            wanted.setdefault(pattern, []).append(f"{MARKS.get(symbol, '◇')} {text}")
+    for pattern, found in wanted.items():
+        lines += found[len(re.findall(pattern, output, re.M)):]
+    return lines
+
+
 def keep_test_times(found, directory, configuration):
     """Write found, every process's test_times, where TEST_TIMES says, and return its path or None. A second
     qk xctest in one lane writes beside the first, never over it."""
@@ -305,6 +339,10 @@ def run(name, command, directory, expected, timeout=parallel.PROCESS_LIMIT, even
         try: stream = Path(events).read_text(errors="replace")
         except OSError: stream = ""
         times = test_times(stream, name, timed_out=status is None)
+        lost = lost_lines(output, stream)
+        if lost:
+            output = "\n".join([output.rstrip("\n"), "queuekeeper xctest: missing from swift test's output above, and "
+                                "taken from Swift Testing's event stream:", *lost]) + "\n"
         # Swift Testing prints a canceled case as passed; its line counts it and says why.
         cases = canceled_cases(stream)
         if cases: output = output.rstrip("\n") + "\n" + "\n".join(cases) + "\n"
