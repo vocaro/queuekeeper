@@ -609,6 +609,9 @@ class Record(reservations.Record):
     def holds_physical(self, entry):
         return holds_physical(entry)
 
+    def cannot_operate(self, key, entry):
+        return inoperable(key, entry)
+
     def cannot_restore(self, key, entry):
         return stays_pending(key, entry)
 

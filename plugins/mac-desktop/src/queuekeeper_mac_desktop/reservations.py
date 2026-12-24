@@ -447,6 +447,10 @@ class Record:
                               "release or attended recovery first. Nothing was changed")
             identifier = device or (current or {}).get("device")
             self.check_placement(key, identifier, record)
+            # The entry being reserved: the released one, unless the reservation names another device.
+            claimed = current if current and identifier == current.get("device") else {"device": identifier}
+            if why := self.cannot_operate(key, self.classify(current, dict(claimed))):
+                raise Refused(f"{why}. Nothing was changed")
             line = waiting(record, key)
             if line and line[0]["owner"] != owner:
                 raise Refused(f"{len(line)} waiting for {key}, first {line[0]['owner']} for {line[0].get('purpose')}; "
@@ -701,6 +705,16 @@ class Record:
     def holds_physical(self, entry):
         """Whether entry records a physical device, whether or not anything here can operate it."""
         return offload_host.physical_device_entry(entry)
+
+    def cannot_operate(self, key, entry):
+        """Why nothing in this project can operate the physical device entry records, which refuses its reservation,
+        or None when something can, or it records none (vocaro/queuekeeper#664). This record operates no devices, so
+        it refuses every physical one, as it refuses to put back what a run silenced on one (cannot_restore): a
+        reservation would only keep the device from a project that can use it."""
+        if not self.holds_physical(entry): return None
+        return (f"{key} records the physical device {entry['device']}, and this project has no plugin that can operate "
+                "it: add the device's platform plugin to \"plugins\" in its queuekeeper.json, or run this from a "
+                "project that has it")
 
     def cannot_restore(self, key, entry):
         """Why nothing in this project can put back the owner's notifications that key's run silenced, or None when

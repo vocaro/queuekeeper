@@ -407,7 +407,10 @@ class SupportedOperationTests(unittest.TestCase):
 
 class RecordTests(unittest.TestCase):
     """The record and its command line with no device plugin's help: it takes any name for a device. Moved here from
-    the Apple tests (vocaro/queuekeeper#622)."""
+    the Apple tests (vocaro/queuekeeper#622).
+
+    Its reservation of a physical device is what a record that operates the device keeps, so these stand in for that
+    plugin's word (cannot_operate). The base record's own refusal is PhysicalDeviceRefusalTests'."""
 
     def setUp(self):
         temp = scratch()
@@ -415,9 +418,10 @@ class RecordTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.path = self.root / "device-handoff.json"
         self.record = reservations.Record(self.path)
-        patcher = patch.dict(os.environ, {reservations.OVERRIDE: str(self.path)})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (patch.dict(os.environ, {reservations.OVERRIDE: str(self.path)}),
+                        patch.object(reservations.Record, "cannot_operate", lambda self, key, entry: None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         # Run as on the owner's Mac, whatever runs the tests.
         for name in ("RUNNER_ENVIRONMENT", reservations.OWNER):
             os.environ.pop(name, None)
@@ -1049,6 +1053,36 @@ class RecordTests(unittest.TestCase):
         self.assertIn("name it with --owner", error)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(StringIO()):
             reservations.main(["status", "--mine", "--owner", "session-a"])
+
+
+class PhysicalDeviceRefusalTests(unittest.TestCase):
+    """The base record operates no devices, so it reserves no physical one (vocaro/queuekeeper#664)."""
+
+    def setUp(self):
+        temp = scratch()
+        self.addCleanup(temp.cleanup)
+        self.record = reservations.Record(Path(temp.name) / "device-handoff.json")
+
+    def reserve(self, key, revision=0, **options):
+        return self.record.reserve(key, owner="session-a", revision=revision, purpose="p", release_by=later(),
+                                   **options)
+
+    def refused(self, key, **options):
+        before = self.record.path.read_bytes() if self.record.path.exists() else None
+        with self.assertRaisesRegex(reservations.Refused, "no plugin that can operate it.*Nothing was changed"):
+            self.reserve(key, **options)
+        self.assertEqual(self.record.path.read_bytes() if self.record.path.exists() else None, before)
+
+    def test_it_refuses_a_marked_entry_and_apple_hardware_however_named(self):
+        self.refused("iPhone", device=PHONE)
+        entry = {"revision": 1, "state": "released", "device": "zzz9absent0017ab", "physicalDevice": True}
+        self.record.path.write_text(json.dumps({"vocaroDeviceHandoff": 1, "revision": 1, "devices": {"phone": entry}}))
+        self.refused("phone", revision=1)
+
+    def test_it_judges_the_device_being_reserved_not_the_one_the_entry_held(self):
+        entry = {"revision": 1, "state": "released", "device": "zzz9absent0017ab", "physicalDevice": True}
+        self.record.path.write_text(json.dumps({"vocaroDeviceHandoff": 1, "revision": 1, "devices": {"phone": entry}}))
+        self.assertEqual(self.reserve("phone", revision=1, device="Pool device")["device"], "Pool device")
 
 
 class ForegroundCommandTests(unittest.TestCase):
