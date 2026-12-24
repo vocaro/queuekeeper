@@ -50,6 +50,11 @@ PROCESS_LIMIT = 1800
 # before each run and brings back from another Mac.
 RESULTS_VARIABLE = lane_record.RESULTS_VARIABLE
 LANE_VARIABLE = "QUEUEKEEPER_LANE"
+# The variable that gives a lane's command the reporter for Node's test runner that this Queuekeeper ships, as a file:
+# URL, which `node --test-reporter` imports whatever characters the path holds. It is set on the Mac that runs the lane,
+# so it names that Mac's copy (vocaro/queuekeeper#668).
+NODE_REPORTER_VARIABLE = "QUEUEKEEPER_NODE_REPORTER"
+NODE_REPORTER = Path(__file__).resolve().with_name("node_test_reporter.mjs")
 # Set in each test process qk unittest starts, so that a suite's shared setup can tell that run from a bare `python3 -m
 # unittest`, which takes no slot (tests/host_isolation.py, vocaro/queuekeeper#36).
 SHARD_VARIABLE = "QUEUEKEEPER_UNITTEST_PROCESS"
@@ -111,11 +116,13 @@ def combined(statuses):
 
 
 def results_environment(directory, base=None, *, lane=None):
-    """Give a lane's command its results directory, made if missing, and its configured name when known."""
+    """Give a lane's command its results directory, made if missing, what a test runner needs to record its counts
+    there, and its configured name when known."""
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     environment = {**(os.environ if base is None else base), RESULTS_VARIABLE: str(directory),
-                   lane_record.RUN_VARIABLE: lane_record.run_token()}
+                   lane_record.RUN_VARIABLE: lane_record.run_token(),
+                   NODE_REPORTER_VARIABLE: NODE_REPORTER.as_uri()}
     if lane is not None:
         environment[LANE_VARIABLE] = lane
     return environment

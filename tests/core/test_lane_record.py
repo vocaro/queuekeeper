@@ -125,6 +125,16 @@ class Records(unittest.TestCase):
         # The reason reads as a project's own, which the merge queue quotes in a hold.
         self.assertEqual(lane_results.unmeasured_reasons("\n".join(unmeasured)), unmeasured)
 
+    def test_an_incomplete_record_may_leave_its_counts_out(self):
+        path = lane_record.write("synthetic", "one", complete=False, results=self.results, environment={})
+        record = json.loads(path.read_text())
+        del record["counts"]
+        path.write_text(json.dumps(record))
+        found = lane_record.measure("", self.results)
+        self.assertEqual((found.counted, found.apart, found.own_failed), ((0, 0), {}, 0))
+        self.assertEqual(cli.judge({}, 1, "", results=self.results)[0], 1)
+        self.assertEqual(cli.judge({}, 0, PYTEST, results=self.results)[0], lane_results.UNMEASURED)
+
     def test_a_test_the_log_names_is_not_said_unmeasured_again_from_its_record(self):
         self.write(passed=0, unmeasured=2, unmeasured_tests=[{"name": "S/a()"}, {"name": "S/b()"}])
         line = "one: -[S/a()] : Test skipped - Unmeasured: busy"

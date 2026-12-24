@@ -74,6 +74,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
 | `src/python/queuekeeper/lane_record.py`, `lane_results.py` | What a lane's run reports: the record a test runner writes, and the counts read from it or from the log ([the lane-result record](#the-lane-result-record)) |
+| `src/python/queuekeeper/node_test_reporter.mjs` | The reporter that writes that record for Node's test runner |
 | `src/python/queuekeeper/events.py` | The event journal |
 | `src/python/queuekeeper/command_list.py` | What `qk --help` lists: the core's commands in one line each, under the headings a plugin's commands join through `plugins.COMMAND_HEADINGS` |
 | `src/python/queuekeeper/views.py` | The public read API that every UI goes through ([views](#views-the-one-way-a-ui-reads-the-core)); `environment_views.py` holds the farm's public environment facts, and `queue_views.py` prints `qk queue activity`, `log-summary` and `trends` |
@@ -769,6 +770,14 @@ log, which is why the incomplete record is written first. A record of another ru
 `ProducerContract` into a `TestCase` and give `produce(scenario, results, say)`, which drives the
 producer on stand-ins. `tests/core/test_lane_record.py` runs it against a synthetic one, and
 `tests/apple/test_run_results.py` and `tests/android/test_emulator_tests.py` against the mobile runners.
+
+**Node's test runner.** `node_test_reporter.mjs`, in the package, is a producer written in JavaScript: Node loads
+it as a reporter, so it writes the JSON itself and not through `lane_record.write`. Change it with the
+schema. `parallel.results_environment` names it to each lane, as `QUEUEKEEPER_NODE_REPORTER`. The core
+neither runs Node nor needs it. Each process is a part of its own, and `wholeLane` is set, since Node's spec
+reporter prints whatever a test prints. `tests/core/test_node_reporter.py` runs it where the Mac has Node
+22.10 or newer, the first to send `test:summary`, and elsewhere checks only that it is shipped and named
+(vocaro/queuekeeper#668).
 
 ### What tests print
 

@@ -1979,6 +1979,8 @@ The most useful settings:
   for transcripts, result files and failure records. Read the variable rather than naming a path,
   since a group's members each get their own. Whatever is written there comes back from another
   Mac however the run ends, and a whole lane's results are kept by commit beside its receipt.
+- **Node's test counts.** `QUEUEKEEPER_NODE_REPORTER` names the reporter that records what
+  `node --test` ran ([A Node test lane](#a-node-test-lane)).
 - **Where the project is.** A lane's command finds the project's main checkout in
   `QUEUEKEEPER_PROJECT_CHECKOUT` wherever it runs.
 - **Queuekeeper's own command.** A command whose first word is the bare word `qk`, such as
@@ -2043,7 +2045,8 @@ pytest, a printed line is read as that runner's own. For `cargo test`, each test
 documentation tests among them: its passed and failed tests are executed, its ignored tests are
 skipped, and tests a name filter left out count for neither. `cargo nextest` output is not read.
 A test runner that writes [lane-result records](developer_guide.md#the-lane-result-record) is read
-from them instead for what it ran, whatever its log says of the same tests. A record of the lane's
+from them instead for what it ran, whatever its log says of the same tests. Queuekeeper ships a
+reporter that writes them for [Node's own test runner](#a-node-test-lane). A record of the lane's
 own that is incomplete, unreadable, or holds an unmeasured or a failed test leaves a run that exited
 0 unmeasured.
 With no number in `queuekeeper.json`:
@@ -2742,6 +2745,41 @@ printed per test:
 The count is pytest's last summary line: passed, failed, skipped, xfailed and xpassed tests ran;
 deselected tests and errors did not. A plugin that adds a word to that line, such as
 pytest-rerunfailures' `rerun`, leaves a line Queuekeeper cannot read.
+
+#### A Node test lane
+
+Queuekeeper does not read what Node's own test runner, `node --test`, prints. It ships a reporter that
+writes a [lane-result record](developer_guide.md#the-lane-result-record) instead, and gives every
+lane's command the reporter's `file:` URL in `QUEUEKEEPER_NODE_REPORTER`. Run it beside the reporter
+whose output you want in the log:
+
+```json
+"node-tests": {"command": ["sh", "-c", "exec node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=\"$QUEUEKEEPER_NODE_REPORTER\" --test-reporter-destination=stderr \"$@\"", "node-tests"],
+               "resource": "heavy"}
+```
+
+The variable names the copy on the Mac that runs the lane, so a project never writes the path. The
+final `"node-tests"` is the shell's own name, so that what follows `qk run node-tests --`, such as
+`--test-name-pattern=NAME`, reaches Node. Options must come before the names of test files.
+
+To keep the command in `package.json`, pass the same options in `NODE_OPTIONS`. A test that starts
+`node --test` itself must then clear the variable, or its tests are counted too:
+
+```json
+"node-tests": {"command": ["sh", "-c", "export NODE_OPTIONS=\"--test-reporter=spec --test-reporter-destination=stdout --test-reporter=$QUEUEKEEPER_NODE_REPORTER --test-reporter-destination=stderr\"; exec npm test"],
+               "resource": "heavy"}
+```
+
+The counts are Node's totals for the whole run. A cancelled test counts as failed, and a skipped or
+todo one as skipped. Suites are not counted, and Node counts a file that defines no test as one test.
+Failed tests are named with the suites that hold them. A run that is stopped partway, or that gives no
+summary, is unmeasured and never passes.
+
+The lane's log is then not read for counts, so what a test prints cannot change them. Give another test
+runner, such as pytest, a lane of its own. A lane that runs `node --test` more than once counts every run.
+
+The reporter needs Node 22.10 or newer: older versions report no summary, so the lane is unmeasured.
+It is tested with Node 24 and 26.
 
 ### Repeating a lane's tests
 
