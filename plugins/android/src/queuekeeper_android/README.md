@@ -171,8 +171,17 @@ and `android.variant`. Set the lane's `testMap` to true. Gradle's init script co
 and records each class in its own invocation with JaCoCo. Recording is slower than an ordinary run and requires
 the JaCoCo CLI described above. The narrowed run uses `--skip-class` to exclude known classes only.
 
-Robolectric resource and manifest changes run the whole lane. A class whose runtime coverage cannot be matched
-to the compiled class files always runs.
+Robolectric tests are recorded too (vocaro/queuekeeper#634). Robolectric loads the app's classes in a class loader of
+its own that names no code source, and JaCoCo leaves such classes out unless told not to, so the recording sets the
+agent's `includeNoLocationClasses` and excludes `jdk.internal.*`. The project's Gradle files need no change.
+
+- A change to a resource, an asset, the manifest or `robolectric.properties` runs the whole lane.
+- A class whose runtime coverage is missing or cannot be matched to the compiled class files always runs. That
+  includes a test class that has Robolectric rewrite the app's own classes, as `@Config(instrumentedPackages)` does,
+  since what then ran is not what was compiled.
+- A function's lines start at its first statement, not its signature. A change to its first or last statement counts
+  as outside it, so a function of one or two lines never narrows a change to itself alone: such a change runs every
+  class that entered anything in the file.
 
 ## Physical devices
 

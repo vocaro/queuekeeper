@@ -1264,8 +1264,11 @@ cannot be read makes the class opaque. Resources, the manifest and Gradle files 
 The same recorder accepts `qk gradle-tests` for a JVM `Test` task. `gradle_tests` uses an init script to obtain
 the whole run's class census and compiled class files, then invokes the task separately for each class with JaCoCo.
 A per-class receipt must match the census before its execution data is used. Class directories and local classpath
-jars supply line tables. Coverage whose class IDs do not match the compiled files makes the unit opaque. The
-narrowed invocation uses exclusions in Gradle's test filter.
+jars supply line tables. The JaCoCo agent runs with `includeNoLocationClasses`, because Robolectric's class loader
+defines the app's classes with no code source. Without it a Robolectric class's coverage held no app class, or, with
+a test runner of the project's own, only that runner, which left the class traced by functions it did not test and
+so could leave it out of a gate that changed what it tests (vocaro/queuekeeper#634). Coverage whose class IDs do not
+match the compiled files makes the unit opaque. The narrowed invocation uses exclusions in Gradle's test filter.
 
 A lane's gate narrows by `function_map.choose_recorded`, which `Worker.narrow` calls for a `testMap` lane whose
 command is not `qk unittest` and that a plugin's recorder records. It places the batch's changes by `Reach` with
