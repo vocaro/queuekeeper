@@ -191,6 +191,13 @@ class Run(RunBase):
             self.say(f"LISTED {len(listed.tests)} tests in {len(self.listing)} classes; log: {log}")
             return self.listing
 
+    def none_listed(self):
+        """Why no shard has a test to run: the lane passes without one, so its log says what left them all out."""
+        skipped = self.args.skipped
+        if not skipped: return "no test ran: the runner listed no test class"
+        return (f"no test ran: with the {len(skipped)} {'class' if len(skipped) == 1 else 'classes'} left out by "
+                "--skip-class, as the merge queue does from the lane's function map (testMap), no test class was left")
+
     def part(self, kind, built, shard=None):
         """Take an emulator, run kind's tests or its shard's share on it, and release it."""
         args = self.args
@@ -216,7 +223,7 @@ class Run(RunBase):
                 if not selection:
                     # No tests are this part's: it leaves no record, and counts none.
                     if kind in self.records: self.records.pop(kind).drop()
-                    return self.finish(kind, 0, "its share of the classes is empty")
+                    return self.finish(kind, 0, "its share of the classes is empty" if classes else self.none_listed())
             log = self.logs / f"{kind}.log"
             self.say(f"TEST {kind} on {lease.key} ({lease.serial}); log: {log}")
             started = time.monotonic()
