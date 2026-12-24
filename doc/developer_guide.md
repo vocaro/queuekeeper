@@ -1940,6 +1940,24 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   read, the host slept or a clock went backwards. A supervisor's polling share then covers at most
   `SUPERVISOR_WINDOW` seconds, so a long inspection cannot hide work of its own. Blockers are
   inspected once for each state: a lane unchanged since the last inspection keeps what it found.
+- **Paused quiet, recorded only.** Beside its own reading each monitor keeps a second one
+  (`stall_shadow.Paused`, vocaro/queuekeeper#596) that is never acted on, so that real runs can
+  show whether it could replace the reset after a gap. It pauses where the monitor resets: time
+  nobody observed counts for nothing, and the next readable sample is compared with the last. The
+  quiet time stands if both show the same processes and starts, CPU, log and report files, and
+  starts again on any difference. A supervisor's polling share covers at most `SUPERVISOR_WINDOW`
+  seconds of a gap. It also starts again after a host sleep, a clock set back, a failed receipt write,
+  a stop called off or a gap over `LONGEST_GAP` seconds. It reaches the bound only once the quiet
+  time does and the last `UNBROKEN` seconds (the bound, if shorter) had no gap. The retained receipt
+  keeps it under `pausedQuiet`: `quietSeconds`, `maximumQuietSeconds`, `resumedGaps`, `reached`
+  (how many times it reached the bound), `firstReachedAt`, `firstReachedAfterSeconds`,
+  `todayQuietSecondsAtFirstReach` and `progressedAfterReachAt`, with `rules` naming the version of
+  these rules. A fault in it leaves only `error` there and changes nothing else. The live copy
+  does not carry it. `python3 tools/stall-shadow-summary.py FOLDER...` counts, over the records and
+  lane receipts under those folders, where it and the monitor differ; a lane it would have stopped
+  that then made progress is the case that rules it out.
+  What neither reading can see is work that happens wholly inside a gap and leaves nothing at either
+  end: no write, no process there at both ends using 0.01 s, and none born that still runs.
 - **Holder activity.** A holder with no lane monitor, such as a bare admitted command, publishes no observation. Its guard
   entry names where it runs instead (`resources.work_place`): `directory`, the working directory
   at admission, and `progressRun`, the progress folder of a runner admitted for a bare command
