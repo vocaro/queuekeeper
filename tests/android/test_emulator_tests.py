@@ -161,8 +161,15 @@ class EmulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
         status, _, measured, _ = self.ran(self.scenario("cleanup failed"))
         self.assertEqual((status, measured.counted, measured.gaps), (0, (2, 0), []))
 
-    def test_a_shard_with_no_class_to_run_leaves_no_record(self):
-        with patch.object(emulator_tests.Run, "listed", return_value=[]), tempfile.TemporaryDirectory() as temporary:
+    def sharded(self, listed, *options):
+        """(status, what it printed, its records, what its log counts) of two shards over the classes listed, whose
+        instrumentation is a stand-in in which every class has one passing test."""
+        def instrument(run, kind, serial, package, instrumentation_runner, *, tests=(), log, extra=None, idle=()):
+            return run_of("passed"), 0
+
+        with patch.object(emulator_tests.Run, "listed", return_value=listed), \
+                patch.object(emulator_tests.Run, "instrument", instrument), \
+                tempfile.TemporaryDirectory() as temporary:
             results = Path(temporary).resolve() / "results"
             class Pool:
                 def __init__(self, *arguments, **options): pass
@@ -174,10 +181,28 @@ class EmulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
                     patch.object(emulator_tests.Run, "build", return_value=("app.apk", "tests.apk")), \
                     patch.object(emulator_tests.Run, "prepare", return_value=("package", "runner")):
                 status = emulator_tests.main(["--pool", "Example", "--owner", "Test", "--shards", "2",
-                                              "--logs", temporary], Path(temporary))
-            # A run whose map left every class out counts nothing, as before, not no tests.
-            self.assertEqual((status, lane_record.read(results).records), (0, []))
-            self.assertIsNone(lane_record.measure(said.getvalue(), results).counted)
+                                              "--logs", temporary, *options], Path(temporary))
+            measured = lane_record.measure(said.getvalue(), results)
+            return status, said.getvalue(), lane_record.read(results).records, measured.counted
+
+    def test_a_run_whose_map_left_every_class_out_says_so_and_counts_nothing(self):
+        status, said, records, counted = self.sharded([], "--skip-class", "a.B", "--skip-class", "a.C")
+        self.assertEqual((status, records, counted), (0, [], None))
+        for shard in (1, 2):
+            self.assertIn(f"PASS pixel_8-{shard}: no test ran: with the 2 classes left out by --skip-class, as the "
+                          "merge queue does from the lane's function map (testMap), no test class was left", said)
+
+    def test_a_run_with_no_class_and_none_left_out_does_not_blame_the_map(self):
+        status, said, records, counted = self.sharded([])
+        self.assertEqual((status, records, counted), (0, [], None))
+        self.assertIn("no test ran: the runner listed no test class", said)
+        self.assertNotIn("--skip-class", said)
+
+    def test_only_a_shard_with_no_class_leaves_no_record_beside_one_that_ran(self):
+        status, said, records, counted = self.sharded(["a.B"], "--skip-class", "a.C")
+        self.assertEqual((status, len(records), counted), (0, 1, (1, 0)))
+        self.assertIn("PASS pixel_8-2: its share of the classes is empty", said)
+        self.assertNotIn("no test ran", said)
 
     def test_without_the_record_api_the_run_is_read_from_its_log(self):
         with patch.object(mobile_results, "lane_record", None):

@@ -153,6 +153,8 @@ records no map, and the gate stays whole. `--record-coverage` takes no `--shards
 
 A gate narrowed by the map runs `qk emulator-tests --skip-class pkg.Class` for each class the batch does not reach, which the
 runner receives as `-e notClass` (merged with a `notClass` given to `--argument`). Classes the map has not seen run.
+If that leaves no class for `--shards` to share out, for example because the batch deletes the only class it reaches, the
+run passes with no test run, and each shard's line says `no test ran` and that `--skip-class` left them all out.
 
 Each covered method becomes a function spanning the lines of its class file's line table, in the file in the
 checkout (Kotlin code inlined from another file is credited to that file, by the class's SMAP). A signature, a closing
