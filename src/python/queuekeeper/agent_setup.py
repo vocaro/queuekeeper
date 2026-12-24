@@ -32,9 +32,12 @@ RULE = """\
 Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
 background command from your own session's folder, even when the branch is checked out in
 another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
-with a reason, and 75 means the queue is held or still waiting. If the wait is interrupted, the
-entry still lands: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
-which follows the entry already queued. Run tests and builds with `qk run LANE` or
+with a reason, and 75 means the queue is held or the wait reached its limit. Your branch is in the queue
+only once the output says `queued ID` or `ID already holds`: it then stays queued if the wait ends at 75 or
+is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again, which
+follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
+waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
+never report the branch as queued. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.

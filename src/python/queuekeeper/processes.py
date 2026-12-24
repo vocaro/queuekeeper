@@ -731,6 +731,16 @@ def stoppable_sleep(seconds, what):
         time.sleep(min(STOP_POLL, left))
 
 
+def end_by(number):
+    """End this process by the signal number, once what it printed is written, so that its caller reads that signal."""
+    with contextlib.suppress(OSError, ValueError):
+        sys.stdout.flush()
+        sys.stderr.flush()
+    signal.signal(number, signal.SIG_DFL)
+    os.kill(os.getpid(), number)
+    raise SystemExit(128 + number)
+
+
 @contextlib.contextmanager
 def forwarding_signals():
     """Carry out SIGTERM, SIGINT and SIGHUP as a supervised stop, then end by the first one.
@@ -753,12 +763,7 @@ def forwarding_signals():
             number = _stops[0]
             _stops.clear()
             _arrivals.clear()
-            with contextlib.suppress(OSError, ValueError):
-                sys.stdout.flush()
-                sys.stderr.flush()
-            signal.signal(number, signal.SIG_DFL)
-            os.kill(os.getpid(), number)
-            raise SystemExit(128 + number)
+            end_by(number)
 
 
 def released(on_start, pid, environment, go, told):

@@ -50,6 +50,15 @@ def for_closed(closure, message):
             "closed": dict(closure), "reopensAt": until if isinstance(until, (int, float)) else None}
 
 
+def for_unqueued(message, again, held=None, stopped=False):
+    """A `qk land --wait` that ended while it waited for entries ahead, its commit in no queue (vocaro/queuekeeper#673):
+    message says so and why, and again is the command that submits the commit, after a hold's own diagnosis."""
+    if held:
+        said = message if " ".join(held["message"].split()).rstrip(".") in message else f"{message} The queue is held: {held['message']}"
+        return {**held, "message": said, "suggestedCommands": [*held["suggestedCommands"], list(again)]}
+    return advice("wait-interrupted" if stopped else "wait-limit", "session", True, "submit-again", message, [again])
+
+
 def write_hold(path, why, responsible_party=None):
     """Persist the structured hold beside the original text file; a failure cannot stop the queue."""
     target = Path(path).with_name("hold.json")

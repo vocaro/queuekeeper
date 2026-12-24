@@ -14,13 +14,16 @@ def execute(root, operation, command, *, reference=None, identifiers=(), details
 
     details = {} if details is None else details
     requested = list(dict.fromkeys(identifiers))
-    payload = None
+    payload = stopped = None
     with contextlib.redirect_stdout(sys.stderr):
         try:
             if requested:
                 store = queue.Queue(root)
                 for identifier in requested: agent_results.read_entry(store, identifier)
-            status = command()
+            try: status = command()
+            except queue.WaitStopped as error:
+                # The signal still ends the process, once the result is written, with the status a shell gives it.
+                stopped, status = error, 128 + error.signum
             target = details.get("root", root)
             ids = [details["id"]] if details.get("id") else requested
             store = queue.Queue(target)
@@ -40,10 +43,11 @@ def execute(root, operation, command, *, reference=None, identifiers=(), details
             else:
                 commit = queue.text(target, "rev-parse", "--verify", f"{reference}^{{commit}}") if reference else None
                 reason = details.get("refused")
+                waiting = stopped is not None or status == queue.resources.BUSY
                 payload = {"schemaVersion": 1, "id": None, "commit": commit, "landedAs": None,
-                           "state": "refused" if status == 1 else "waiting" if status == queue.resources.BUSY else "already_present",
+                           "state": "refused" if status == 1 else "waiting" if waiting else "already_present",
                            "failure": {"category": "refused", "message": reason} if reason else None,
-                           "artifacts": [], "terminal": status != queue.resources.BUSY,
+                           "artifacts": [], "terminal": not waiting,
                            "recovery": recovery.advice("submission-refused" if reason else "already-present",
                                                        "session" if reason else None, False, "fix-submission" if reason else "none",
                                                        reason or "The commit is already present on origin/main.")}
@@ -52,7 +56,11 @@ def execute(root, operation, command, *, reference=None, identifiers=(), details
                 if details.get("waitsFor"):
                     payload["waitsFor"] = details["waitsFor"]
                     held = recovery.read_hold(store.hold_file, store.held())
-                    payload["recovery"] = held or recovery.advice(
+                    if unqueued := details.get("unqueued"):
+                        payload["recovery"] = recovery.for_unqueued(
+                            unqueued.message or f"{unqueued} is still not queued: the wait ended before it could be.",
+                            unqueued.command, held, stopped is not None)
+                    else: payload["recovery"] = held or recovery.advice(
                         "wait-limit", "session", True, "wait", "The wait ended before this submission could be queued.",
                         [["qk", "queue", "wait", *details["waitsFor"], "--json"]])
         except queue.Refused as error:
@@ -84,10 +92,15 @@ def execute(root, operation, command, *, reference=None, identifiers=(), details
     for row in payload.get("entries", []):
         if row.get("recovery"): row["recovery"] = recovery.in_project(row["recovery"], target)
     if details.get("branchCleanup"): payload["branchCleanup"] = details["branchCleanup"]
+    if operation in ("land", "queue.add"):
+        # Whether the queue took the commit, which exit status 75 alone does not say (vocaro/queuekeeper#673).
+        payload["queued"] = bool(details.get("id"))
+        if payload["queued"] and payload.get("id") is None: payload["id"] = details["id"]
     payload.update(schemaVersion=1, operation=operation, exitStatus=status)
     if requested:
         payload["requestedIds"] = requested
     print(json.dumps(payload, indent=2))
+    if stopped is not None: raise stopped
     return status
 
 

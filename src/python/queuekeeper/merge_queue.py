@@ -2953,13 +2953,85 @@ def repository(root, named):
                      f"{Queue(root).main_checkout}")
 
 
+class WaitStopped(BaseException):
+    """A stop signal that ends `qk land --wait` before it queued its commit (stops_raised)."""
+    def __init__(self, signum):
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
+@contextlib.contextmanager
+def stops_raised():
+    """Raise WaitStopped at the first stop signal, so that the wait can say what it leaves behind. A second one, which
+    a task stop can deliver, does nothing, and the handlers stay as they are after the first, since land then ends
+    this process by it. A signal the caller ignores stays ignored."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous, stopped = {}, []
+    def stop(signum, _frame):
+        if stopped: return
+        stopped.append(signum)
+        raise WaitStopped(signum)
+    for number in processes.STOP_SIGNALS:
+        if signal.getsignal(number) not in (signal.SIG_IGN, None): previous[number] = signal.signal(number, stop)
+    try: yield
+    finally:
+        if not stopped:
+            for number, handler in previous.items(): signal.signal(number, handler)
+
+
+class Unqueued:
+    """The commit of a `qk land --wait` refused for entries ahead alone, which is in no queue while it waits for them.
+    An agent that read only the last lines of that wait, or its exit status 75, took the branch for queued
+    (vocaro/queuekeeper#673), so each line of the wait names the commit as not queued, and so does its last."""
+    def __init__(self, root, args, target, reference, directory=None):
+        self.queue, self.reference = Queue(target), reference
+        self.words = ["land", *([args.reference] if args.reference else []), "--wait"]
+        for name in ("pr", "repo", "note", "why"):
+            if (value := getattr(args, name, None)) is not None: self.words += [f"--{name}", str(value)]
+        for name in ("front", "no_gate", "alone", "detach_landed", "json"):
+            if getattr(args, name, False): self.words.append(f"--{name.replace('_', '-')}")
+        if args.limit != WAIT_LIMIT: self.words += ["--limit", f"{args.limit:g}"]
+        # The command as it was typed, naming the project only when it ran from elsewhere: a permission rule such as
+        # `Bash(qk land *)` matches nothing longer.
+        self.again = qk_said(self.words, root, anywhere=directory is not None
+                             and Path(directory).resolve() != Path(root).resolve())
+        self.command = ["qk", "--project", str(Path(root).resolve()), *self.words]
+        self.commit = self.message = None
+        self.read()
+
+    def read(self):
+        """Take the commit the reference names now, which the next check is of."""
+        found = git(self.queue.root, "rev-parse", "--verify", "-q", f"{self.reference}^{{commit}}")
+        if found.returncode == 0: self.commit = found.stdout.strip()
+
+    def __str__(self): return self.commit[:12] if self.commit else self.reference
+
+    def still(self, why, first=""):
+        """Say, as the last line of a wait that ends without queuing the commit, that it is not queued, why, and the
+        command to run again, once first is done."""
+        self.message = (f"{self} is still not queued, and nothing lands it until it is: {' '.join(why.split()).rstrip('.')}. "
+                        + (f"{first}, run again: " if first else "To queue it, run again: ") + self.again)
+        with contextlib.suppress(OSError): print(self.message, flush=True)
+
+    def entry(self):
+        """The waiting entry that holds the commit after all, as when a signal came just after it was queued, or None."""
+        before = self.commit
+        self.read()
+        return next((entry for entry in self.queue.waiting()
+                     if {before, self.commit} & {entry["tip"], entry.get("replays")}), None)
+
+
 def land(root, args, directory=None):
-    if getattr(args, "json", False):
-        from . import agent_cli
-        details = {"root": root}
-        return agent_cli.execute(root, "land", lambda: _land(root, args, directory, details),
-                                 reference=args.reference or "HEAD", details=details)
-    return _land(root, args, directory)
+    try:
+        if getattr(args, "json", False):
+            from . import agent_cli
+            details = {"root": root}
+            return agent_cli.execute(root, "land", lambda: _land(root, args, directory, details),
+                                     reference=args.reference or "HEAD", details=details)
+        return _land(root, args, directory)
+    except WaitStopped as stopped: processes.end_by(stopped.signum)
 
 
 def _land(root, args, directory=None, details=None):
@@ -2999,31 +3071,66 @@ def _land(root, args, directory=None, details=None):
                              "queue)")
         configuration.pull_request_settings(config.get("pullRequests", {}))
         pull_request = pull_requests.for_queue(target, args.pr, configuration.queue_label(config))
-    while True:
+    reference = pull_request["head"] if pull_request else args.reference or "HEAD"
+
+    def submit():
+        """(the entry's ID, or None when main holds the commit already, None), or (None, why it was refused)."""
         try:
-            identifier = add(target, pull_request["head"] if pull_request else args.reference or "HEAD", args.note,
-                             quiet_wait=args.wait, front=getattr(args, "front", False),
-                             no_gate=getattr(args, "no_gate", False), why=getattr(args, "why", None),
-                             alone=getattr(args, "alone", False), pull_request=pull_request,
-                             start_project=getattr(args, "start_project", None),
-                             **({"earlier": list(earlier.values())} if earlier else {}))
-            break
+            return add(target, reference, args.note,
+                       quiet_wait=args.wait, front=getattr(args, "front", False),
+                       no_gate=getattr(args, "no_gate", False), why=getattr(args, "why", None),
+                       alone=getattr(args, "alone", False), pull_request=pull_request,
+                       start_project=getattr(args, "start_project", None),
+                       **({"earlier": list(earlier.values())} if earlier else {})), None
         except Refused as error:
             if details is not None:
                 details.update(refused=str(error), waitsFor=list(error.waits_for), closed=error.closed,
                                recovery=error.recovery)
-            print(f"queuekeeper: {error}", file=sys.stderr)
-            if not args.wait or not error.waits_for: return 1
+            print(f"queuekeeper: {error}", file=sys.stderr, flush=True)
             earlier.update((entry["id"], entry) for entry in error.built_on)
-            # Refused for entries ahead alone: wait until one of them settles, then check again against the whole
-            # queue, which may name an entry queued meanwhile. Waiting for the rest first
-            # would only put off a conflict with origin/main, which that one's landing can leave and no wait ends
-            # (vocaro/queuekeeper#440).
-            many = len(error.waits_for) > 1
-            print(f"qk land --wait: waits for {', '.join(error.waits_for)}, then checks again against the whole "
-                  f"queue{' as each settles' if many else ''}", file=sys.stderr, flush=True)
-            waited = wait_for(target, error.waits_for, max(0.0, deadline - time.monotonic()), first_settled=True)
-            if waited == resources.BUSY: return waited
+            return None, error
+
+    identifier, refused = submit()
+    if refused is not None:
+        if not args.wait or not refused.waits_for: return 1
+        unqueued = Unqueued(root, args, target, reference, directory)
+        if details is not None: details["unqueued"] = unqueued
+        with stops_raised():
+            try:
+                while refused is not None:
+                    # Refused for entries ahead alone: wait until one of them settles, then check again against the
+                    # whole queue, which may name an entry queued meanwhile. Waiting for the rest first
+                    # would only put off a conflict with origin/main, which that one's landing can leave and no wait
+                    # ends (vocaro/queuekeeper#440).
+                    waits_for = refused.waits_for
+                    many = len(waits_for) > 1
+                    print(f"qk land --wait: {unqueued} is not queued; it waits for {', '.join(waits_for)}, then "
+                          f"checks again against the whole queue{' as each settles' if many else ''}",
+                          file=sys.stderr, flush=True)
+                    waited = wait_for(target, waits_for, max(0.0, deadline - time.monotonic()),
+                                      first_settled=True, unqueued=unqueued)
+                    if waited == resources.BUSY: return waited
+                    unqueued.read()
+                    identifier, refused = submit()
+                    if refused is not None and not refused.waits_for:
+                        if not unqueued.entry():
+                            unqueued.still("the check after the wait refused it, as said above", "Once that is settled")
+                        return 1
+            except (WaitStopped, Exception) as error:
+                # Queued or not: a signal or a failure can come just after add saved the entry.
+                stopped = isinstance(error, WaitStopped)
+                queued = None
+                with contextlib.suppress(OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    queued = unqueued.entry()
+                if queued:
+                    if details is not None: details["id"] = queued["id"]
+                    with contextlib.suppress(OSError):
+                        print(f"{queued['id']} is queued, and stays queued without this command: follow it with "
+                              + qk_said(["queue", "wait", queued["id"]], target, anywhere=True), flush=True)
+                else:
+                    unqueued.still(f"{error} ended this command while it waited for {', '.join(waits_for)}" if stopped
+                                   else str(error))
+                raise
     if details is not None:
         details["id"] = identifier
         details.pop("refused", None)
@@ -4196,23 +4303,26 @@ def round_facts(state, identifier, at=None):
 class Follow:
     """What `qk land --wait` and `qk queue wait` print of an entry while it waits (vocaro/queuekeeper#41): a line
     each time its situation changes, never the same situation twice, and, after HEARTBEAT seconds with no line, a
-    heartbeat that says what it still waits for, with the facts `qk queue status` shows of its round."""
-    def __init__(self, identifier, clock=time.monotonic):
-        self.identifier, self.clock = identifier, clock
+    heartbeat that says what it still waits for, with the facts `qk queue status` shows of its round. With unqueued,
+    a commit that waits for the entry before it can be queued (Unqueued), each line says first that it is not."""
+    def __init__(self, identifier, clock=time.monotonic, unqueued=None):
+        self.identifier, self.clock, self.unqueued = identifier, clock, unqueued
         self.said, self.last = set(), clock()
 
     def look(self, queue, entry, state, at=None):
         """The line to print now for entry, or None."""
         key, words = situation(queue, entry, state, at)
+        words = f"{self.identifier} {words}" if self.unqueued is None else \
+            f"{self.unqueued} is not queued; it waits for {self.identifier}, which {words}"
         now = self.clock()
         if key not in self.said:
             self.said.add(key)
             self.last = now
-            return f"{self.identifier} {words}"
+            return words
         if now - self.last < HEARTBEAT: return None
         self.last = now
         facts = round_facts(state, self.identifier, at) if state else ""
-        return f"heartbeat: {self.identifier} {words}" + (f"; {facts}" if facts else "")
+        return f"heartbeat: {words}" + (f"; {facts}" if facts else "")
 
 
 # A line of a check's output that names what it found by PATH:LINE:, as qk docs check's and a preflight lane's do
@@ -5021,8 +5131,9 @@ def failed_lane_excerpt(lane_log, dispatch_output, lane, swift_assertions=()):
     return excerpt
 
 
-def followed(queue, looks):
-    """Print the progress each (Follow, entry) has to say, with one shared estimate pass when there is a line."""
+def followed(queue, looks, unqueued=None):
+    """Print the progress each (Follow, entry) has to say, with one shared estimate pass when there is a line. An
+    estimate names its entry when unqueued, the commit that waits for it (Unqueued), would read as the one landing."""
     try:
         working = queue.working()
         state = rerun_waits(queue.round_state()) if working else None
@@ -5040,7 +5151,9 @@ def followed(queue, looks):
             except Exception as error:  # noqa: BLE001 - the estimate must not hide progress
                 missing = landing_estimate.unknown(f"the estimate could not be made: {error}")
         for identifier, line in lines:
-            print(f"{line}; {landing_estimate.words(found.get(identifier, missing), at)}", flush=True)
+            estimate = found.get(identifier, missing)
+            whose = "" if unqueued is None else f"{identifier}'s " if "unknown" in estimate else f"{identifier} "
+            print(f"{line}; {whose}{landing_estimate.words(estimate, at)}", flush=True)
     except Exception: pass  # noqa: BLE001 - a progress line must not end the wait
 
 
@@ -5076,20 +5189,24 @@ def wait(root, identifier, limit=WAIT_LIMIT):
         time.sleep(POLL)
 
 
-def wait_for(root, identifiers, limit=WAIT_LIMIT, first_settled=False):
+def wait_for(root, identifiers, limit=WAIT_LIMIT, first_settled=False, unqueued=None):
     """`qk queue wait ID ID ...`, as an qk land refusal names it: return once none of the entries is queued, in its
     gate or passed, so that one a `--front` entry sends back to queued keeps the wait going, saying where each ended
     and what is worth doing next: 0 each landed, so rebase; 1 one came back, so the commit it conflicted with may
     apply as it is; 75 while the queue is held or the limit passes with one still waiting.
     `qk queue wait` with one ID is `wait`'s, which follows an entry of your own; qk land --wait waits here, with
     first_settled, which returns once any of the entries has settled: 1 while others still wait, as qk land checks
-    again whatever the settled one's result."""
+    again whatever the settled one's result, and with unqueued, its own commit (Unqueued), which each line then says is
+    not queued."""
     identifiers = list(dict.fromkeys(identifiers))
     queue = Queue(root)
     unknown = [identifier for identifier in identifiers if queue.read(identifier) is None]
     if unknown: raise ValueError(f"The queue has no entr{'y' if len(unknown) == 1 else 'ies'} {', '.join(unknown)}")
     deadline = time.monotonic() + limit
-    follows = {identifier: Follow(identifier) for identifier in identifiers}
+    follows = {identifier: Follow(identifier, unqueued=unqueued) for identifier in identifiers}
+    def checks_again():
+        if unqueued is not None:
+            print(f"{unqueued} is not queued yet: qk land --wait checks it again now", flush=True)
     while True:
         entries = [queue.read(identifier) or {"id": identifier, "state": REMOVED, "subject": "(no record)"}
                    for identifier in identifiers]
@@ -5101,9 +5218,11 @@ def wait_for(root, identifiers, limit=WAIT_LIMIT, first_settled=False):
                 if all(entry.get("pullRequest") for entry in entries):
                     print("all landed: GitHub marks each pull request merged")
                 else: print("all landed: rebase onto origin/main, then `qk land` again")
+                checks_again()
                 return 0
             print(f"{', '.join(back)} came back, so a commit that conflicted with {'them' if len(back) > 1 else 'it'} "
                   "may apply as it is: `qk land` again checks again")
+            checks_again()
             return 1
         said = ", ".join(f"{entry['id']} ({entry['state']})" for entry in waiting)
         if first_settled and len(waiting) < len(entries):
@@ -5112,15 +5231,19 @@ def wait_for(root, identifiers, limit=WAIT_LIMIT, first_settled=False):
             back = [entry["id"] for entry in entries if entry["state"] not in (*WAITING, LANDED)]
             print((f"{', '.join(back)} came back, and " if back else "") + f"{said} still waiting: checks again now",
                   flush=True)
+            checks_again()
             return 1
         why = queue.held()
         if why:
-            print(f"{said} waiting, and the queue is held {why}")
+            held = f"{said} waiting, and the queue is held {why}"
+            if unqueued is not None: unqueued.still(held, "Once the hold is cleared")
+            else: print(held)
             return resources.BUSY
         if time.monotonic() >= deadline:
-            print(f"{said} still waiting after {limit:g}s")
+            if unqueued is not None: unqueued.still(f"{said} still waiting when this wait reached its limit")
+            else: print(f"{said} still waiting after {limit:g}s")
             return resources.BUSY
-        followed(queue, [(follows[entry["id"]], entry) for entry in waiting])
+        followed(queue, [(follows[entry["id"]], entry) for entry in waiting], unqueued)
         queue.start()
         time.sleep(POLL)
 
@@ -11972,13 +12095,16 @@ def land_arguments(parser):
     parser.add_argument("--wait", action="store_true", help="follow it to its result and print the landed commit: "
                         "0 landed, 1 came back or was refused, as it conflicts with what is ahead of it, 75 held or "
                         "still waiting at the limit. Refused for entries ahead alone, it waits for them and checks "
-                        "again as each settles")
+                        "again as each settles; until that queues it, it is not queued, each line says so, and if the "
+                        "wait ends first, at 75 or by a signal, nothing lands it until you run the command again. Once "
+                        "the output says `queued ID`, or that ID already holds it, it stays queued without the wait")
     parser.add_argument("--limit", type=float, default=WAIT_LIMIT, metavar="SECONDS")
     parser.add_argument("--detach-landed", action="store_true", help="with --wait, once the branch is proven landed "
                         "and this worktree has it checked out at the landed tip with no change to a tracked file, "
                         "detach this worktree's HEAD without changing a file and delete the branch")
     parser.add_argument("--note", help="what the entry is, for `qk queue status`")
-    parser.add_argument("--json", action="store_true", help="write one versioned JSON result; progress goes to standard error")
+    parser.add_argument("--json", action="store_true", help="write one versioned JSON result, whose `queued` says "
+                        "whether the queue took the commit; progress goes to standard error")
     options(parser)
 
 
