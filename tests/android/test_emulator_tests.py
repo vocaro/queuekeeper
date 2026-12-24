@@ -162,12 +162,14 @@ class EmulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
         self.assertEqual((status, measured.counted, measured.gaps), (0, (2, 0), []))
 
     def sharded(self, listed, *options):
-        """(status, what it printed, its records, what its log counts) of two shards over the classes listed, whose
-        instrumentation is a stand-in in which every class has one passing test."""
+        """(status, what it printed, its records, what its log counts) of two shards over the classes listed, or over
+        the listing adb gives when listed is None. The instrumentation is a stand-in whose one test passes."""
         def instrument(run, kind, serial, package, instrumentation_runner, *, tests=(), log, extra=None, idle=()):
             return run_of("passed"), 0
 
-        with patch.object(emulator_tests.Run, "listed", return_value=listed), \
+        listing = contextlib.nullcontext() if listed is None else \
+            patch.object(emulator_tests.Run, "listed", return_value=listed)
+        with listing, \
                 patch.object(emulator_tests.Run, "instrument", instrument), \
                 tempfile.TemporaryDirectory() as temporary:
             results = Path(temporary).resolve() / "results"
@@ -203,6 +205,19 @@ class EmulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
         self.assertEqual((status, len(records), counted), (0, 1, (1, 0)))
         self.assertIn("PASS pixel_8-2: its share of the classes is empty", said)
         self.assertNotIn("no test ran", said)
+
+    def test_a_listing_that_failed_or_stopped_partway_is_unmeasured(self):
+        partial = "INSTRUMENTATION_STATUS: class=a.B\nINSTRUMENTATION_STATUS: test=t\nINSTRUMENTATION_STATUS_CODE: 1\n" \
+                  "INSTRUMENTATION_STATUS: class=a.B\nINSTRUMENTATION_STATUS: test=t\nINSTRUMENTATION_STATUS_CODE: 0\n"
+        for answer in (emulator_tests.adb.Failed("shell am instrument exited 1: device offline"),
+                       [SimpleNamespace(stdout="INSTRUMENTATION_FAILED: Process crashed.\n")],
+                       [SimpleNamespace(stdout=partial)]):
+            with self.subTest(answer=answer), patch.object(emulator_tests.adb, "run", side_effect=answer) as asked:
+                status, said, _, counted = self.sharded(None, "--skip-class", "a.C")
+                self.assertEqual((status, counted), (lane_results.UNMEASURED, (0, 0)))
+                self.assertIn(f"UNMEASURED pixel_8-2: {emulator_tests.UNLISTED}", said)
+                self.assertNotIn("PASS", said)
+                asked.assert_called_once()
 
     def test_without_the_record_api_the_run_is_read_from_its_log(self):
         with patch.object(mobile_results, "lane_record", None):
