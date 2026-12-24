@@ -67,7 +67,7 @@ peak memory and live instrumentation qualification remain outstanding.
 On 2026-12-21 UTC, an approved Apple Silicon receiver (arm64, macOS 27.2,
 build 26B123, host Python 3.15.3) qualified a managed CLI baseline on
 macOS 27.3 (26C62) with Tart 2.43.0, Xcode 27.2 (27B52), approved guest
-Python 3.14 or newer, and the packaged qk-cli-5 runner. The pinned upstream
+Python 3.14 or newer, and the then-packaged qk-cli-5 runner. The pinned upstream
 Tart archive and its signature were verified; the executable was discovered as an
 external installation. The local IPSW and offline materials were approved, and the
 disconnected attended boot and preparation were recorded. Tart's ordinary IPSW

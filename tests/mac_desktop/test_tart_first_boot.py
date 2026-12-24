@@ -207,14 +207,23 @@ class FirstBoot(unittest.TestCase):
     def test_desktop_bootstrap_installs_only_reviewed_service_before_rotation(self):
         self.offline_recovery(desktop=True)
 
-    def test_desktop_framework_permissions_repair_preserves_unrelated_modes_and_is_idempotent(self):
+    def test_desktop_framework_permissions_repair_covers_the_whole_version_and_is_idempotent(self):
         repair = self.framework_repair()
         with tempfile.TemporaryDirectory() as temporary:
             root, python = self.framework_fixture(temporary)
             versions, version, bin_directory = reversed(python.parents[:3])
-            sibling = version / 'unrelated'
-            sibling.mkdir(mode=0o775)
-            for directory, mode in ((sibling, 0o775), (versions, 0o775),
+            library = version / 'lib/python3.15'
+            library.mkdir(parents=True)
+            module = library / 'module.py'
+            module.write_text('')
+            module.chmod(0o664)
+            outside = root / 'outside'
+            outside.write_text('')
+            outside.chmod(0o664)
+            (version / 'link').symlink_to(outside)
+            other = versions / '3.14'
+            other.mkdir()
+            for directory, mode in ((other, 0o775), (library, 0o2775), (library.parent, 0o775), (versions, 0o775),
                                     (version, 0o753), (bin_directory, 0o777)):
                 directory.chmod(mode)
             python.chmod(python.stat().st_mode | stat.S_IWGRP)
@@ -222,13 +231,15 @@ class FirstBoot(unittest.TestCase):
             for _ in range(2):
                 repair(python, digest, root, os.getuid())
                 self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in
-                                  (versions, version, bin_directory, sibling, python)],
-                                 [0o755, 0o751, 0o755, 0o775, 0o755])
+                                  (versions, version, bin_directory, library.parent, library, module, python)],
+                                 [0o755, 0o751, 0o755, 0o755, 0o2755, 0o644, 0o755])
+                # A link's target and another version are not this package's to change.
+                self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in (outside, other)], [0o664, 0o775])
 
     def test_desktop_framework_permissions_repair_refuses_untrusted_objects_before_chmod(self):
         repair = self.framework_repair()
         for problem in ('parent-mode', 'directory-link', 'executable-link', 'hard-link',
-                        'wrong-owner', 'digest'):
+                        'wrong-owner', 'digest', 'special-file'):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as temporary:
                 root, python = self.framework_fixture(temporary)
                 versions = python.parents[2]
@@ -249,6 +260,8 @@ class FirstBoot(unittest.TestCase):
                     os.link(python, python.with_name('another-python'))
                 elif problem == 'wrong-owner':
                     uid += 1
+                elif problem == 'special-file':
+                    os.mkfifo(python.parents[1] / 'pipe')
                 else:
                     python.chmod(python.stat().st_mode | stat.S_IWGRP)
                     digest = '0' * 64
@@ -333,6 +346,7 @@ class FirstBoot(unittest.TestCase):
                     (media / name).write_text('synthetic protected artifact')
             files = {p.name: {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(), 'size': p.stat().st_size} for p in media.iterdir()}
             script = tart_bootstrap.cli_installer(files, license_accepted=accepted).decode()
+            if desktop: (media / tart_bootstrap.ADMIN_PASSWORD).write_text('abcd-efgh-jkmn-pqrs\n')
             installer = media / tart_bootstrap.CLI_INSTALLER
             # Every account, privilege, system installation and shutdown operation
             # is replaced with a checked executable in this private fixture.
@@ -386,6 +400,10 @@ elif name == 'python3':
         sys.stdin.read()
         step = os.environ['QK_ACCOUNT_STEP']
         with (r/'account-steps').open('a') as out: out.write(step + '\n')
+        if step == 'autologin':
+            if os.environ.get('FIXTURE_AUTOLOGIN_SET') == 'no': sys.exit(1)
+            (r/'auto-login-test').touch()
+            sys.exit(0)
         if step == 'create' and os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()
         sys.exit(int(os.environ.get('FIXTURE_' + step.upper(), '1')))
 elif name == 'desktop-python':
@@ -409,7 +427,12 @@ elif name == 'swiftc':
     shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
 elif name == 'rotate-admin':
     if os.environ.get('FIXTURE_ROTATION_FAIL') == 'yes': sys.exit(2)
-    if os.environ.get('FIXTURE_AUTOLOGIN_AFTER_ROTATION') == 'yes': (r/'auto-login-off').unlink()
+    if (r/'media/qk-admin-password').exists():
+        assert args[1:] == ['kept'] and sys.stdin.read() == 'abcd-efgh-jkmn-pqrs\n'
+    else: assert len(args) == 1
+    if os.environ.get('FIXTURE_AUTOLOGIN_AFTER_ROTATION') == 'yes':
+        (r/'auto-login-off').unlink()
+        (r/'auto-login-test').unlink(missing_ok=True)
     print('qk-admin-rotation-verified-v1')
 elif name == 'sysadminctl':
     assert args[0] == '-autologin'
@@ -417,9 +440,11 @@ elif name == 'sysadminctl':
     if args[1] == 'off':
         if os.environ.get('FIXTURE_AUTOLOGIN_FAIL') == 'yes': sys.exit(2)
         state.touch()
+        (r/'auto-login-test').unlink(missing_ok=True)
     else:
         assert args[1] == 'status'
         if os.environ.get('FIXTURE_AUTOLOGIN_UNKNOWN') == 'yes': print('unavailable', file=sys.stderr)
+        elif (r/'auto-login-test').exists(): print('Automatic login user: qk-test', file=sys.stderr)
         else: print('Automatic login is ' + ('OFF' if state.exists() else 'ON'), file=sys.stderr)
 elif name == 'sudo': sys.exit(0 if os.environ.get('FIXTURE_AUTH') == 'yes' else 1)
 elif name == 'createhomedir': (r/'home').mkdir(exist_ok=True)
@@ -575,6 +600,14 @@ elif name == 'launchctl':
             self.assertFalse(receipt.exists())
             sdk.mkdir()
             if desktop:
+                # What can be tried again comes before the service, which installs once.
+                generated = media / tart_bootstrap.ADMIN_PASSWORD
+                generated.rename(root / 'aside')
+                self.assertIn('administrator password is unavailable', run(FIXTURE_CHOICE='1').stderr)
+                (root / 'aside').rename(generated)
+                self.assertIn('automatic sign-in of qk-test', run(FIXTURE_CHOICE='1', FIXTURE_AUTOLOGIN_SET='no').stderr)
+                self.assertNotIn('desktop-python -I -S ', log.read_text())
+                self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
                 denied = run(FIXTURE_CHOICE='1', FIXTURE_DESKTOP_FAIL='yes')
                 self.assertNotEqual(denied.returncode, 0)
                 self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
@@ -615,6 +648,8 @@ elif name == 'launchctl':
             self.assertLess(operations.rindex('sysadminctl -autologin status'), operations.index('shutdown -h now'))
             self.assertGreater(operations.rindex('sysadminctl -autologin status'), operations.rindex('rotate-admin '))
             self.assertIn('sudo -u qk-admin ', operations)
+            self.assertEqual((root / 'auto-login-test').exists(), desktop)
+            self.assertNotIn('abcd-efgh', operations + result.stdout + result.stderr)
             if desktop:
                 self.assertIn('desktop-python -I -S ', operations)
                 self.assertLess(operations.rindex('swiftc -sdk '), operations.rindex('desktop-python -I -S '))

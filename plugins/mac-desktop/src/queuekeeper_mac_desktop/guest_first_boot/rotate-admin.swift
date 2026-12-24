@@ -17,8 +17,17 @@ private func freshPassword() throws -> String {
     return Data(bytes).base64EncodedString()
 }
 
-private func rotate(verify: (String) throws -> Void, change: (String, String) throws -> Void) throws {
-    let replacement = try freshPassword()
+// The owner's Mac generated this one and keeps it in a private file, so that
+// the owner can grant a desktop guest its privacy permissions.
+private func keptPassword(_ line: String?) throws -> String {
+    guard let line, line.range(of: "^[a-z]{4}(-[a-z]{4}){3}\\z", options: .regularExpression) != nil else {
+        throw RotationError.refused
+    }
+    return line
+}
+
+private func rotate(to kept: String? = nil, verify: (String) throws -> Void, change: (String, String) throws -> Void) throws {
+    let replacement = try kept ?? freshPassword()
     try verify(setupPassword)
     try change(setupPassword, replacement)
     try verify(replacement)
@@ -50,6 +59,20 @@ try rotate(verify: { value in
     accepted = true
 })
 precondition(accepted && stored != setupPassword)
+let kept = try keptPassword("abcd-efgh-jkmn-pqrs")
+stored = setupPassword
+try rotate(to: kept, verify: { value in
+    guard value == stored else {
+        throw NSError(domain: ODFrameworkErrorDomain, code: Int(kODErrorCredentialsInvalid.rawValue))
+    }
+}, change: { _, new in stored = new })
+precondition(stored == kept)
+for line in [nil, "", setupPassword, "abcd-efgh-jkmn-pqrs\n", "abcd-efgh-jkmn"] {
+    do {
+        _ = try keptPassword(line)
+        preconditionFailure("unreviewed administrator password accepted")
+    } catch { }
+}
 for failure in 0..<4 {
     var step = 0
     do {
@@ -75,7 +98,7 @@ do {
 do {
     var model = [CChar](repeating: 0, count: 256)
     var size = model.count
-    guard geteuid() == 0, CommandLine.arguments.count == 2,
+    guard geteuid() == 0, CommandLine.arguments.count == 2 || CommandLine.arguments.dropFirst(2) == ["kept"],
           sysctlbyname("hw.model", &model, &size, nil, 0) == 0,
           String(cString: model).hasPrefix("VirtualMac"),
           let expectedGUID = UUID(uuidString: CommandLine.arguments[1]) else {
@@ -91,7 +114,8 @@ do {
         }
         return record
     }
-    try rotate(verify: { try localRecord().verifyPassword($0) },
+    let kept = CommandLine.arguments.count == 2 ? nil : try keptPassword(readLine())
+    try rotate(to: kept, verify: { try localRecord().verifyPassword($0) },
                change: { try localRecord().changePassword($0, toPassword: $1) })
     print("qk-admin-rotation-verified-v1")
 } catch {

@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -115,6 +117,54 @@ class Installation(unittest.TestCase):
             self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
             desktop_install.remove(contents, config, socket=root / "socket", **options)
             self.assertFalse(installed.exists())
+
+    def test_setup_finishes_only_once_the_service_listens(self):
+        config = {"python": {"path": "/approved/python3.15"}}
+        # A Unix socket's path is limited to about 100 characters.
+        with tempfile.TemporaryDirectory(prefix="qk-", dir="/tmp") as folder:
+            root = Path(folder).resolve()
+            directory = root / "s"
+            now = [0]
+            listener = socket.socket(socket.AF_UNIX)
+            self.addCleanup(listener.close)
+
+            def sleep(seconds):
+                now[0] += seconds
+                if now[0] == 3:
+                    directory.mkdir()
+                    listener.bind(str(directory / "control.sock"))
+
+            run = mock.Mock()
+            options = dict(root=root, socket=directory, owner=os.getuid(), clock=lambda: now[0], run=run)
+            desktop_install.confirm(config, sleep=sleep, **options)
+            self.assertEqual(now, [3])
+            run.assert_not_called()
+
+    def test_a_service_that_does_not_start_is_refused_with_its_own_reason(self):
+        config = {"python": {"path": "/approved/python3.15"}}
+        with tempfile.TemporaryDirectory(prefix="qk-desktop-start-") as folder:
+            root = Path(folder).resolve()
+            directory = root / "socket"
+            directory.mkdir()
+            (directory / "control.sock").write_text("a file is not a listening service")
+            for said, reason in (("unsafe-service-runtime\n", "unsafe-service-runtime"), ("", "unknown"),
+                                 ("private detail /path\n", "unknown")):
+                now = [0]
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, said, ""))
+                with self.subTest(said=said), self.assertRaises(desktop_install.NotListening) as refused:
+                    desktop_install.confirm(config, root=root, socket=directory, owner=os.getuid(), clock=lambda: now[0],
+                                            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds), run=run)
+                self.assertEqual(str(refused.exception), reason)
+                self.assertEqual(run.call_args.args[0], ["/approved/python3.15", "-I", "-S", str(root / "service.py"), "check"])
+
+    def test_the_service_names_why_it_would_not_start(self):
+        with mock.patch.object(os, "geteuid", return_value=501):
+            self.assertEqual(desktop_service.check(), "root-service-required")
+        with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(desktop_service, "Journal"):
+            for problem, said in ((None, "ready"), (desktop_service.Refused("unsafe-service-runtime"), "unsafe-service-runtime"),
+                                  (FileNotFoundError("/private/path"), "service-check-failed")):
+                with self.subTest(said=said), mock.patch.object(desktop_service, "configuration", side_effect=problem):
+                    self.assertEqual(desktop_service.check(), said)
 
     def test_bootstrap_materials_pair_and_private_approval(self):
         with tempfile.TemporaryDirectory(prefix="qk-desktop-bootstrap-") as folder:

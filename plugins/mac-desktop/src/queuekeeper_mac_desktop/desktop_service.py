@@ -573,7 +573,7 @@ def root_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def protected_runtime(python):
+def protected_runtime(python, *, owner=0):
     executable = Path(python["path"])
     prefix = executable.parent.parent
     if (Path(sys.executable).resolve() != executable or Path(sys.base_prefix).resolve() != prefix
@@ -587,12 +587,16 @@ def protected_runtime(python):
             path = Path(directory) / name
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
-                actual = path.resolve(strict=True)
-                if (info.st_uid != 0 or not (actual.is_relative_to(prefix)
+                actual = path.resolve()
+                if (info.st_uid != owner or not (actual.is_relative_to(prefix)
                         or actual.is_relative_to("/System/Library") or actual.is_relative_to("/usr/lib"))):
                     raise Refused("unsafe-service-runtime")
+                # The python.org package ships links to nothing, for Tcl and Tk
+                # headers. Only root could put a file where they point.
+                if not actual.exists():
+                    continue
                 info = actual.lstat()
-            if (info.st_uid != 0 or info.st_mode & 0o022
+            if (info.st_uid != owner or info.st_mode & 0o022
                     or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))):
                 raise Refused("unsafe-service-runtime")
 
@@ -801,6 +805,16 @@ class NativeAdapter:
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                        env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, start_new_session=True)
 
+    def retire_helper(self):
+        """End the idle helper; the next observation starts a new one."""
+        helper = self.helper
+        helper.stdin.close()
+        try:
+            helper.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(helper.pid, signal.SIGKILL)
+            helper.wait()
+
     def native(self, operation, **fields):
         self.launch_helper()
         try:
@@ -868,9 +882,23 @@ class NativeAdapter:
 
     def status(self):
         try:
-            return self.native("status", policy=self.config["policy"])
+            answer = self.native("status", policy=self.config["policy"])
+            # macOS tells a running program about Screen Recording only after a
+            # restart. Wait until that is all that is missing, so that an open
+            # Automation question keeps the program that asked it.
+            if (not self.reserved and answer.get("capturePreflight") == "refused"
+                    and answer.get("accessibilityPreflight") == answer.get("automationPreflight") == "confirmed"):
+                self.retire_helper()
+            return answer
         except Refused:
             return {"testConsole": "unknown", "continuousGuard": "unavailable"}
+
+    def ask_permissions(self):
+        """Show macOS's own questions in the signed-in test account. Nothing here answers them."""
+        try:
+            return self.native("permissions", policy=self.config["policy"]) == {"asked": True}
+        except Refused:
+            return False
 
     def snapshot(self, policy):
         return self.native("snapshot", policy=policy)
@@ -1107,6 +1135,13 @@ def serve_connection(connection, service, config, *, peer=peer_uid):
             if "pickerManifest" in config:
                 status["pickerManifest"] = config["pickerManifest"]
             emit(status)
+        elif request.get("operation") == "permissions":
+            # Only before any test has run in this guest, and never for a baseline that must stay unasked.
+            if not token(request.get("challenge")):
+                raise Refused("invalid-request")
+            asked = (service.record is None and config["policy"]["mode"] != "picker"
+                     and service.adapter.ask_permissions())
+            emit({"challenge": request["challenge"], "asked": asked})
         elif "desktop" in request:
             connection.settimeout(2)
             service.work(request, emit, disconnected)
@@ -1179,7 +1214,24 @@ def main():
                             fcntl.flock(operation, fcntl.LOCK_UN)
 
 
+def check():
+    """Say in one fixed word why the service would refuse to start, for the attended installer."""
+    try:
+        if os.geteuid() != 0:
+            raise Refused("root-service-required")
+        configuration()
+        Journal(STATE, owner=0)
+    except Refused as error:
+        return error.code
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return "service-check-failed"
+    return "ready"
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["check"]:
+        print(check())
+        sys.exit(0)
     try:
         main()
     except (OSError, ValueError):

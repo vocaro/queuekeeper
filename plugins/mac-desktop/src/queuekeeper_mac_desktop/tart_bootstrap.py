@@ -21,6 +21,10 @@ DESKTOP_FIRST_BOOT_BYTES = b"qk-desktop-first-boot-v1\n"
 # kept on the parent Mac beside the candidate's record. No plan, receipt or log holds it.
 DESKTOP_PASSWORD = "qk-test-password"
 DESKTOP_PASSWORD_SUFFIX = ".desktop-password"
+# A desktop guest's owner needs its administrator to grant Accessibility and Screen Recording. Its generated password
+# travels and is kept the same way. A command-line guest's administrator password is still discarded.
+ADMIN_PASSWORD = "qk-admin-password"
+ADMIN_PASSWORD_SUFFIX = ".admin-password"
 DESKTOP_PASSWORD_PATTERN = "[a-z]{4}(-[a-z]{4}){3}"
 LICENSES = "xcode-licenses.json"
 DESKTOP_FILES = {"desktop-service": "desktop-service.json", "desktop-installer": "install-desktop.py"}
@@ -38,6 +42,8 @@ AUTO_LOGIN_MARKER = "qk-admin-autologin-off-v1"
 AUTO_LOGIN_BYTES = (AUTO_LOGIN_MARKER + "\n").encode()
 AUTO_LOGIN_EVIDENCE = {"sha256": hashlib.sha256(AUTO_LOGIN_BYTES).hexdigest(), "size": len(AUTO_LOGIN_BYTES)}
 AUTO_LOGIN_STATUS = r"^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+ sysadminctl\[[0-9]+:[0-9]+\] )?Automatic login is OFF\.?$"
+# A desktop guest signs in its own standard test account, and never another one.
+DESKTOP_LOGIN_STATUS = AUTO_LOGIN_STATUS.replace("Automatic login is OFF", "Automatic login user: qk-test")
 COPY_KEY = "copy-companion"
 COPY_BINARY = tart_guest_copy.NAME
 COPY_LAUNCHER = "Enable Queuekeeper Copy.command"
@@ -149,13 +155,13 @@ def xcode_license(directory, profile, build, record=None):
     return {"xcodeBuild": build, "xcodeSha256": entry["sha256"], "accepted": entry["sha256"] in accepted_licenses(directory)}
 
 
-def desktop_password_path(directory, name):
-    return directory / "tart-baselines" / (name + DESKTOP_PASSWORD_SUFFIX)
+def desktop_password_path(directory, name, *, admin=False):
+    return directory / "tart-baselines" / (name + (ADMIN_PASSWORD_SUFFIX if admin else DESKTOP_PASSWORD_SUFFIX))
 
 
-def desktop_password(directory, name, *, create=False):
-    """The candidate's own qk-test password, which its owner types at the guest's login window; None without one."""
-    path = desktop_password_path(directory, name)
+def desktop_password(directory, name, *, create=False, admin=False):
+    """The candidate's own qk-test password, or its administrator's, which its owner types in the guest; None without one."""
+    path = desktop_password_path(directory, name, admin=admin)
     text = private_text(path)
     if text is None:
         if not create: return None
@@ -192,7 +198,8 @@ def cli_installer(files, *, license_accepted=False):
             .replace("@@DESKTOP_SETUP@@", "1" if desktop else "0")
             .replace("@@LICENSE_ACCEPTED@@", "1" if license_accepted else "0")
             .replace("@@AUTO_LOGIN@@", "1" if AUTO_LOGIN_MARKER in files else "0")
-            .replace("@@AUTO_LOGIN_STATUS@@", AUTO_LOGIN_STATUS).encode())
+            .replace("@@AUTO_LOGIN_STATUS@@", AUTO_LOGIN_STATUS)
+            .replace("@@DESKTOP_LOGIN_STATUS@@", DESKTOP_LOGIN_STATUS).encode())
 
 
 # The initial guest administrator's password, also in guest_first_boot/main.swift.

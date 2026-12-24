@@ -110,12 +110,44 @@ def starting_conditions(mode, observed):
 def scoped_diagnostics(status):
     """Return only fixed native observations, including a refused setup."""
     readiness = {"confirmed", "refused", "unknown"}
-    allowed = {key: readiness for key in ("testConsole", "displayAwake", "unlocked", "accessibilityPreflight", "capturePreflight")}
+    allowed = {key: readiness for key in ("testConsole", "displayAwake", "unlocked", "accessibilityPreflight", "capturePreflight",
+                                                "automationPreflight")}
     allowed.update(continuousGuard={"unavailable"},
                    booksAccountMenu={"sign-in-shown", "sign-out-shown", "unknown"},
                    booksLibrary={"unknown"}, booksSync={"unknown"}, voicePublication={"readable", "unknown"})
     return {name: status[name] for name, values in allowed.items()
             if isinstance(status.get(name), str) and status[name] in values}
+
+
+def signed_in(status):
+    return all(status.get(key) == "confirmed" for key in ("testConsole", "unlocked", "displayAwake"))
+
+
+def missing(recipe, status):
+    """What the operator still has to do in the guest, in order; nothing when it is ready."""
+    if not signed_in(status): return ["sign in to the VM as qk-test"]
+    names = {"accessibility": ("accessibilityPreflight", "allow Accessibility in the VM's System Settings"),
+             "screen-capture": ("capturePreflight", "allow Screen Recording in the VM's System Settings"),
+             "automation": ("automationPreflight", "allow the VM's Automation question for the test app")}
+    needed = [text for grant, (key, text) in names.items() if grant in recipe["guiGrants"] and status.get(key) != "confirmed"]
+    if (not needed and recipe["desktop"]["mode"] == "books"
+            and status.get("booksAccountMenu") not in ("sign-in-shown", "sign-out-shown")):
+        needed.append("open Books in the VM")
+    return needed
+
+
+def request_permissions(recipe, endpoint):
+    """Have the guest show macOS's own permission questions. The operator answers them; True once it was asked."""
+    challenge = os.urandom(16).hex()
+    request = guest_desktop.signed_request(recipe, {"operation": "permissions", "challenge": challenge})
+    try:
+        result = endpoint([recipe["runnerPath"], "desktop-v1"], data=desktop_service.canonical(request),
+                          timeout=30, interactive=True, restoring=False)
+    except TimeoutError:
+        return False
+    if result.returncode or len(result.stdout) > desktop_service.LIMIT: return False
+    reply = desktop_service.unseal(recipe["desktopService"]["key"], json.loads(result.stdout))
+    return reply == {"challenge": challenge, "asked": True}
 
 
 class ServiceUnavailable(ValueError):

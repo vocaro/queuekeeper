@@ -1,6 +1,7 @@
 """Exercise the real protected broker against controlled console boundaries."""
 import hashlib
 import json
+import os
 import socket
 import struct
 import sys
@@ -164,6 +165,74 @@ class ServiceTest(unittest.TestCase):
         thread.join(timeout=host_isolation.stretched(10))
         self.assertFalse(thread.is_alive())
         return subprocess.CompletedProcess(args, 0 if output else 2, output, b"")
+
+    def test_runtime_allows_the_packages_dead_links_but_nothing_writable_or_outside(self):
+        with tempfile.TemporaryDirectory(prefix="qk-runtime-") as folder:
+            root = Path(folder).resolve()
+            prefix = root / "Versions/3.15"
+            python = prefix / "bin/python3.15"
+            python.parent.mkdir(parents=True)
+            module = prefix / "lib/module.py"
+            module.parent.mkdir()
+            for path in (python, module, root / "outside"):
+                path.write_text("")
+                path.chmod(0o644)
+            for directory, mode in ((prefix, 0o755), (python.parent, 0o755), (module.parent, 0o755)):
+                directory.chmod(mode)
+            (prefix / "PrivateHeaders").symlink_to("Versions/Current/PrivateHeaders")
+            (prefix / "alias.py").symlink_to("lib/module.py")
+            flags = mock.Mock(isolated=1, no_site=1)
+            with mock.patch.object(sys, "executable", str(python)), mock.patch.object(sys, "base_prefix", str(prefix)), \
+                    mock.patch.object(sys, "flags", flags):
+                def refused():
+                    with self.assertRaises(broker.Refused) as error:
+                        broker.protected_runtime({"path": str(python)}, owner=os.getuid())
+                    self.assertEqual(error.exception.code, "unsafe-service-runtime")
+
+                broker.protected_runtime({"path": str(python)}, owner=os.getuid())
+                module.chmod(0o664)
+                refused()
+                module.chmod(0o644)
+                for target in (root / "outside", root / "absent"):
+                    link = prefix / "escape"
+                    link.symlink_to(target)
+                    refused()
+                    link.unlink()
+                broker.protected_runtime({"path": str(python)}, owner=os.getuid())
+
+    def test_helper_restarts_only_to_learn_of_a_new_screen_recording_grant(self):
+        config = {"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}}
+        granted = {"accessibilityPreflight": "confirmed", "automationPreflight": "confirmed", "capturePreflight": "refused"}
+        for change, reserved, retired in (({}, False, True), ({}, True, False),
+                                          ({"automationPreflight": "refused"}, False, False),
+                                          ({"capturePreflight": "confirmed"}, False, False)):
+            adapter = broker.NativeAdapter(config)
+            adapter.reserved = reserved
+            with self.subTest(change=change, reserved=reserved), \
+                    mock.patch.object(adapter, "native", return_value={**granted, **change}), \
+                    mock.patch.object(adapter, "retire_helper") as retire:
+                self.assertEqual(adapter.status(), {**granted, **change})
+                self.assertEqual(retire.call_count, int(retired))
+        adapter = broker.NativeAdapter(config)
+        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as helper:
+            adapter.helper = helper
+            adapter.retire_helper()
+            self.assertEqual(helper.returncode, 0)
+
+    def test_permission_questions_are_asked_only_before_any_test_and_never_for_a_picker(self):
+        for mode, record, able, asked in (("ui", None, True, True), ("ui", None, False, False),
+                                          ("ui", {"phase": "restored"}, True, False), ("picker", None, True, False)):
+            service = mock.Mock(record=record)
+            service.adapter.ask_permissions.return_value = able
+            config = {"key": KEY, "policy": {"mode": mode, "uid": 502}}
+            parent, guest = socket.socketpair()
+            with self.subTest(mode=mode, record=record, able=able), parent, guest:
+                raw = broker.canonical(broker.seal(KEY, {"operation": "permissions", "challenge": "c" * 32}))
+                parent.sendall(struct.pack("!Q", len(raw)) + raw)
+                broker.serve_connection(guest, service, config, peer=lambda connection: 502)
+                reply = broker.unseal(KEY, json.loads(parent.recv(65536)))
+                self.assertEqual(reply, {"challenge": "c" * 32, "asked": asked})
+                self.assertEqual(service.adapter.ask_permissions.called, mode == "ui" and record is None)
 
     def test_authenticated_status_binds_installed_components_without_qualifying(self):
         self.setup_service("ui")

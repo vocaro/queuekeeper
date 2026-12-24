@@ -9,7 +9,7 @@ import ApplicationServices
 import IOKit
 import AppKit
 
-let runnerVersion = "qk-cli-5"
+let runnerVersion = "qk-cli-6"
 let runnerProtocol = 1
 
 enum ProbeFailure: String, Error {
