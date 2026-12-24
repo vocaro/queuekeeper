@@ -3209,7 +3209,8 @@ running simulators.
 ### Queue order
 
 Every request records its arrival in `exclusive-queue.json`. A queued request holds no slot.
-Admission drops a record whose process has ended or whose PID has another start time, and a stop
+Admission drops a record whose process has ended or whose PID runs another process
+([how a process is identified](#the-guard-and-the-process-record)), and a stop
 removes its own. Order never creates another resource: a free checkout, an unlocked screen or the
 model lock is still needed.
 
@@ -3378,9 +3379,26 @@ Three kinds of marker hold work, each freed differently:
 - **The device record's lock**, `device-handoff.json.lock`, is an `flock` the kernel releases. A
   reservation in the record ends only by its owner's release or an attended recovery.
 
+**How a process is identified.** By its PID and its start, since a PID is used again. The text of a
+start is what `ps -o lstart=` prints: local time with no zone, so one process reads differently once
+its Mac's time zone has changed, or to a reader whose `TZ` differs (vocaro/queuekeeper#667). Daylight
+saving alone changes nothing, as a start prints in the offset of its own moment. Records keep the
+text, which older versions compare, and admission's own records also keep `born`, the kernel's start
+in seconds since the epoch: the guard's entries, the queue's requests, their observations and
+withdrawal receipts, the process record's first line and a dispatch's record. A place that
+`place_holder.py` holds for another Mac has only the text, as that program runs by itself. Where a
+record has `born` and the kernel answers, it alone decides (`offload_host.same_process`), but only a
+`born` that some zone prints as the recorded text is believed (`offload_host.stated_birth`), so one
+left behind by a writer that changed the record's process is read past. Otherwise
+`offload_host.same_start` compares the texts and answers yes, no, or `None` for two that differ by a
+whole number of quarter hours within 26 hours, as two zones print one moment. Never compare two start
+texts with `==` across time or processes; on `None`, take the side that does no harm: keep a holder,
+a place or a registration, and signal or delete nothing. A process that took the PID that far from
+the recorded start to the second reads `None` too, so without `born` it is taken for the recorded one.
+
 **The guard's format.** JSON with `"vocaroEngineering": 1` and `owners`, an object of entries by
 identity. Each entry has a positive integer `pid`, a `start` string, a `label` string and an
-`exclusive` flag, and may have `model`, `uncertain` and `admitted`. It may also have `limitEndsAt`,
+`exclusive` flag, and may have `born`, `model`, `uncertain` and `admitted`. It may also have `limitEndsAt`,
 the ISO 8601 time when a limit its caller stated ends (`qk admit --time-limit` or a lane's own
 `timeout`), which a waiter judges its deadline by
 (`lane_wait.after_deadline`, shared with the foreground wait). Unknown fields are read past.
@@ -3406,7 +3424,8 @@ lines through `Admission.observe`.
 runs another process, or its start can't be read), it frees the entry at its next attempt
 (`resources.free_holder`). It sends SIGTERM, then SIGKILL 3 seconds later, to the owner and to each
 process its record names and everything below them, each only while its PID still has the recorded
-start, and never to itself or its ancestors. A root recorded before its start was written counts
+start, and never to itself or its ancestors. A process whose start was recorded in another zone is
+not signaled; the line names it. A root recorded before its start was written counts
 with the start it has now, when that falls between the owner's start and the record's last write.
 It then removes the entry and its record, frees the slots and the model, replaces any lock file
 something still holds, logs a `reclaimed` line and prints `heavy: reclaimed …`. Uncertainty about a
