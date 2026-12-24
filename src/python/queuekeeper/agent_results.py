@@ -11,7 +11,7 @@ import stat
 import sys
 import time
 
-from . import lane_report, lane_timing, lane_width
+from . import gate_reuse, lane_report, lane_timing, lane_width
 
 VERSION = 1
 # The most of a log a result reads. The largest queue log on the owner's Macs on 2026-11-15 was 5 MB, so
@@ -239,7 +239,7 @@ def result(root, identifier, as_json=False):
         for line in merge_queue.replaced_lines(found): print(line)
         if found["landedAs"]: print(f"landed: {found['landedAs']}")
         for lane, source in (found["reusedGates"] or {}).items():
-            print(f"{lane}: reused the passing local run at {source['commit'][:12]}")
+            print(f"{lane}: {gate_reuse.words(source)}")
         if found["removedWhy"]: print(f"removed: {found['removedWhy']}")
         for lane, why in found.get("wholeGate", {}).items():
             print(f"{lane} ran whole, not by a function map: {why}")
