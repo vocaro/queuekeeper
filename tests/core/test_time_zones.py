@@ -291,5 +291,31 @@ class Rewritten(unittest.TestCase):
         self.assertIs(offload_host.same_process(record, printed), True)
 
 
+class OtherLocale(unittest.TestCase):
+    """A locale whose ps prints a start in another form, which no text of the kernel's birth matches."""
+
+    def test_a_birth_beside_such_a_start_keeps_its_process_across_a_change(self):
+        with patch.dict(os.environ, {"LC_ALL": "en_GB.UTF-8"}):
+            with zone(WEST):
+                record = {"pid": os.getpid(), "start": resources.process_start(os.getpid()),
+                          **offload_host.born_field(os.getpid())}
+            with self.assertRaises(ValueError): time.strptime(record["start"], offload_host.STARTED)
+            with zone(EAST):
+                now = resources.process_start(os.getpid())
+                self.assertNotEqual(now, record["start"])
+                self.assertIs(offload_host.same_process(record, now), True)
+                self.assertEqual(resources.liveness(record), ("running", None))
+                # A process born at another moment has taken the PID.
+                other = {**record, "born": record["born"] - 3600}
+                self.assertIs(offload_host.same_process(other, now), False)
+                self.assertEqual(resources.liveness(other)[0], "ended")
+                # A text that is no start, or one with other seconds, names another process.
+                seconds = record["born"] % 60
+                for start in ("another process", "", record["start"].replace(f":{seconds:02} ", f":{(seconds + 7) % 60:02} ")):
+                    with self.subTest(start=start):
+                        self.assertNotEqual(start, record["start"])
+                        self.assertIs(offload_host.same_process({**record, "start": start}, now), False)
+
+
 if __name__ == "__main__":
     unittest.main()

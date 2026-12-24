@@ -3170,7 +3170,7 @@ def liveness(owner):
     except ProcessLookupError: return "ended", f"its PID {pid} is gone"
     except PermissionError: pass
     from . import offload_host
-    born = offload_host.stated_birth(owner.get("born"), owner.get("start"))
+    born = offload_host.stated_birth(owner.get("born"), owner.get("start"), pid)
     now = None if born is None else offload_host.born_of(pid)
     if now == born and now is not None: return "running", None
     if now is not None: return "ended", f"its PID {pid} runs another process, started {start_now(pid)}"
