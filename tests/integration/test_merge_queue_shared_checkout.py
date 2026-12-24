@@ -1383,6 +1383,29 @@ class LostLocalNetwork(Fixture):
             self.assertEqual(self.work(), 0)
         self.assertEqual(self.state(identifier)["state"], "landed")
 
+    def test_a_worker_whose_farm_is_reached_over_a_vpn_keeps_working(self):
+        """#660: the denial has no part in reaching a Mac over a VPN, so the worker has nothing to exit for."""
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with farm_fixture.only("fake-mac"), farm_fixture.routes({"fake-mac": farm_fixture.VPN}), \
+                patch.object(mq.remote, "local_network_lost", return_value=self.LOST), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(identifier)["state"], "landed")
+        self.assertNotIn(self.LOST, said.getvalue())
+
+    def test_a_worker_with_a_farm_mac_on_this_network_exits_though_another_is_reached_over_a_vpn(self):
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        ways = {"fake-vpn": farm_fixture.VPN, "fake-mac": farm_fixture.DIRECT}
+        with farm_fixture.only(*ways), farm_fixture.routes(ways), \
+                patch.object(mq.remote, "local_network_lost", return_value=self.LOST), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(identifier)["state"], "queued")
+        self.assertEqual(self.gates(), 0)
+        self.assertIn(self.LOST, said.getvalue())
+
     def test_a_worker_with_no_farm_mac_never_asks(self):
         self.commit("a", "a")
         [identifier] = self.add("a")

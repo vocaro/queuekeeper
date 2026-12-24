@@ -341,7 +341,8 @@ def reachable(host, found=None):
         if isinstance(stop, Misconfigured) and not OTHER_KEY.search(stop.problem): raise
         # A process that macOS denies the local network reaches nothing there, so no rename is searched for.
         lost = local_network_lost() if isinstance(stop, Unreachable) else None
-        if lost: raise NoLocalNetwork(f"{stop.problem}; {lost}", LOST_FIX) from None
+        # Another Mac reached over a VPN is no part of the local network, so its outage is its own (#660).
+        if lost and not off_local_network(host): raise NoLocalNetwork(f"{stop.problem}; {lost}", LOST_FIX) from None
         if getattr(stop, "answered", False): raise
         RENAMED.pop(host, None)
         if rediscover(host) is None: raise
@@ -437,6 +438,54 @@ def local_network_lost(pid=None):
             "Local Network privacy denies it the local network, as it does once the Claude session that started a "
             "detached process ends: other processes on this Mac may reach another Mac all the while, which need "
             "not be away or asleep")
+
+
+# Seconds `route` and `ifconfig` have to say how this Mac reaches an address.
+ROUTE_SECONDS = 5
+
+
+def off_local_network(host):
+    """Whether macOS's Local Network privacy has no part in this Mac's connections to host, since every address ssh
+    would use for it is reached through a VPN or a router, neither of which Apple's TN3179 counts as the local
+    network (beyond_local_network). False where any address is on a network this Mac is attached to, and where how
+    ssh reaches host cannot be read: a name that does not resolve, a proxy, a bound interface or address, or no
+    route. A denied process reads all this as any other does, but cannot resolve a .local name."""
+    settings = ssh_settings(host)
+    if not settings or any(settings.get(key, "none") != "none"
+                           for key in ("proxyjump", "proxycommand", "bindinterface", "bindaddress")):
+        return False
+    name, port, family = ssh_target(host, settings)
+    try:
+        resolved = socket.getaddrinfo(name, port, FAMILIES.get(family, socket.AF_UNSPEC), socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    return bool(resolved) and all(beyond_local_network(kind, address_name(kind, address))
+                                  for kind, _type, _protocol, _canonical, address in resolved)
+
+
+def beyond_local_network(kind, address):
+    """Whether this Mac's route to address goes through a router, or out of a point-to-point interface such as a
+    VPN's utun: TN3179's local network is the network of a broadcast-capable interface, which traffic reaches
+    directly. False for a direct route on such a network, and for one that cannot be read."""
+    def said(command):
+        try:
+            found = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                   errors="replace", timeout=ROUTE_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return found.stdout if found.returncode == 0 else ""
+
+    def flags(text):
+        found = re.search(r"<([^<>]*)>", text)
+        return set(found.group(1).split(",")) if found else set()
+
+    six = ["-inet6"] if kind == socket.AF_INET6 else []
+    route = dict(line.strip().split(": ", 1)
+                 for line in said(["/sbin/route", "-n", "get", *six, address]).splitlines() if ": " in line)
+    if "GATEWAY" in flags(route.get("flags", "")): return True
+    if not route.get("interface"): return False
+    interface = flags(said(["/sbin/ifconfig", route["interface"]]).partition("\n")[0])
+    return "POINTOPOINT" in interface and "BROADCAST" not in interface
 
 
 def moved(host):
@@ -5851,6 +5900,14 @@ def ssh_settings(host):
     return settings
 
 
+def ssh_target(host, settings):
+    """The name, port and AddressFamily ssh connects to host with, by its settings (ssh_settings): the new name of
+    another Mac that was found renamed (rediscover)."""
+    name = RENAMED[host]["to"] if host in RENAMED else settings.get("hostname") or host
+    port = int(settings["port"]) if settings.get("port", "").isdigit() else 22
+    return name, port, settings.get("addressfamily") or "any"
+
+
 def reach(address, family, timeout):
     """The seconds a TCP connection to address took and None, or the seconds spent and why none was made."""
     started = time.monotonic()
@@ -5881,9 +5938,7 @@ def connection(host, timeout=CONNECT_TIMEOUT):
     does not resolve is reported in unresolved. Another Mac found renamed is measured under its new
     name (rediscover)."""
     settings = ssh_settings(host)
-    name = RENAMED[host]["to"] if host in RENAMED else settings.get("hostname") or host
-    family = settings.get("addressfamily") or "any"
-    port = int(settings["port"]) if settings.get("port", "").isdigit() else 22
+    name, port, family = ssh_target(host, settings)
     found = {"hostname": name, "port": port, "addressFamily": family}
     proxy = next((settings[key] for key in ("proxyjump", "proxycommand") if settings.get(key, "none") != "none"), None)
     if proxy is not None:

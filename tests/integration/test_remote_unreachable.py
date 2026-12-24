@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import lane_results, offload_host, remote
 from queuekeeper import plugins
 import host_isolation
-from test_support import apple_host
+from test_support import apple_host, farm as farm_fixture
 from host_isolation import stretched
 from test_support.remote_farm import RemoteCase, commit_all, without_toolkit
 
@@ -218,6 +218,56 @@ class RemoteUnreachableTests(RemoteCase):
                 patch.object(remote, "local_network_lost", return_value=lost) as asked:
             with self.assertRaises(remote.Misconfigured): remote.reachable("fake")
             asked.assert_not_called()
+
+    @without_toolkit
+    def test_a_farm_mac_reached_over_a_vpn_is_not_called_a_privacy_denial_when_it_is_away(self):
+        """#660: TN3179 counts neither a VPN's interface nor what a router forwards as the local network, so macOS's
+        denial has no part in reaching such a Mac, and one that is away is only away. A VPN that is down leaves its
+        address to the default route. A Mac on this network, or one whose route cannot be read, is judged as before."""
+        refused = {"hostname": "192.0.2.10", "port": 22, "addressFamily": "any",
+                   "addresses": [{"address": "192.0.2.10", "seconds": 0.001, "outcome": "No route to host"}]}
+        lost = "macOS holds itself responsible for this process (PID 7), a Python with no app of its own"
+        for way, kind in ((farm_fixture.VPN, remote.Unreachable), (farm_fixture.ROUTER, remote.Unreachable),
+                          (farm_fixture.DIRECT, remote.NoLocalNetwork), (None, remote.NoLocalNetwork)):
+            with self.subTest(way=way), farm_fixture.routes({"fake": way}), \
+                    patch.object(remote, "connection", return_value=refused), \
+                    patch.object(remote, "local_network_lost", return_value=lost), \
+                    patch.object(remote, "rediscover", return_value=None):
+                with self.assertRaises(remote.Unreachable) as raised:
+                    remote.reachable("fake")
+                self.assertIs(type(raised.exception), kind)
+                self.assertEqual(lost in raised.exception.problem, kind is remote.NoLocalNetwork)
+
+    @without_toolkit
+    def test_how_a_farm_mac_is_reached_is_read_from_every_address_ssh_would_use(self):
+        """#660: only a route that was read, for each address, says that a Mac is not on the local network."""
+        tap = ("", "tap0", "UP,HOST,DONE", "UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST")
+        loopback = ("", "lo0", "UP,HOST,DONE,LOCAL", "UP,LOOPBACK,RUNNING,MULTICAST")
+        for way, expected in ((farm_fixture.VPN, True), (farm_fixture.ROUTER, True), (farm_fixture.DIRECT, False),
+                              (tap, False), (loopback, False), (None, False)):
+            with self.subTest(way=way), farm_fixture.routes({"fake": way}):
+                self.assertIs(remote.off_local_network("fake"), expected)
+        for settings in ({"proxyjump": "other"}, {"proxycommand": "nc %h %p"}, {"bindinterface": "en0"},
+                         {"bindaddress": "192.0.2.2"}):
+            with self.subTest(settings=settings), farm_fixture.routes({"fake": farm_fixture.VPN}, **settings):
+                self.assertFalse(remote.off_local_network("fake"))
+        with patch.object(remote, "ssh_settings", return_value={}):
+            self.assertFalse(remote.off_local_network("fake"))
+        with patch.object(remote, "ssh_settings", return_value={"hostname": "fake.invalid"}):
+            self.assertFalse(remote.off_local_network("fake"))
+        # A name with one address on this network is on it, whatever the others are reached through.
+        both = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 22)) for address in ("192.0.2.10", "192.0.2.11")]
+        ways = {"vpn": farm_fixture.VPN, "direct": farm_fixture.DIRECT}
+        with farm_fixture.routes(ways), patch.object(remote.socket, "getaddrinfo", return_value=both):
+            self.assertFalse(remote.off_local_network("vpn"))
+        # An IPv6 address is asked of the IPv6 table.
+        asked = []
+        def said(command, **options):
+            asked.append(command)
+            return subprocess.CompletedProcess(command, 1, "", "")
+        with patch.object(remote.subprocess, "run", said):
+            self.assertFalse(remote.beyond_local_network(socket.AF_INET6, "2001:db8::1"))
+        self.assertEqual(asked, [["/sbin/route", "-n", "get", "-inet6", "2001:db8::1"]])
 
     @without_toolkit
     def test_local_network_loss_is_read_from_the_process_macos_holds_responsible(self):
