@@ -13,6 +13,7 @@ from unittest.mock import patch
 import host_isolation
 from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes
 from queuekeeper_mac_desktop import guest_desktop, tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
+from test_support import toolkit
 from test_support.guest_desktop import Login, profile
 from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
 
@@ -111,6 +112,11 @@ else: sys.exit(1)
 
 
 class Clones(AdmissionMac):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(toolkit.snapshot())
+
     def setUp(self):
         super().setUp()
         self.storage = self.base / 'inventory'
