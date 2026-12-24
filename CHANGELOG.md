@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk gradle-tests` lanes with `testMap` now record what Robolectric tests enter, so a function map can narrow them. Before, most Robolectric classes always ran, and one that uses a test runner of the project's own could be left out of a gate that changed code it tests. A map recorded before this stays in use until the next whole passing run replaces it, so run such a lane whole once (vocaro/queuekeeper#634).
 - `qk emulator-tests` with `--shards` or `--record-coverage` is now unmeasured (exit 3) when the list of test classes cannot be read or stops partway. With `--shards` it passed, having run no test or only those listed so far (vocaro/queuekeeper#634).
 - When `--skip-class`, which the merge queue passes for a lane's function map, leaves no test class for `qk emulator-tests --shards`, each shard's line now says that no test ran and why, so that the passing exit cannot be read as tests that passed. The exit status is still 0 (vocaro/queuekeeper#634).
 - `qk devices reserve KEY` without `--device` now refuses (exit 2), as `take` does, when KEY records a physical device whose platform plugin the project leaves out; it reserved the device and exited 0. A project with no platform plugin at all now refuses to reserve a physical device with `--device` too. To reserve it: add the named plugin to the project's `queuekeeper.json`, or run the command from a project that has it. Releasing a reservation already held works as before (vocaro/queuekeeper#664).

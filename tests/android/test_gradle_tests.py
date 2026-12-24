@@ -42,6 +42,13 @@ class GradleTests(unittest.TestCase):
             manifest = json.loads((root / coverage.MANIFEST).read_text())
             self.assertEqual(manifest["classes"], {"a.A": "0000.exec", "a.B": None, "a.C": None})
 
+    def test_recording_includes_the_classes_robolectric_defines(self):
+        """Its class loader gives them no code source, and without them a class's coverage is empty or, worse, only what
+        ran outside that loader (vocaro/queuekeeper#634)."""
+        recording = gradle_tests.SCRIPT.partition("gradle.taskGraph.whenReady")[2]
+        self.assertIn("agent.includeNoLocationClasses = true", recording)
+        self.assertIn('agent.excludes = (agent.excludes ?: []) + ["jdk.internal.*"]', recording)
+
     def test_missing_whole_receipt_is_unmeasured(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

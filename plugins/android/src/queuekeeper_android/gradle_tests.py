@@ -62,6 +62,11 @@ gradle.taskGraph.whenReady { graph ->
             def agent = test.extensions.getByType(JacocoTaskExtension)
             agent.enabled = true
             agent.destinationFile = new File(options.execution)
+            // Robolectric defines the app's classes in a class loader of its own, with no code source, and the agent
+            // leaves such classes out by default: nothing, or only what ran outside that loader, would be recorded.
+            // The JDK's own classes without one must stay out.
+            agent.includeNoLocationClasses = true
+            agent.excludes = (agent.excludes ?: []) + ["jdk.internal.*"]
         }
     }
 }
