@@ -3506,21 +3506,29 @@ def born_field(pid):
     return {} if born is None else {"born": born}
 
 
-def stated_birth(born, start):
+def stated_birth(born, start, pid=None):
     """born, as a record keeps it beside the text start, where it is a birth of the process that text names: None for
     no whole number, or for one that no zone prints as start, which a writer that changed the record's process left
-    behind."""
+    behind. A start that ps printed another way, as in a British or German locale, cannot be checked so: born is then
+    believed only where the text has a clock with born's seconds, which no zone changes, and the process at pid was
+    born at that moment."""
     if type(born) is not int: return None
     try: printed = time.strftime(STARTED, time.localtime(born))
     except (OverflowError, OSError, ValueError): return None
-    return born if same_start(start, printed) is not False else None
+    if same_start(start, printed) is not False: return born
+    if type(pid) is not int or pid <= 0 or not isinstance(start, str): return None
+    try: datetime.strptime(" ".join(start.split()), STARTED)
+    except ValueError:
+        clock = re.search(r"\b\d\d:\d\d:(\d\d)\b", start)
+        return born if clock and int(clock[1]) == born % 60 and born_of(pid) == born else None
+    return None
 
 
 def same_process(record, found, pid=None):
     """same_start of record's start and found, the start the process at pid (by default record's) prints now: but
     where the record says when its process was born and the kernel says when this one was, that alone decides."""
-    born = stated_birth(record.get("born"), record.get("start"))
     pid = record.get("pid") if pid is None else pid
+    born = stated_birth(record.get("born"), record.get("start"), pid)
     if found is not None and born is not None and type(pid) is int and pid > 0:
         now = born_of(pid)
         if now is not None: return now == born

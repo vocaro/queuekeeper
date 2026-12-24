@@ -3393,7 +3393,9 @@ withdrawal receipts, the process record's first line and a dispatch's record. A 
 `place_holder.py` holds for another Mac has only the text, as that program runs by itself. Where a
 record has `born` and the kernel answers, it alone decides (`offload_host.same_process`), but only a
 `born` that some zone prints as the recorded text is believed (`offload_host.stated_birth`), so one
-left behind by a writer that changed the record's process is read past. Otherwise
+left behind by a writer that changed the record's process is read past. A text in another locale's
+form, such as `Thu 24 Dec 03:42:00 2026`, cannot be checked so; its `born` is believed where its seconds
+are the text's and the process now at that PID was born then. Otherwise
 `offload_host.same_start` compares the texts and answers yes, no, or `None` for two that differ by a
 whole number of quarter hours within 26 hours, as two zones print one moment. Never compare two start
 texts with `==` across time or processes; on `None`, take the side that does no harm: keep a holder,
