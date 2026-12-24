@@ -987,6 +987,31 @@ def withdrawal_requested(directory, request, identity):
     return offload_host.same_process(receipt, start) is not False
 
 
+def leave_if_asked():
+    """End a dispatched run's wait for this Mac's screen, by raising Withdrawn, when its dispatch was asked to be
+    withdrawn (offload_host.screen_withdrawal). Such a wait holds no admission request, so `withdraw` finds none to end.
+    The waiting process calls this itself before it tries to claim the screen, so a run that has the screen, or has
+    started, is never ended by it."""
+    dispatch = os.environ.get("QUEUEKEEPER_WITHDRAW_DISPATCH")
+    if not dispatch: return
+    from . import offload_host
+    path = offload_host.dispatch_withdrawal_path(dispatch)
+    asked = path.with_suffix(".asked")
+    if not asked.exists(): return
+    start = process_start(os.getpid())
+    if start is None: return
+    try:
+        # Whoever removes the question has decided it: the asker takes back one it no longer waits on.
+        asked.unlink()
+        # No admission request matches the ids, as the run has none: the receipt says only that the run left.
+        publish_guard(path, {"schemaVersion": 1, "request": uuid.uuid4().hex, "identity": "waiting for the screen",
+                             "pid": os.getpid(), "start": start, **born_field(os.getpid()), "withdrawOwner": None,
+                             "dispatch": dispatch, "withdraw": "withdrawn"})
+    except OSError:
+        return  # It waits on, and may be asked again.
+    raise Withdrawn("the run was withdrawn while it waited for the screen; nothing ran")
+
+
 def record_queue(queue, waiters):
     if waiters: publish_guard(Path(queue), {"vocaroEngineering": 1, "waiters": waiters})
     else: Path(queue).unlink(missing_ok=True)

@@ -2097,18 +2097,27 @@ PAUSE_LOOK = 10
 class PauseWatch:
     """Takes a dispatch that still waits in a Mac's queue back out of it once that Mac is paused (`qk farm pause`).
 
-    The receiving Mac decides under its admission lock, as for `qk admissions withdraw`, so work it has admitted is
+    The receiving Mac decides, as for `qk admissions withdraw`: under its admission lock for work in its queue, and in
+    the waiting run itself for work that waits for the screen (resources.leave_if_asked). So work that has started is
     left alone and work it withdraws never starts there. Work whose log or output has begun is running, and is not
-    asked about again: a lane between two of its admissions must not lose the second."""
+    asked about again: a lane between two of its admissions must not lose the second. What the provision lane before
+    it printed or was admitted for says nothing of that.
 
-    def __init__(self, host, journal, frames, source):
+    A run that carries device reservations is taken out too, and never sent to another Mac by itself: another Mac may
+    not reach its devices by a declared way. Its session keeps the reservations throughout, in this Mac's record, and
+    sends the run again (control_only: such a run has a control endpoint there and no journal)."""
+
+    def __init__(self, host, journal, frames, source, control_only=False):
         self.host, self.journal, self.frames, self.source = host, journal, frames, source
+        self.control_only = control_only
         self.why, self.asked, self.receipt, self.ended = None, False, None, threading.Event()
         self.thread = threading.Thread(target=self._watch, daemon=True)
         self.thread.start()
 
     def _started(self):
-        return self.frames.result is not None or any(self.frames.held[kind] for kind in ("log", "output"))
+        before = self.frames.before_work
+        return self.frames.result is not None or (
+            before is not None and any(self.frames.held[kind] > before[kind] for kind in ("log", "output")))
 
     def _watch(self):
         # Nothing here may stop the work: a failure leaves it waiting where it is.
@@ -2118,10 +2127,13 @@ class PauseWatch:
                 why = farm.resting().get(self.host)
                 if why is None: continue
                 self.why, self.asked = why, True
-                answer, _done = ask_withdrawal(self.host, self.journal, False, self.source)
+                provisioning = self.frames.before_work is None
+                answer, _done = ask_withdrawal(self.host, self.journal, False, self.source, self.control_only)
                 state = answer.get("withdraw") if isinstance(answer, dict) else None
                 if state == "withdrawn": self.receipt = answer
-                # none is a run that has not reached the queue yet, and a lost answer may be asked for again.
+                # none is a run that has not reached the queue yet, and a lost answer may be asked for again. The
+                # provision lane's admission is not the work's, which has its own wait after it.
+                if state == "admitted" and provisioning: continue
                 if state in ("withdrawn", "admitted", "ended", "gone"): return
                 if state in ("unsupported", "refused"):
                     print(f"remote: {why}, and its queue keeps this work: {answer.get('message') or state}",
@@ -2134,7 +2146,8 @@ class PauseWatch:
         self.ended.set()
         if not self.asked or result is None or result.get("exitStatus") != BUSY: return None
         receipt = self.receipt
-        if receipt is None: receipt, _done = ask_withdrawal(self.host, self.journal, True, self.source)
+        if receipt is None:
+            receipt, _done = ask_withdrawal(self.host, self.journal, True, self.source, self.control_only)
         if (isinstance(receipt, dict) and receipt.get("withdraw") == "withdrawn"
                 and receipt.get("dispatch") == self.journal): return self.why
         return None
@@ -2297,7 +2310,7 @@ class Frames:
 
     # `O` is the run's standard output and `S` what else it says, which this Mac prints on its standard error: its
     # own status lines and the command's standard error. Both go to output.log, the transcript.
-    KINDS = (b"L ", b"R ", b"O ", b"S ", b"F ", b"D ", b"J ", b"E ", b"W ", b"M ", b"C ")
+    KINDS = (b"L ", b"R ", b"O ", b"S ", b"F ", b"D ", b"J ", b"E ", b"W ", b"M ", b"C ", b"G ")
 
     def __init__(self, staging, log, output, returns, host=None, progress=None):
         self.staging, self.log, self.output, self.returns = staging, log, output, returns
@@ -2311,6 +2324,8 @@ class Frames:
         self.returned = []  # The files asked back that have arrived, in order.
         self.held = dict.fromkeys(("log", "output", "status", "wait", "member"), 0)
         self.skip = dict(self.held)
+        # What was held as the run's own work began, after its provision lane, or None until then.
+        self.before_work = None
 
     def once(self, which, data):
         """The part of data, the next bytes of the log or the output, not heard before a reconnection."""
@@ -2364,6 +2379,8 @@ class Frames:
             self.journaled = True
         elif kind == b"C ":
             pass  # Live withdrawal control, without a journal to collect.
+        elif kind == b"G ":
+            if self.before_work is None: self.before_work = dict(self.held)
         elif kind == b"E ":
             self.gone = True
         elif kind == b"F ":
@@ -2766,6 +2783,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     declared = toolchains.required(config, labels)
     if declared and (reason := toolchain_refusal(host, config, labels)):
         raise ToolchainMisconfigured(reason, "repair the named toolchain on the Mac")
+    # Work sent to a Mac paused by now was sent there by name. A pause from here on finds it waiting, while the
+    # commits are still being sent too, which can take minutes.
+    sent_to_paused = host in farm.resting()
     preserve = preserve_results()
     toolkit = Path(TOOLKIT_ROOT).resolve()
     dispatch = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
@@ -2859,7 +2879,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     can_withdraw = (not strict_offer and not queue_gate and not os.environ.get(QUEUE_GATE)
                     and not os.environ.get(DISPATCHER) and bool(resources.withdrawal_owner()))
     control_only = lease is not None and can_withdraw
-    if control_only: plan["control"] = journal
+    # Without a session that could withdraw it by hand too: a pause of the Mac ends its wait (PauseWatch).
+    controlled = lease is not None and not strict_offer
+    if controlled: plan["control"] = journal
     withdraw_offer = decline and (detached is not None or control_only) and can_withdraw
     if withdraw_offer: plan["withdrawOffer"] = True
 
@@ -2980,9 +3002,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     with (staging / "run.log").open("wb") as log, (staging / "output.log").open("wb") as output:
         frames = Frames(staging, log, output, returns, host, progress)
 
-        # Work sent to wait there, which no offer asks about again. A leased run's devices are reached through this Mac.
-        watch = PauseWatch(host, journal, frames, source) \
-            if detached is not None and not decline and not strict_offer and host not in farm.resting() else None
+        # Work sent to wait there, which no offer asks about again.
+        watch = PauseWatch(host, journal, frames, source, controlled) \
+            if (detached is not None or controlled) and not (decline or strict_offer or sent_to_paused) else None
 
         def stop_wanted():
             """Note a stop that has been asked for, once, and whether one has."""
@@ -3276,6 +3298,8 @@ def exclusive_offers(name, offer, park, park_after=None, clock=time.monotonic, s
     while True:
         try:
             return offer()
+        except Paused:
+            raise
         except Busy as busy:
             left = deadline - clock()
             if left <= 0: break
@@ -3443,11 +3467,16 @@ def main(root, config, args):
                                                     slot_wait=slot_wait, changes=True), products=False)
     if args.exclusive and not args.foreground:
         # Offered while it can start at once, and only then queued there (exclusive_offers).
-        parked = send
+        parked, by_name = send, host in farm.resting()
         free = ["admit", *kind, "--if-free", "--", *command]
-        send = lambda: exclusive_offers("the command", lambda: brought_back(root, sent, execute(
+        def unless_paused(offer):
+            # Paused between two offers, the Mac is asked no more. A leased command that ran there once and is run
+            # again after a notification (carrying) stays.
+            if not by_name and "ran" not in sent: not_paused(host)
+            return offer()
+        send = lambda: exclusive_offers("the command", lambda: unless_paused(lambda: brought_back(root, sent, execute(
             root, config, host, free, decline=True, lease=held, sent=sent, slot=slot, slot_wait=slot_wait,
-            changes=True), products=False), parked, where=called(host))
+            changes=True), products=False)), lambda: unless_paused(parked), where=called(host))
     if slot is not None:
         sending = send
         send = lambda: not_run_if_busy("the command", sending, called(host))
@@ -3461,8 +3490,8 @@ def foreground_lane(root, config, lane, arguments, expect, *, exclude=None, queu
     does, where queuekeeper waits for its foreground and holds it for the run (foreground.slot): for a lane started
     on a Mac that takes none by its own settings, a workstation, whose foreground needs its owner's window first
     and then `qk run --here`. It never falls back to that Mac: a Mac of the farm that is not configured or cannot
-    be reached stops the lane. One paused while the lane waits in its heavy queue gives the lane back, for another
-    Mac that takes foreground work."""
+    be reached stops the lane. One paused while the lane waits there, for its screen or its heavy queue, gives the
+    lane back, for another Mac that takes foreground work, where it joins the end of the line for the screen."""
     while True:
         try:
             return _foreground_lane(root, config, lane, arguments, expect, exclude=exclude, queue_gate=queue_gate)
@@ -3500,8 +3529,8 @@ def _foreground_lane(root, config, lane, arguments, expect, *, exclude, queue_ga
             *(["--", *arguments] if arguments else [])]
     with processes.forwarding_signals():
         return offering_here(f"qk run --here {lane}",
-                             lambda: execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect,
-                                             queue_gate=queue_gate))
+                             lambda: execute(root, config, not_paused(host), work, lane=lane, arguments=arguments,
+                                             expect=expect, queue_gate=queue_gate))
 
 
 def foreground_hosts(away=None, *, exclude=None):
@@ -3652,10 +3681,16 @@ def there_lane(root, config, lane, arguments, expect, why, hosts=None, *, queue_
               file=sys.stderr, flush=True)
         try:
             with processes.forwarding_signals():
-                return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect,
+                return execute(root, config, not_paused(host), work, lane=lane, arguments=arguments, expect=expect,
                                queue_gate=queue_gate)
         except Paused as paused:
             print(f"queuekeeper: {lane} looks for another Mac: {paused}", file=sys.stderr, flush=True)
+
+
+def not_paused(host):
+    """host, a Mac just chosen for work, or Paused when it was paused meanwhile: reading several Macs takes seconds."""
+    if host in (resting := farm.resting()): raise Paused(resting[host])
+    return host
 
 
 def offering_here(here, send):
@@ -4452,9 +4487,7 @@ class Offer:
         return farm.named(host)
 
     def offer(self, host):
-        # Paused while the Macs were read: reading several takes seconds.
-        if host in (resting := farm.resting()): raise Paused(resting[host])
-        self.host = host
+        self.host = not_paused(host)
         return self.send(host, self.sents.setdefault(host, {}))
 
     def room(self, reading, mac):

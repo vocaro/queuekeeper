@@ -5438,6 +5438,128 @@ class OfferAgainTests(unittest.TestCase):
             with farm_fixture.only("resting"), self.assertRaisesRegex(remote.Paused, "a label.*resting is paused"):
                 remote.there_lane(".", lanes, "gate", [], None, "a label", hosts=("resting",))
 
+    def test_a_mac_paused_while_a_lanes_macs_are_read_is_not_sent_the_lane(self):
+        reading = {**self.FREE, "takes": {"foreground": True}}
+        def pause_then_read(host, **options):
+            if host == "resting" and farm.resting() == {}: farm.pause("resting", "going away")
+            return reading
+        lanes = {"lanes": {"screen": {"foreground": True}, "gate": {"wholeHost": True}}}
+        for run in (lambda: remote.foreground_lane(".", lanes, "screen", [], None),
+                    lambda: remote.there_lane(".", lanes, "gate", [], None, "a label", hosts=("resting", "fake"))):
+            with farm_fixture.only("resting", "fake"), patch.object(remote, "execute", return_value=0) as execute, \
+                    patch.object(remote, "reachable"), \
+                    patch.object(remote, "capacity_there", side_effect=pause_then_read), \
+                    patch("sys.stderr", new_callable=StringIO):
+                self.assertEqual(run(), 0)
+            self.assertEqual([call.args[2] for call in execute.call_args_list], ["fake"])
+
+    def test_a_foreground_lane_whose_mac_is_paused_goes_to_another_that_takes_foreground_work_or_comes_back(self):
+        reading = lambda host, **options: {**self.FREE, "takes": {"foreground": host != "plain"}}
+        asked = []
+        def execute(root, config, host, work, **options):
+            asked.append(host)
+            if host == "resting":
+                farm.pause("resting", "going away")
+                raise remote.Paused("resting is paused (going away)")
+            return 0
+        with patch.object(remote, "execute", side_effect=execute), patch.object(remote, "reachable"), \
+                patch.object(remote, "capacity_there", side_effect=reading), \
+                patch("sys.stderr", new_callable=StringIO) as error:
+            with farm_fixture.only("resting", "plain", "fake"):
+                self.assertEqual(remote.foreground_lane(".", {}, "screen", [], None), 0)
+            self.assertEqual(asked, ["resting", "fake"])
+            self.assertIn("screen looks for another Mac: resting is paused", error.getvalue())
+            # A Mac that takes no foreground work is none to go to, nor is this Mac.
+            with farm_fixture.only("resting", "plain"), \
+                    self.assertRaisesRegex(remote.Paused, "resting is paused"):
+                remote.foreground_lane(".", {}, "screen", [], None)
+        self.assertEqual(asked, ["resting", "fake", "resting"])
+
+    def test_a_farm_only_wait_moves_off_a_paused_mac_and_comes_back_once_every_mac_is_paused(self):
+        full = {"slots": 1, "slotsMax": 1, "busy": [0], "busyLimit": 75}
+        for paused, status in ((("resting",), 0), (("resting", "fake"), None)):
+            free, sleeps = set(), []
+            def pause_while_it_waits(seconds):
+                sleeps.append(seconds)
+                if len(sleeps) > 1: self.fail("the lane went on waiting for Macs that are all paused")
+                for host in paused: farm.pause(host, "going away")
+                # Either would take it now.
+                free.update(("resting", "fake"))
+            with self.subTest(paused=paused), farm_fixture.only("resting", "fake"), \
+                    patch.object(remote, "execute", return_value=0) as execute, patch.object(remote, "reachable"), \
+                    patch.object(remote, "capacity_there",
+                                 side_effect=lambda host, **options: self.FREE if host in free else full), \
+                    patch.object(remote.time, "sleep", side_effect=pause_while_it_waits), \
+                    patch("sys.stderr", new_callable=StringIO):
+                # Macs that are full decline the first offers.
+                execute.side_effect = lambda *arguments, **options: 0 if free else self.decline()
+                wait = lambda: remote.wait_on_farm(".", {"lanes": {"gate": {}}}, "gate", [], None,
+                                                   ("resting", "fake"), "farm gate")
+                if status is None:
+                    with self.assertRaisesRegex(remote.Paused, "resting is paused .*fake is paused"): wait()
+                else:
+                    self.assertEqual(wait(), status)
+                    self.assertEqual(execute.call_args.args[2], "fake")
+                self.assertEqual(len(sleeps), 1)
+
+    @staticmethod
+    def decline():
+        raise remote.Busy("every slot is in use")
+
+    def test_a_bisects_half_comes_back_busy_once_every_mac_it_may_use_is_paused(self):
+        """The older half gates on this Mac, so the newer one waits for the farm's others alone."""
+        full = {"slots": 1, "slotsMax": 1, "busy": [0], "busyLimit": 75}
+        with tempfile.TemporaryDirectory() as temporary:
+            for paused, ends in ((("resting", "fake"), True), (("resting",), False)):
+                sleeps = []
+                release = Path(temporary) / f"older-{ends}"
+                def pause_while_it_waits(seconds):
+                    sleeps.append(seconds)
+                    if len(sleeps) == 1:
+                        for host in paused: farm.pause(host, "going away")
+                    elif ends: self.fail("the half went on waiting for Macs that are all paused")
+                    # The control: with one Mac left it waits on, until the older half ends without a verdict.
+                    else: release.with_suffix(".aborted").touch()
+                offered, sent = self.paused_offer("resting", "fake")
+                offered.place, offered.label, offered.choosing = resources.Place(), "gate", False
+                with self.subTest(paused=paused), farm_fixture.only("resting", "fake"), \
+                        patch.object(remote, "reachable"), patch.object(remote, "capacity_there", return_value=full), \
+                        patch.object(remote.time, "sleep", side_effect=pause_while_it_waits), \
+                        patch("sys.stderr", new_callable=StringIO) as error:
+                    status = remote.wait_beside(offered, lambda seconds: self.fail("waited for this Mac"), 5400,
+                                                remote.HERE, release)
+                self.assertEqual((status, sent, len(sleeps)), (resources.BUSY, [], 1 if ends else 2))
+                said = "no other Mac can take it: resting is paused .*fake is paused"
+                (self.assertRegex if ends else self.assertNotRegex)(error.getvalue(), said)
+
+    def test_a_pause_during_the_provision_lane_is_asked_about_again_until_the_work_itself_waits(self):
+        nothing = {"log": 0, "output": 0}
+        frames = type("Heard", (), {"result": None, "before_work": None, "held": {"log": 40, "output": 3}})()
+        # The provision lane holds an admission and has printed; then the work waits for its own.
+        answers = ["admitted", "none", "withdrawn"]
+        def ask(host, journal, receipt_only, source, control_only):
+            state = answers.pop(0)
+            if state == "admitted": frames.before_work = dict(frames.held)
+            return {"withdraw": state, "dispatch": journal}, None
+        def watched():
+            watch = remote.PauseWatch("fake", "journal", frames, "source")
+            watch.thread.join(stretched(30))
+            self.assertFalse(watch.thread.is_alive())
+            return watch.took_back({"exitStatus": resources.BUSY})
+        with farm_fixture.only("fake"), patch.object(remote, "PAUSE_LOOK", 0.01), \
+                patch.object(remote, "ask_withdrawal", side_effect=ask) as asked:
+            farm.pause("fake", "going away")
+            self.assertRegex(watched(), "fake is paused")
+            self.assertEqual((asked.call_count, answers), (3, []))
+            # The work's own output or admission ends the questions.
+            frames.before_work = nothing
+            self.assertIsNone(watched())
+            self.assertEqual(asked.call_count, 3)
+            frames.held, answers[:] = nothing, ["admitted"]
+            asked.side_effect = lambda *a: ({"withdraw": answers.pop(0) if answers else "unanswered"}, None)
+            self.assertIsNone(watched())
+            self.assertEqual(asked.call_count, 5)  # The second is took_back's look for a receipt.
+
     def test_work_that_names_a_path_of_this_macs_alone_is_never_offered_again(self):
         """The negative control: a request that cannot run elsewhere has no offer to repeat."""
         offered = remote.Offer("the command", "`qk admit --here`", lambda host, kept: 0, "it names /private/tmp/x, "

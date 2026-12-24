@@ -4,7 +4,7 @@ queuekeeper.plugins.DEVICES, which lane.py's Devices, built on the one here, fil
 from pathlib import Path
 import sys
 
-from queuekeeper import plugins, resources
+from queuekeeper import plugins, remote, resources
 from . import devices, platforms
 
 
@@ -127,6 +127,11 @@ def carrying(lease, root, host, work, name, send):
             "host": host, "work": work, "results": str(Path(root) / ".build/queuekeeper/remote" / name)}, said)
     except resources.Withdrawn:
         return resources.BUSY
+    except remote.Paused:
+        said(f"remote: {' and '.join(lease.devices)} {'stays' if len(lease.devices) == 1 else 'stay'} reserved for "
+             "this session. Send the run again without --host to use another Mac that reaches "
+             f"{'it' if len(lease.devices) == 1 else 'them'}, or release {'it' if len(lease.devices) == 1 else 'them'}")
+        raise
     except devices.Unmeasured:
         print(f"remote: the run is unmeasured; {' and '.join(lease.devices)} "
               f"{'stays' if len(lease.devices) == 1 else 'stay'} reserved", file=sys.stderr)
