@@ -5220,7 +5220,15 @@ session's queue worker inherits the session's permission, but once that session'
 exits, as when the session is archived, every local-network connection the worker makes fails at
 once with `No route to host`, while other sessions still reach the other Mac.
 
-Queuekeeper detects this rather than reporting the other Mac as down:
+Local Network privacy covers only a network this Mac is attached to. Apple's note below counts
+neither a VPN's interface nor what a router forwards, so Queuekeeper leaves out a farm Mac whose every
+address it reaches that way, such as one [on another network](#a-farm-mac-on-another-network): a
+worker with only such Macs keeps working, and one that is away is reported as away. It reads the route
+from `ssh -G`, `route -n get` and `ifconfig`; where it cannot, as for a name that does not resolve or
+a proxy, it treats the Mac as on the local network. Give a VPN Mac's alias its VPN address rather
+than a name, so that the address still resolves while the VPN is down.
+
+For a Mac on the local network, Queuekeeper detects this rather than reporting it as down:
 
 - **The queue worker** checks before each round, and on finding itself cut off exits, holding
   nothing, with its entries back in the queue. The next `qk land`, `qk queue wait` or

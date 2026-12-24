@@ -3088,7 +3088,11 @@ still queued, and its note carries the advice (`preflight_note`).
 When a connection to another Mac fails, the reach check asks macOS which process is responsible
 (`responsibility_get_pid_responsible_for_pid`). When it is a Python, it raises `NoLocalNetwork`
 rather than reporting the Mac down or searching for a renamed one. The worker checks before each
-round and exits; a gate's lane exits 69. The signed launcher fixes it by naming its bundle ID in
+round and exits; a gate's lane exits 69. Neither happens for a Mac whose every address is routed
+through a router or a point-to-point interface such as a VPN's utun (`remote.off_local_network`),
+which TN3179 does not count as the local network; a route that cannot be read counts as local. That
+macOS lets a denied process connect over a VPN rests on TN3179 and has not been seen live
+(vocaro/queuekeeper#660). The signed launcher fixes it by naming its bundle ID in
 `AssociatedBundleIdentifiers` (Apple's TN3179 explains the rule). Tests never ask macOS:
 `QUEUEKEEPER_RESPONSIBLE_PROCESS` (`PID PATH`, or other text for no answer) is set for every `qk`
 the suite starts, so results don't depend on which process tree runs the suite.

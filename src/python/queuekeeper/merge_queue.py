@@ -10560,13 +10560,15 @@ class Worker:
         return True
 
     def connected(self):
-        """Raise NoLocalNetwork, before a round, when another Mac is configured and macOS denies this process the
-        local network, as it does once the Claude session that started the worker ends: every gate would then go to
+        """Raise NoLocalNetwork, before a round, when macOS denies this process the local network, as it does once
+        the Claude session that started the worker ends, and another Mac may be on it: every gate would then go to
         this Mac, another Mac seeming away to this process alone, as from 13:48 to 16:28 on 2026-11-07
-        (historical issue 282). A worker started by the next live session reaches it."""
-        if not farm.destinations(): return
+        (historical issue 282). A worker started by the next live session reaches it. A farm whose every Mac is
+        reached through a VPN or a router (remote.off_local_network) loses nothing by that denial (#660)."""
+        hosts = farm.destinations()
+        if not hosts: return
         lost = remote.local_network_lost()
-        if lost: raise NoLocalNetwork(lost)
+        if lost and not all(remote.off_local_network(host) for host in hosts): raise NoLocalNetwork(lost)
 
 
 # What Beside.weigh records of a newer half that failed with several entries, which bisect once the older half has.

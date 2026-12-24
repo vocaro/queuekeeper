@@ -1,6 +1,7 @@
 """A farm for a test: the Macs its farm.json names, in the test's HEAVY_SLOT_DIR namespace (queuekeeper.farm)."""
 import contextlib
 import json
+import subprocess
 import uuid
 from unittest.mock import patch
 
@@ -42,6 +43,39 @@ def use(case, *hosts):
     entered = only(*hosts)
     entered.__enter__()
     case.addCleanup(entered.__exit__, None, None, None)
+
+
+# What `route -n get` says of an address reached each way, and the flags `ifconfig` gives its interface, as macOS 27.3
+# printed them on 2026-12-24, with the addresses replaced: through a VPN's utun, through a router, and directly on the
+# network this Mac is attached to.
+VPN = ("", "utun9", "UP,HOST,DONE,WASCLONED,IFSCOPE,IFREF", "UP,POINTOPOINT,RUNNING,MULTICAST")
+ROUTER = ("    gateway: 192.0.2.1\n", "en0", "UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL",
+          "UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST")
+DIRECT = ("", "en0", "UP,HOST,DONE,LLINFO,WASCLONED,IFSCOPE,IFREF", "UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST")
+
+
+@contextlib.contextmanager
+def routes(ways, **settings):
+    """Have ssh reach each host of ways at an address of its own, which this Mac reaches as ways says: VPN, ROUTER,
+    DIRECT, or None for a route that cannot be read. settings are further `ssh -G` keywords every host has."""
+    addresses = {host: f"192.0.2.{number}" for number, host in enumerate(ways, 10)}
+    run = subprocess.run
+
+    def answer(command, *arguments, **options):
+        if command[0] not in ("/sbin/route", "/sbin/ifconfig"): return run(command, *arguments, **options)
+        for host, way in ways.items():
+            if way is None: continue
+            gateway, interface, route, flags = way
+            if command[0] == "/sbin/route" and command[-1] == addresses[host]:
+                said = f"   route to: {addresses[host]}\n{gateway}  interface: {interface}\n      flags: <{route}>\n"
+                return subprocess.CompletedProcess(command, 0, said, "")
+            if command[0] == "/sbin/ifconfig" and command[1] == interface:
+                return subprocess.CompletedProcess(command, 0, f"{interface}: flags=8051<{flags}> mtu 1280\n", "")
+        return subprocess.CompletedProcess(command, 1, "", "route: writing to routing socket: not in table\n")
+
+    with patch.object(remote, "ssh_settings", lambda host: {"hostname": addresses.get(host, host), **settings}), \
+            patch.object(remote.subprocess, "run", answer):
+        yield addresses
 
 
 def choice(offered, *hosts):
