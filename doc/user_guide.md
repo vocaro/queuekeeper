@@ -1580,6 +1580,38 @@ The worker runs the other required checks normally. A reused lane does not stand
 pre-push hook. If main moves and the batch needs to be prepared again, the worker gates the new
 candidate. The queue log and JSON landing result identify each reuse and its source commit.
 
+#### Reusing the lanes of the round before
+
+The same setting covers a round that ends without a verdict. When one lane is unmeasured (exit 3) or
+no Mac admits it (exit 75) and no lane failed, the lanes of `queue.reuseGate` that passed in that round
+can stand for the next one, so only the rest run again. The lane without a verdict always runs again.
+
+The next round uses such a pass only when all of this holds, and runs the lane otherwise:
+
+- It is the very next round, with the same entries, on the same `main` commit, testing commits with
+  the same trees, authors and messages.
+- The lane ran whole on this Mac in the queue's own checkout and passed at its first run, and its
+  receipt and log are still there and unchanged. A lane that another Mac ran, that a function map or
+  a group selection narrowed, or that passed only after a retry the queue can see, runs again.
+- Everything asked of a local pass above still matches: the Queuekeeper revision, the lane's
+  definition, the output of its command in `queue.reuseGate`, and the test counts.
+- The Mac, its macOS build, the toolchain that a platform plugin selects, and every environment
+  variable of the lanes are the same. A worker started from another shell can have other variables,
+  and then every lane runs.
+- The run ended less than 24 hours ago.
+
+A round that failed, was withdrawn, was interrupted or held the queue leaves nothing to reuse, nor does
+a bisect, a stacked gate, or an entry landed with `--alone` or `--front`.
+
+Queuekeeper cannot see everything that changes a result. A lane that reads the network, a service, the
+time or date, or files outside the checkout is safe to name in `queue.reuseGate` only if its command
+there prints what the lane depends on. Leave the lane out if it cannot.
+
+The log says `gate: reused the pass of round ROUND at COMMIT`. `qk queue status` shows that line
+while the round runs, and `reusedGates` in `qk queue result ID --json` has the round, commit, log and time
+of the run. A third round names the original run, and the 24 hours count from it. A reused pass adds no
+timing. As with a local pass, its test counts are kept at the landed commit, so the next run is held to them.
+
 ### The pre-push hook
 
 After a gate passes, the worker runs the project's pre-push hook itself, as Git would for a push to
