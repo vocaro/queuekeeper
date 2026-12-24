@@ -2852,6 +2852,8 @@ used after the sample calls the stop off and starts a new quiet interval.
 The current and longest quiet interval go beside the log in `run.progress.json` (a group's
 `lanes/NAME.progress.json`), and the lane receipt keeps them under `stall`, so they also come back
 from another Mac. An explicit `stall` keeps its existing `results/progress.json` path.
+The record's `pausedQuiet` is a trial reading of the same samples that pauses over a gap instead of
+starting again. Nothing acts on it.
 A `compileFirst` step keeps its observations in `compile.progress.json` and in the lane receipt.
 `qk queue status` and `qk admissions now` show live observations. A quiet report names possible blockers outside the current process
 tree: processes still in its groups or holding its pipes. Missing pipe evidence is named too;

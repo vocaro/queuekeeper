@@ -54,6 +54,11 @@ def policy(lane, label=None, group=None):
             "reason": "no measured comparable hold bound on this Mac; report only"}
 
 
+def supervisor_share(supervised):
+    """The part of a core that a process supervising this many commands may use without it counting as progress."""
+    return min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
+
+
 def diagnostic_text(value):
     if not value: return ""
     prefix = value[:DIAGNOSTIC_LIMIT]
@@ -342,6 +347,10 @@ class Monitor:
         # The state whose blockers were inspected last and what was found, so that a lane that has not changed since
         # is not inspected again; and whether the last observation asked for a stop, which the next one rechecks.
         self.inspection, self.reached = None, False
+        # The paused reading of quiet (stall_shadow), which is recorded and never acted on. A fault in it ends it,
+        # leaving only what it was, and nothing else.
+        self.shadow, self.shadow_error = None, None
+        self.shadowed(lambda _shadow: self.start_shadow())
         # Each supervisor's CPU reading that last counted, and the reading and time its next use is measured from.
         self.supervising = {}
         self.names, self.last_progress = {}, None
@@ -350,6 +359,26 @@ class Monitor:
         # Set once a stop was called off with nothing but CPU, or nothing readable, to show for it: what saved
         # the evidence may have caused it, so no more is saved and the next bound stops the command.
         self.evidence_spent = False
+
+    def start_shadow(self):
+        from .stall_shadow import Paused
+        self.shadow = Paused(self.settings["seconds"], self.began, supervisor_share)
+
+    def shadowed(self, step):
+        """step(the paused reading), unless it has failed: nothing it raises reaches the lane."""
+        if self.shadow_error is not None: return
+        try: step(self.shadow)
+        except Exception as error:
+            self.shadow, self.shadow_error = None, diagnostic_text(f"{type(error).__name__}: {error}")
+
+    def shadow_record(self):
+        found = []
+        def take(shadow):
+            record = shadow.record()
+            json.dumps(record)  # one that cannot be written must not take the receipt with it
+            found.append(record)
+        self.shadowed(take)
+        return found[0] if found else {"error": self.shadow_error}
 
     def counted(self, readings, supervisors, now, longest=None):
         """readings, with each supervisor's CPU held at the value that last counted: it moves only once the process
@@ -362,7 +391,7 @@ class Monitor:
             if held is None or held[0] != start:
                 held = (start, seconds, seconds, now)
             _start, counted, from_seconds, since = held
-            share = min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
+            share = supervisor_share(supervised)
             # A window never shorter than one interval, so that the recheck just before a stop, moments after the
             # last sample, does not count one tick of ps's reading as work.
             window = max(now - since, INTERVAL)
@@ -452,14 +481,16 @@ class Monitor:
                 if pid in reference and reference[pid][0] == start: reference[pid] = (start, seconds)
             for pid, supervised in supervisors.items():
                 if pid not in current or pid not in reference or current[pid][0] != reference[pid][0]: continue
-                share = min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
+                share = supervisor_share(supervised)
                 if current[pid][1] - reference[pid][1] <= share * elapsed: current[pid] = reference[pid]
             if (current, output) == (reference, output_before): return False
             self.record_progress((reference, output_before), (current, output), wall, self.idle | set(idle))
+            self.shadowed(lambda shadow: shadow.progressed(wall))
         started = lambda readings: {(pid, start) for pid, (start, _seconds) in readings.items()}
         if not observed or (output == output_before and started(later) == started(before)):
             self.evidence_spent = True
         self.quiet, self.supervising, self.next = Quiet(), {}, 0
+        self.shadowed(lambda shadow: shadow.restart())
         self.previously_observable, self.warned, self.wait = False, False, None
         self.last.update(observedAt=wall, state="observing" if observed else "unobservable",
                          quietSeconds=0 if observed else None, lastProgressAt=wall if observed else None,
@@ -486,6 +517,7 @@ class Monitor:
         query_began = time.monotonic()
         readings = cpu(work, unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone)
         supervisors = supervisors or {}
+        measured = readings
         if readings is not None:
             for pid, (start, _seconds) in readings.items(): self.name(pid, start)
             readings = self.counted(readings, supervisors, now, SUPERVISOR_WINDOW if inspected else None)
@@ -501,6 +533,7 @@ class Monitor:
             self.record_progress(previous, state, wall, either_idle)
         if self.quiet.gap:
             self.sampling_gaps += 1
+        self.shadowed(lambda shadow: shadow.sample(now, wall, state, measured, supervisors, quiet))
         added_coverage = 0
         if self.observed_previous is not None:
             gap = now - self.observed_previous
@@ -540,6 +573,7 @@ class Monitor:
             # An optional observer must never turn its own I/O failure into a stop, or
             # preserve a quiet interval that it could not record for review.
             self.quiet.sample(now, wall, None)
+            self.shadowed(lambda shadow: shadow.restart())
             self.previously_observable = False
             self.observed_seconds -= added_coverage
             self.last["observedSeconds"] = self.observed_seconds
@@ -621,7 +655,8 @@ class Monitor:
                         "cpuGoneIdentities": self.cpu_gone,
                         "logUnavailableSamples": self.log_unavailable_samples,
                         "publicationFailures": self.publication_failures,
-                        "liveMirrorFailures": self.live_mirror_failures}
+                        "liveMirrorFailures": self.live_mirror_failures,
+                        "pausedQuiet": self.shadow_record()}
             if self.last_cpu_unavailable is not None: retained["lastCpuUnavailable"] = self.last_cpu_unavailable
             if self.last_log_unavailable is not None: retained["lastLogUnavailable"] = self.last_log_unavailable
             if self.last_publication_failure is not None: retained["lastPublicationFailure"] = self.last_publication_failure

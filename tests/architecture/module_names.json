@@ -83,6 +83,7 @@
     "queuekeeper.run_progress",
     "queuekeeper.sandbox",
     "queuekeeper.shims",
+    "queuekeeper.stall_shadow",
     "queuekeeper.stopped_lane",
     "queuekeeper.toolchain_install",
     "queuekeeper.toolchain_plan",
