@@ -19,6 +19,7 @@ import subprocess
 import time
 
 from .. import devices
+from queuekeeper import offload_host
 from queuekeeper_mac_desktop import reservations
 from queuekeeper import waiting
 from . import guard
@@ -322,8 +323,9 @@ class _Lease:
             own_failure = entry is not None and self.uncertainty_revision is not None \
                 and entry.get("revision") == self.uncertainty_revision \
                 and entry.get("state") != "restoration-unverified" \
-                and (not entry.get("activeRun") or reservations.process_start(entry.get("hostProcessIdentifier"))
-                     == entry.get("hostProcessStart"))
+                and (not entry.get("activeRun") or offload_host.same_start(
+                     entry.get("hostProcessStart"),
+                     reservations.process_start(entry.get("hostProcessIdentifier"))) is not False)
             if entry is None or entry.get("ownerChatID") != self.owner \
                     or (reservations.condition(entry) not in ("held", "active") and not own_failure):
                 raise reservations.Refused("The original foreground lease no longer permits VoiceOver restoration")

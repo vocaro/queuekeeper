@@ -3,6 +3,7 @@ whose names this module gives under its earlier one, and what only a Mac's Voice
 entry. `qk devices` is the record's command line (queuekeeper_mac_desktop.reservations, which the shared module adds
 to); `python3 -m queuekeeper_apple.devices` still runs it, for a Mac that sends work with an earlier toolkit's
 command (offload_host.defer_devices)."""
+from queuekeeper import offload_host
 from queuekeeper_mobile.devices import *  # noqa: F401,F403
 from queuekeeper_mobile.devices import main  # noqa: F401
 from queuekeeper_mobile.devices import FOREGROUND, Refused, now, process_start, require_owner
@@ -29,7 +30,7 @@ def unrecoverable_restoration(entry):
         return "it changed after its VoiceOver restoration was marked unverified"
     pid, start = entry.get("hostProcessIdentifier"), entry.get("hostProcessStart")
     if not entry.get("activeRun") or not (isinstance(pid, int) and pid > 0 and start is not None
-                                          and process_start(pid) == start):
+                                          and offload_host.same_start(start, process_start(pid)) is not False):
         return "the run that holds it is no longer alive"
     original = entry.get("voiceOverOriginal")
     if not isinstance(original, dict) or type(original.get("enabled")) is not bool:

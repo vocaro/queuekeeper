@@ -90,7 +90,7 @@ def proof(entry):
     except OSError: return None
     if found is None: return f"its process {pid} has ended"
     if start is not None:
-        return None if found == start else \
+        return None if offload_host.same_start(start, found) is not False else \
             f"process {pid} is another process now, started {found}, not the run's, started {start}"
     began, born = moment(_run_of(entry).get("startedAt")), processes.birth_time(found)
     if began is not None and born is not None and born > began.timestamp() + 1:
@@ -171,17 +171,20 @@ def _stop(item):
     pid = item["pid"]
 
     def same():
-        return process_start(pid) == item["start"]
+        return offload_host.same_start(item["start"], process_start(pid))
+    # Likely the recorded process, read in another time zone: kept for a person, and not signaled on a guess.
+    unsure = f"process {pid} may still run: its start was recorded in another time zone, so it was not signaled"
     for number, wait in ((signal.SIGTERM, TERM_WAIT), (signal.SIGKILL, KILL_WAIT)):
-        if not same(): return None
+        state = same()
+        if state is not True: return None if state is False else unsure
         for send in (os.killpg, os.kill):
             try: send(pid, number)
             except (ProcessLookupError, PermissionError): pass
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
-            if not same(): return None
+            if same() is False: return None
             time.sleep(0.1)
-    return None if not same() else f"process {pid} still runs after SIGKILL"
+    return None if same() is False else f"process {pid} still runs after SIGKILL"
 
 
 def recover_run(record, key, said):

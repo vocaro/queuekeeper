@@ -920,7 +920,7 @@ class ReapTests(unittest.TestCase):
         path.mkdir(parents=True, exist_ok=True)
         marker = path / ".queuekeeper-pool-template.json"
         marker.write_text(json.dumps({"version": 1, "pool": "Lost", "udid": UDID, "name": name,
-                                      "runtime": RUNTIME, "holder": {"pid": HOLDER, "start": ago(4 * 3600)}, **changes}))
+                                      "runtime": RUNTIME, "holder": {"pid": HOLDER, "start": ago(4 * 3600 + 420)}, **changes}))
         return name
 
     def test_dispatch_reaps_a_recorded_template_of_an_unlisted_pool_and_keeps_a_lookalike(self):
@@ -942,7 +942,8 @@ class ReapTests(unittest.TestCase):
         name = self.mark_unlisted_template(holder={"pid": HOLDER, "start": self.table[HOLDER][2]})
         self.assertKept(self.reap(scan=True), "template creator PID .* still runs")
         # An unrelated process has reused the creator's PID. The device reservation is still live.
-        self.mark_unlisted_template(holder={"pid": HOLDER, "start": ago(4 * 3600)})
+        # Not a whole number of quarter hours before the process there now, which two zones alone would print.
+        self.mark_unlisted_template(holder={"pid": HOLDER, "start": ago(4 * 3600 + 420)})
         self.reserve(name, holderProcess={"pid": HOLDER, "start": self.table[HOLDER][2]})
         self.assertKept(self.reap(scan=True), "is live: PID")
         self.record.unlink()

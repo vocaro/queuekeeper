@@ -19,7 +19,8 @@ from unittest.mock import patch
 import host_isolation
 from test_support.zones import CHANGES, EAST, WEST, zone
 
-from queuekeeper import offload_host, remote, resources
+from queuekeeper import (checkpoint_hold, merge_queue, offload_host, remote, resources, restartable,
+                         worktree_ownership)
 
 
 def collapsed(text):
@@ -257,6 +258,25 @@ class OtherRecords(Namespace):
         with zone(EAST): record = self.old()
         with zone(WEST):
             self.assertFalse(remote.dispatcher_dead(record["pid"], record["start"]))
+
+    def test_a_scratch_worktree_s_maker_still_runs(self):
+        with zone(EAST): record = self.old()
+        with zone(WEST):
+            self.assertEqual(worktree_ownership.maker_state(record), "running")
+
+    def test_a_push_still_runs(self):
+        with zone(EAST):
+            attempt = {"pid": self.child.pid, "start": merge_queue.pushing_start(self.child.pid)}
+        with zone(WEST):
+            self.assertTrue(merge_queue.push_runs(attempt))
+
+    def test_a_restartable_process_stays_registered(self):
+        subprocess.run(["git", "init", "--quiet", str(self.root / "kit")], check=True)
+        with zone(EAST):
+            path = restartable.register(self.root / "kit", "a worker", pid=self.child.pid)
+        with zone(WEST):
+            self.assertEqual(restartable.passed(self.root / "kit"), {self.child.pid: "a worker"})
+        self.assertTrue(path.exists())
 
 
 class Rewritten(unittest.TestCase):

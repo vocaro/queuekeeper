@@ -368,7 +368,7 @@ def observe(root, pools, listed, *, discover_templates=False):
         if sum(other["simulator"] == udid for other in rows) > 1: hold = "more than one launchd_sim runs for it"
         elif device.get("state") != "Booted": hold = f"simctl shows it {device.get('state') or 'unlisted'}, not Booted"
         elif pool is None: hold = "it is neither a member of a simulator pool nor a pool's warmed template"
-        elif creator and table.get(creator["pid"], {}).get("start") == " ".join(creator["start"].split()):
+        elif creator and host.same_start(creator["start"], table.get(creator["pid"], {}).get("start")) is not False:
             hold = f"its template creator PID {creator['pid']} still runs"
         elif naming: hold = f"PID {naming[0]} names its UDID"
         elif any(item[0] for item in holds): hold = next(item[0] for item in holds if item[0])

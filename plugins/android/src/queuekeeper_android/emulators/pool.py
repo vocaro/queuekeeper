@@ -437,7 +437,10 @@ class Pool(Holds):
         if any(not isinstance(item, dict) or type(item.get("pid")) is not int or item["pid"] <= 0
                or offload_host.started(item.get("start")) is None for item in [emulator, *holders]):
             raise device_record.Refused("its emulator or holder has no verifiable process identity")
-        if time.time() - offload_host.started(emulator["start"]) < REAP_AFTER:
+        # The kernel's birth where it runs, which no zone moves; its recorded text otherwise.
+        born = offload_host.born_of(emulator["pid"]) \
+            if offload_host.same_process(emulator, process_start(emulator["pid"])) is not False else None
+        if time.time() - (born or offload_host.started(emulator["start"])) < REAP_AFTER:
             raise device_record.Refused("its recorded emulator is less than two hours old")
         table = offload_host.process_table(offload_host.listing(list(offload_host.ENVIRONMENTS), REAP_QUERY_SECONDS))
         own = table.get(os.getpid(), {})

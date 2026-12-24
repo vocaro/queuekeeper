@@ -11,7 +11,7 @@ import subprocess
 import stat
 import time
 
-from . import lane_wait
+from . import lane_wait, offload_host
 
 LIMIT, MAX_BYTES, FRESH = 128, 65536, 15
 # Seconds `ps` may take to name when processes started. It answers at once, and a Mac loaded by a gate's many test
@@ -98,7 +98,8 @@ def in_directory(folder, since=None, *, verify=True, limit=LIMIT):
     except OSError: pass
     if verify:
         identities = starts([record["reporter"] for record in records])
-        records = [record for record in records if identities.get(record["reporter"]) == record["reporterStart"]]
+        records = [record for record in records
+                   if offload_host.same_start(record["reporterStart"], identities.get(record["reporter"])) is not False]
     return sorted(records, key=lambda record: (record.get("lane") or "", record["run"]))
 
 
@@ -176,13 +177,14 @@ def blockers(guard, owners):
     identities = starts([owner["pid"] for owner in owners.values() if type(owner.get("pid")) is int])
     for identity, owner in owners.items():
         if (owner.get("uncertain") or type(owner.get("pid")) is not int or not isinstance(owner.get("start"), str)
-                or identities.get(owner["pid"]) != owner["start"]): continue
+                or offload_host.same_start(owner["start"], identities.get(owner["pid"])) is False): continue
         for record in in_directory(Path(str(guard) + ".progress") / identity,
                                    verify=False, limit=LIMIT - len(candidates)):
             candidates.append({**record, "admission": identity, "label": owner.get("label")})
         if len(candidates) >= LIMIT: break
     reporters = starts([record["reporter"] for record in candidates])
-    return [record for record in candidates if reporters.get(record["reporter"]) == record["reporterStart"]]
+    return [record for record in candidates
+            if offload_host.same_start(record["reporterStart"], reporters.get(record["reporter"])) is not False]
 
 
 def words(record):

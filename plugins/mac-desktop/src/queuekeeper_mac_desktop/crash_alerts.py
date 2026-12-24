@@ -245,7 +245,8 @@ def recover(said=None):
     except (OSError, ValueError) as error:
         said(f"queuekeeper: {path} cannot be read, so crash-report dialogs may still be off: {error}")
         return
-    if kept.get("start") is not None and resources.process_start(kept.get("pid")) == kept["start"]: return
+    if kept.get("start") is not None \
+            and offload_host.same_start(kept["start"], resources.process_start(kept.get("pid"))) is not False: return
     said(f"queuekeeper: {kept.get('owner', 'a foreground run')}, which no longer runs, left crash-report dialogs off")
     restore(kept, said)
 
