@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Queuekeeper can now count the tests that Node's own runner, `node --test`, runs, so a change that runs fewer of them than `main` fails. It ships a reporter and gives each lane's command its URL in `QUEUEKEEPER_NODE_REPORTER`. To use it, add the reporter to the lane's command as the user guide's "A Node test lane" shows, on Node 22.10 or newer; a project with a reporter of its own can drop it. Every Mac that runs the lane needs this version (vocaro/queuekeeper#668).
+- An incomplete lane-result record that leaves out `counts`, as the record's rules allow, no longer ends `qk run` with a `KeyError` when the lane was stopped or killed (vocaro/queuekeeper#668).
 - `qk gradle-tests` lanes with `testMap` now record what Robolectric tests enter, so a function map can narrow them. Before, most Robolectric classes always ran, and one that uses a test runner of the project's own could be left out of a gate that changed code it tests. A map recorded before this stays in use until the next whole passing run replaces it, so run such a lane whole once (vocaro/queuekeeper#634).
 - `qk emulator-tests` with `--shards` or `--record-coverage` is now unmeasured (exit 3) when the list of test classes cannot be read or stops partway. With `--shards` it passed, having run no test or only those listed so far (vocaro/queuekeeper#634).
 - When `--skip-class`, which the merge queue passes for a lane's function map, leaves no test class for `qk emulator-tests --shards`, each shard's line now says that no test ran and why, so that the passing exit cannot be read as tests that passed. The exit status is still 0 (vocaro/queuekeeper#634).

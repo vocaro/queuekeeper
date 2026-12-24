@@ -19,4 +19,4 @@ include = ["queuekeeper", "queuekeeper.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-queuekeeper = ["_native/queue-launcher/*"]
+queuekeeper = ["_native/queue-launcher/*", "node_test_reporter.mjs"]

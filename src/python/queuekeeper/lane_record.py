@@ -139,6 +139,8 @@ def load(path):
     if path.stat().st_size > LIMIT: raise ValueError(f"it is larger than {LIMIT} bytes")
     record = json.loads(path.read_text())
     validate(record)
+    # An incomplete record may leave its counts out, as a producer that does not write through write can.
+    record.setdefault("counts", None)
     return record
 
 

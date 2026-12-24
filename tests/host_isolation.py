@@ -151,6 +151,8 @@ os.environ.pop("QUEUEKEEPER_LANE_PROGRESS_RUN", None)
 os.environ.pop("QUEUEKEEPER_MERGE_QUEUE_ROUND", None)
 # The run this suite is the lane of: a record a test writes belongs to the run that test starts (vocaro/queuekeeper#619).
 os.environ.pop("QUEUEKEEPER_RUN_TOKEN", None)
+# Nor does a test's own command get the reporter of the Queuekeeper that runs the suite (vocaro/queuekeeper#668).
+os.environ.pop(cli.parallel.NODE_REPORTER_VARIABLE, None)
 # Nor does a lane a test runs say it ran the tests a function map chose, as the queue's gate does (function_map.SELECTION_VARIABLE).
 os.environ.pop("QUEUEKEEPER_TEST_SELECTION", None)
 # A Gradle recording command names its own per-class options file.
