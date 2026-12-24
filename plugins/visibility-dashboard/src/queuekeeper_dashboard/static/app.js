@@ -132,8 +132,8 @@
           h("div", { class: "what" },
             h("div", { class: "head" }, h("b", null, row.title), row.tag ? QK.tag(row.tag.repository, hues && hues[row.tag.repository]) : null,
               row.time ? h("span", { class: "sub" }, QK.said(row.time)) : null),
-            h("div", { class: row.wrap ? "text wrap" : "text ellipsis", title: row.text }, row.text),
-            row.reason ? h("div", { class: "reason sub" }, row.reason, row.detail ? why(row) : null) : null),
+            row.text ? h("div", { class: row.wrap ? "text wrap" : "text ellipsis", title: row.text }, row.text) : null,
+            row.reason ? h("div", { class: "reason sub" }, h("span", { class: "clamp", title: row.reason }, row.reason), row.detail ? why(row) : null) : null),
           h("span", { class: "acts" }, row.links.map(one => QK.linkTo(one, context)))))));
     },
     // Testing and Waiting, each a card: each run being tested with its ring and the entries it shows, each with when

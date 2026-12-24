@@ -304,8 +304,9 @@ def actionable_outcomes(entries, held, root, now=None):
 
     Use all entries, rather than a queue snapshot's bounded recent list, so unrelated landings
     cannot hide a failure. A newer submission of the same branch supersedes its earlier outcomes.
+    Each one's reason is its recovery's message in one sentence, for a list.
     """
-    from . import recovery
+    from . import health, recovery
 
     now = time.time() if now is None else now
     newest = {}
@@ -314,15 +315,17 @@ def actionable_outcomes(entries, held, root, now=None):
             newest[entry["branch"]] = entry
     found = []
     if held:
-        found.append({"kind": "hold", "recovery": recovery.in_project(held, root)})
+        found.append({"kind": "hold", "reason": health.held_reason(held["message"]), "recovery": recovery.in_project(held, root)})
     for entry in entries:
         if entry.get("branch") and newest[entry["branch"]] is not entry: continue
         if entry.get("state") not in ("failed", "conflict") or entry.get("confirmed"): continue
         if now - (entry.get("settled") or 0) > INBOX_DAYS * 86400: continue
+        detail = recovery.for_entry(entry)
         found.append({"kind": "send-back", "entry": entry["id"], "subject": entry.get("subject"),
+                      "reason": health.reason(detail["message"]),
                       "state": entry["state"], "at": entry.get("settled"),
                       "log": Path(entry["log"]).name if entry.get("log") else None,
-                      "recovery": recovery.in_project(recovery.for_entry(entry), root)})
+                      "recovery": recovery.in_project(detail, root)})
     return found
 
 def inbox(root, as_json=False):

@@ -689,6 +689,11 @@ class Panels(Fixture):
         # A long reason is cut to its first clause; the whole of it stays as the detail.
         self.assertEqual(health.reason("the queue's lanes fail on this commit on top of origin/main: fix it and add it again. While gate ran"),
                          "The queue's lanes fail on this commit on top of origin/main.")
+        # A hold's keeps the cause, and leaves out whom it is for and who resumes the queue.
+        for kind in (mq.OWNER, mq.SESSION):
+            self.assertEqual(health.held_reason(mq.worded(kind, "gate could not start on studio: no such file. Its command never ran")),
+                             "Gate could not start on studio: no such file.")
+        self.assertEqual(health.held_reason("for the owner: inspect Mac"), "Inspect Mac.")
         self.assertEqual((found[2]["log"], found[4]["issue"], found[4]["text"]), ("r-gate.log", "https://x/issues/7", "t.T.test_x"))
         self.assertEqual(health.attention({}, [], now), [])
         # A closure, which refuses every landing until it lapses (vocaro/queuekeeper#286), says when that is.
