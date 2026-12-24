@@ -185,7 +185,7 @@ def native_readings(pids, timeout):
     return None if job.error is not None else job.found
 
 
-def cpu(identities, *, unavailable=None, gone=None):
+def cpu(identities, *, unavailable=None, gone=None, proven=None):
     """Cumulative CPU readings for these exact PID/start identities; None if none is readable.
 
     On macOS each is asked of the kernel by itself (native_readings), which reads no table of every process, and ps is
@@ -194,7 +194,9 @@ def cpu(identities, *, unavailable=None, gone=None):
     A process that exited, or whose PID was reused, between the census that named it and this
     query is not evidence about the others: the tree of a gate churns short-lived children, and
     requiring every identity dropped most samples as unobservable. Its readings are omitted
-    and `gone` is told which PIDs went. The caller sees the changed set of readings as progress,
+    and `gone` is told which PIDs went. proven(pid, start), where given, says that the process at pid is the one whose
+    start read as start, though it prints otherwise now, as after a change of time zone: its reading then carries the
+    start asked for. The caller sees the changed set of readings as progress,
     never as quiet; when no identity at all can be read the sample stays unavailable. A process that runs and cannot be
     read in time leaves the whole sample unavailable: left out, its work would go unseen.
     """
@@ -214,22 +216,25 @@ def cpu(identities, *, unavailable=None, gone=None):
         try: native = native_readings(sorted(identities), INTERVAL)
         except subprocess.TimeoutExpired: return failed("process-read-timeout")
     if native is None:
-        failure = listed_cpu(identities, sorted(identities), found, reused, INTERVAL, ("stall-cpu",))
+        failure = listed_cpu(identities, sorted(identities), found, reused, INTERVAL, ("stall-cpu",), proven)
         if failure: return failed(failure[0], **failure[1])
     else:
         refused = []
         for pid, answer in native.items():
             if answer is None: continue
             start, seconds = answer
-            if start != identities[pid]: reused[pid] = diagnostic_text(start)
-            elif seconds is None: refused.append(pid)
+            if start != identities[pid] and not (proven is not None and proven(pid, identities[pid])):
+                reused[pid] = diagnostic_text(start)
+                continue
+            start = identities[pid]
+            if seconds is None: refused.append(pid)
             else: found[pid] = (start, seconds)
         # One ps for each, which asks the kernel for that process alone, all within the sample's one interval. A stuck
         # one is kept by its PID, so that it holds up no sample without that process.
         for pid in refused:
             left = began + INTERVAL - time.monotonic()
             if left <= 0: return failed("process-list-timeout")
-            failure = listed_cpu(identities, [pid], found, reused, left, ("stall-cpu", pid))
+            failure = listed_cpu(identities, [pid], found, reused, left, ("stall-cpu", pid), proven)
             # ps lists no such process: it ended after the kernel was asked.
             if failure and failure[0] != "missing-identity": return failed(failure[0], **failure[1])
     missing = sorted(identities.keys() - found.keys())
@@ -242,7 +247,7 @@ def cpu(identities, *, unavailable=None, gone=None):
     return found
 
 
-def listed_cpu(identities, pids, found, reused, timeout, reap_key):
+def listed_cpu(identities, pids, found, reused, timeout, reap_key, proven=None):
     """Read these PIDs of identities with one ps, adding to found {PID: (start, seconds)} and to reused {PID: the
     start seen instead}. Returns None, or (reason, evidence) when the listing answers nothing."""
     from . import offload_host
@@ -271,8 +276,10 @@ def listed_cpu(identities, pids, found, reused, timeout, reap_key):
             start = " ".join(parts[1:6])
             if pid not in pids: return "malformed-output", {"row": diagnostic_text(line)}
             if identities[pid] != start:
-                reused[pid] = diagnostic_text(start)
-                continue
+                if proven is None or not proven(pid, identities[pid]):
+                    reused[pid] = diagnostic_text(start)
+                    continue
+                start = identities[pid]
             # ps uses MM:SS.hh, HH:MM:SS, and optionally a leading day count.
             days, separator, clock = parts[6].partition("-")
             seconds = 0
@@ -325,6 +332,8 @@ class Monitor:
         self.status = Path(status) if status is not None else self.log.with_suffix(".progress.json")
         self.quiet, self.next, self.warned, self.last = Quiet(), 0, False, None
         self.run = f"{os.getpid()}-{time.time_ns()}"
+        # cpu's proven, which the supervision sets (processes.Sightings).
+        self.proven = None
         self.began = time.time()
         self.maximum, self.samples, self.unobservable = 0, 0, 0
         self.sampling_gaps = 0
@@ -463,7 +472,8 @@ class Monitor:
             idle, outputs = testing or (set(), ())
             return cpu({pid: " ".join(start.split()) for pid, start in identities.items()
                         if pid not in excluded and pid not in idle},
-                       unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone), supervisors, idle, outputs
+                       unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone,
+                       proven=self.proven), supervisors, idle, outputs
 
         baseline = read()[0]
         began = time.monotonic()
@@ -515,7 +525,7 @@ class Monitor:
                 if pid not in excluded and pid not in idle}
         either_idle, self.idle = self.idle | set(idle), set(idle)
         query_began = time.monotonic()
-        readings = cpu(work, unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone)
+        readings = cpu(work, unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone, proven=self.proven)
         supervisors = supervisors or {}
         measured = readings
         if readings is not None:

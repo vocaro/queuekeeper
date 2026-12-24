@@ -3400,6 +3400,13 @@ texts with `==` across time or processes; on `None`, take the side that does no 
 a place or a registration, and signal or delete nothing. A process that took the PID that far from
 the recorded start to the second reads `None` too, so without `born` it is taken for the recorded one.
 
+A supervisor goes further, as it signals by what it compares. It keeps each process's start as first
+seen, with the kernel's birth to the microsecond (`processes.Sightings`), and puts that text back into
+every later listing and CPU reading of a process the birth proves to be the same, so that `supervise`
+and `end_tree` go on comparing texts exactly. A birth is kept only where it prints as the text first
+seen. A process with no proved birth, as in a locale whose `ps` prints dates another way, is taken for
+another after a change, and is not signaled.
+
 **The guard's format.** JSON with `"vocaroEngineering": 1` and `owners`, an object of entries by
 identity. Each entry has a positive integer `pid`, a `start` string, a `label` string and an
 `exclusive` flag, and may have `born`, `model`, `uncertain` and `admitted`. It may also have `limitEndsAt`,

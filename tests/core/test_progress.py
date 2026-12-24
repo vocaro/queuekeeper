@@ -201,7 +201,7 @@ class CpuTests(unittest.TestCase):
             monitor = progress.Monitor({"seconds": 2, "action": "stop"}, log, None)
             monitor.live_paths = []
             readings = [{1: (birth, 1.0)}] * 3
-            def fake(identities, unavailable=None, gone=None):
+            def fake(identities, unavailable=None, gone=None, proven=None):
                 if len(identities) > 1 and gone is not None: gone([2], [])
                 return {1: (birth, 1.0)}
             with patch.object(progress, "cpu", side_effect=fake):
