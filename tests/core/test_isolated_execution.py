@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import cli, environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, merge_queue, offload_host as host, remote, resources
+from test_support import toolkit
 from test_support.environments import AdmissionMac, Provider, DEFINITION
 from queuekeeper import isolation_receipts
 
@@ -83,10 +84,10 @@ class Receiver(Provider):
         self.environment = environment
         (self.directory / 'workload').write_bytes(pickle.dumps(workload))
         (self.directory / 'environment').write_text(json.dumps(environment))
-        toolkit = self.directory / 'toolkit'
+        staged = self.directory / 'toolkit'
         ran = subprocess.run([sys.executable, '-c', GUEST_SCRIPT, str(self.directory)], cwd=self.directory / 'project',
-                             env=host_isolation.reduced(environment, PYTHONPATH=str(toolkit / 'src/python') + os.pathsep +
-                                                        str(toolkit / 'tests')), capture_output=True, text=True,
+                             env=host_isolation.reduced(environment, PYTHONPATH=str(staged / 'src/python') + os.pathsep +
+                                                        str(staged / 'tests')), capture_output=True, text=True,
                              timeout=timeout)
         self.output = ran.stdout + ran.stderr
         emit({"stream": "stdout", "text": ran.stdout})
@@ -108,6 +109,11 @@ class Receiver(Provider):
 
 
 class Boundary(AdmissionMac):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(toolkit.snapshot())
+
     def setUp(self):
         super().setUp()
         self.root = self.base / 'candidate'
@@ -422,6 +428,24 @@ def register():
         found = remote.EnvironmentPlacement([], [None], ['full'])
         with patch.object(remote, 'isolated_placement', return_value=found):
             self.assertEqual(cli.main(['--project', str(self.root), 'run', '--here', '--if-free', 'install']), 75)
+        self.assertEqual(self.backend.events, [])
+
+    def test_a_toolkit_with_uncommitted_changes_is_refused_before_anything_starts(self):
+        kit = self.base / 'toolkit'
+        kit.mkdir()
+        (kit / 'tracked').write_text('committed')
+        toolkit.commit(kit)
+        request = isolation.requirement('install', REQUIREMENT)
+        # Without a change this checkout is accepted, so only the change can be what is refused below.
+        self.assertTrue(execution.package(self.root, kit, self.project, 'install', request, (), None))
+        for name in ('tracked', 'untracked'):
+            with self.subTest(name):
+                (kit / name).write_text('changed')
+                said = StringIO()
+                with patch.object(cli, 'TOOLKIT_ROOT', kit), contextlib.redirect_stderr(said):
+                    self.assertEqual(self.invoke('run', '--here', 'install'), 78)
+                self.assertIn('isolated runs need a clean trusted Queuekeeper checkout', said.getvalue())
+                self.git(kit, 'checkout', '-q', '--', 'tracked')
         self.assertEqual(self.backend.events, [])
 
     def test_unrepresentable_tree_and_export_link_are_refused(self):
