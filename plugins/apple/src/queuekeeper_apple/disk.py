@@ -204,6 +204,14 @@ def record_entries(host):
     return {"devices": entries}
 
 
+def refused_deletion(pool, device, entries):
+    """What the record says of a member or template that simctl may not delete, or None: each cleanup would try
+    it again and fail, so its owner decides (vocaro/queuekeeper#669)."""
+    failed = simulator_pool.deletion_failed(device, entries)
+    if failed is None or simulator_pool.deletion_retry(failed) is not None: return None
+    return f"that simctl could not delete: {simulator_pool.deletion_said(pool, device, failed)}"
+
+
 def simulators(host, usage, sizes):
     if host.simulators is None:
         return [Item("simulator", "simctl", KEPT, "`xcrun simctl list -j` failed, so no simulator can be shown unowned")]
@@ -244,7 +252,10 @@ def simulators(host, usage, sizes):
                 pool, member, every = pooled[udid]
                 allowed, why = simulator_pool.prunable(member, every, simulator_pool.entries_for(member, entries), now,
                                                        idle_kinds=True, kind_after=kind_after)
-                items.append(item(CANDIDATE, f"a member of the {pool} pool eligible for pruning: {why}",
+                refused = refused_deletion(pool, member, entries) if allowed else None
+                items.append(item(OWNER, f"a member of the {pool} pool, unused, {refused}",
+                                  prune_command(pool, udid, kind_after)) if refused else
+                             item(CANDIDATE, f"a member of the {pool} pool eligible for pruning: {why}",
                                   prune_command(pool, udid, kind_after)) if allowed else
                              item(KEPT, f"a member of the {pool} pool, kept: {why}"))
             elif udid in templated:
@@ -257,7 +268,10 @@ def simulators(host, usage, sizes):
                 # A template whose warm-up failed stays until a take remakes it, and says so (vocaro/queuekeeper#203).
                 failed = simulator_pool.out_of_use(entries["devices"].get(template.name))
                 failed = f"; {failed}, until a take remakes it" if failed else ""
-                items.append(item(CANDIDATE, f"the {pool} pool's warmed template of its kind, {gone}{failed}; the next "
+                refused = refused_deletion(pool, template, entries) if allowed else None
+                items.append(item(OWNER, f"the {pool} pool's warmed template of its kind, unused, {refused}",
+                                  prune_command(pool, udid, kind_after)) if refused else
+                             item(CANDIDATE, f"the {pool} pool's warmed template of its kind, {gone}{failed}; the next "
                                              "new member of the kind warms another", prune_command(pool, udid, kind_after))
                              if allowed else
                              item(KEPT, f"the {pool} pool's warmed template of its kind, kept: {why}{failed}"))

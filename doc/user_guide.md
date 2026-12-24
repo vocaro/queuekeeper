@@ -6156,6 +6156,16 @@ goes only when you ask (`qk simulator-pool prune` or `qk disk`) and every member
 unused for 7 days, or for as little as a day when `qk disk` finds the volume
 [short of space](#when-space-is-short) (`prune --kind-idle-hours HOURS`). `qk simulator-pool list` shows each member and template and whether it may be pruned.
 
+When `simctl` cannot delete a member or template, the pruning command says so once, with the space it
+occupies, and records the failure. The take that found it goes on. A deletion refused for want of
+permission, with `NSCocoaErrorDomain` 513 or `Operation not permitted`, is not tried again by later takes,
+which only name the member in one line and never hand it out, since `simctl` then refuses to erase or
+boot it too. Any other failure, such as a time limit, is tried again by a take
+after an hour, then two, four and so on up to a day. `qk simulator-pool list` and `qk doctor` on this
+Mac, and `qk disk` as an owner decision when permission was refused, show the error, the time, the number of
+failures and the command that tries at once, `qk simulator-pool prune UDID`. The record clears when the
+deletion succeeds, or when a take resets or erases a member whose deletion failed otherwise.
+
 **Renaming a pool.** Changing `simulatorPool` in `queuekeeper.json` leaves the old pool's members and
 warmed templates on each Mac. The project owner can remove them once the rename has landed, no
 project or script still selects the old pool, and all runs that used it have finished.
@@ -7618,7 +7628,7 @@ open file or an argument inside it. The rules for each category:
 
 | Category | A candidate when |
 |---|---|
-| Pool simulators | The pool's pruning rule allows it; removed by `qk simulator-pool prune` |
+| Pool simulators | The pool's pruning rule allows it; removed by `qk simulator-pool prune`. One that `simctl` was refused permission to delete is an owner item |
 | Old disposable simulators (UUID in the name) | Shut down, idle, and named by no process and no device record |
 | Xcode's default devices, unavailable devices, orphaned device folders | Always (`qk doctor` deletes this Mac's defaults itself). Any other named device is kept, since it may belong to a pool Queuekeeper cannot see |
 | Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is pinned by the toolkit or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses its copy |

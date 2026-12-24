@@ -339,6 +339,110 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.simctl.deleted(), [])
         self.assertEqual(devices.Record(self.path).entry("Project Duo 2")["run"], "Not pruned: it changed before deletion")
 
+    REFUSED = ("An error was encountered processing the command (domain=NSCocoaErrorDomain, code=513):\n"
+               "\u201cdata\u201d couldn\u2019t be moved because you don\u2019t have permission to access \u201cDeleting-1\u201d.\n"
+               "Underlying error (domain=NSPOSIXErrorDomain, code=1): Operation not permitted")
+
+    def deletion_record(self, name):
+        return (devices.Record(self.path).entry(name) or {}).get(simulator_pool.DELETION_FAILED)
+
+    def test_a_member_simctl_may_not_delete_is_reported_once_and_left_to_a_requested_prune(self):
+        # vocaro/queuekeeper#669: each take tried four such members again.
+        first = self.simctl.add("Project Duo 1")
+        stuck, other = self.simctl.add("Project Duo 2", days=1), self.simctl.add("Project Duo 3", days=1)
+        self.simctl.devices[stuck].update(dataPathSize=3 * 1024 ** 3, logPathSize=0)
+        real = self.simctl.__call__
+        def run(*arguments, timeout=600):
+            if arguments == ("delete", stuck) and refusing:
+                self.simctl.calls.append(arguments)
+                return subprocess.CompletedProcess(arguments, 1, "", self.REFUSED)
+            return real(*arguments, timeout=timeout)
+        self.pool.run, refusing = run, True
+        lease = self.pool.take(DUO, RUNTIME, purpose="Tests")
+        self.assertEqual((lease.udid, self.simctl.deleted()), (first, [other, stuck]))
+        self.pool.release(lease, outcome="done")
+        said = [line for line in self.log if "simctl delete failed" in line]
+        self.assertEqual(len(said), 1, self.log)
+        for part in ("Project Duo 2", "code=513", "it occupies 3.0 GiB", "takes no longer try it",
+                     f"simulator-pool --pool Project prune {stuck}"):
+            self.assertIn(part, said[0])
+        self.assertEqual({name: self.deletion_record("Project Duo 2")[name] for name in ("at", "count", "refused")},
+                         {"at": NOW.isoformat(timespec="seconds"), "count": 1, "refused": True})
+        entry = devices.Record(self.path).entry("Project Duo 2")
+        self.assertEqual((entry["state"], entry["run"]), ("released", "Pruning failed: simctl delete exited 1"))
+        # The next takes, however late, name it in one line and do not try it.
+        self.log.clear()
+        self.pool.clock = lambda: NOW + timedelta(days=30)
+        self.assertEqual(self.pool.prune(DUO, RUNTIME), [])
+        self.assertEqual(self.simctl.deleted(), [other, stuck])
+        self.assertEqual(len(self.log), 1)
+        self.assertIn("Not pruned, since their deletion failed before: Project Duo 2;", self.log[0])
+        # A requested prune tries it and counts the failure; once the deletion succeeds the record is clear.
+        self.assertEqual(self.pool.prune(udids={stuck}), [])
+        self.assertEqual((self.simctl.deleted(), self.deletion_record("Project Duo 2")["count"]), ([other, stuck, stuck], 2))
+        refusing = False
+        self.assertEqual(self.pool.prune(udids={stuck}), ["Project Duo 2"])
+        self.assertIsNone(self.deletion_record("Project Duo 2"))
+
+    def test_a_deletion_that_failed_for_another_reason_is_tried_again_by_a_later_take(self):
+        self.simctl.add("Project Duo 1")
+        slow = self.simctl.add("Project Duo 2", days=1)
+        self.simctl.fail["delete"] = lambda rest: (124, "", "timed out")
+        now = NOW
+        self.pool.clock = lambda: now
+        attempts = []
+        # After one failure takes wait an hour, then two, and so on up to a day.
+        for hours in (0, 0.5, 1.5, 2.5, 4):
+            now = NOW + timedelta(hours=hours)
+            self.pool.prune(DUO, RUNTIME)
+            attempts.append(len(self.simctl.deleted()))
+        self.assertEqual(attempts, [1, 1, 2, 2, 3])
+        failed = self.deletion_record("Project Duo 2")
+        self.assertEqual((failed["count"], failed["refused"]), (3, False))
+        self.assertIn("a take tries again after", simulator_pool.deletion_said("Project", self.pool.members()[1], failed))
+        self.assertAlmostEqual(simulator_pool.deletion_retry({**failed, "count": 50}) - now, timedelta(hours=24),
+                               delta=timedelta(seconds=1))
+        del self.simctl.fail["delete"]
+        now += timedelta(hours=5)
+        self.assertEqual(self.pool.prune(DUO, RUNTIME), ["Project Duo 2"])
+        self.assertNotIn(slow, self.simctl.devices)
+        self.assertIsNone(self.deletion_record("Project Duo 2"))
+
+    def test_a_deletion_that_reached_its_limit_and_finished_is_a_deletion(self):
+        self.simctl.add("Project Duo 1")
+        gone = self.simctl.add("Project Duo 2", days=1)
+        self.simctl.fail["delete"] = lambda rest: (self.simctl.devices.pop(rest[0]), (124, "", "timed out"))[1]
+        self.assertEqual(self.pool.prune(udids={gone}), ["Project Duo 2"])
+        self.assertIsNone(self.deletion_record("Project Duo 2"))
+
+    def test_a_failed_deletion_stays_on_record_until_the_member_is_erased(self):
+        udid = self.simctl.add("Project Duo 1")
+        self.release_entry("Project Duo 1", udid, days=1)
+        value = json.loads(self.path.read_text())
+        value["devices"]["Project Duo 1"][simulator_pool.DELETION_FAILED] = {
+            "at": NOW.isoformat(), "count": 1, "error": "timed out", "refused": False}
+        self.path.write_text(json.dumps(value))
+        lease = self.pool.take(DUO, RUNTIME, purpose="Tests", keep_state=True)
+        self.pool.release(lease, outcome="done")
+        self.assertEqual(self.deletion_record("Project Duo 1")["count"], 1)
+        lease = self.pool.take(DUO, RUNTIME, purpose="Tests")
+        self.assertIsNone(self.deletion_record("Project Duo 1"))
+        self.assertTrue(self.pool.release(lease, outcome="done"))
+
+    def test_a_take_passes_over_a_member_simctl_may_not_delete(self):
+        # simctl marks such a device deleted: it refuses to erase it and to boot it.
+        stuck = self.simctl.add("Project Duo 1")
+        self.release_entry("Project Duo 1", stuck, days=1)
+        value = json.loads(self.path.read_text())
+        value["devices"]["Project Duo 1"][simulator_pool.DELETION_FAILED] = {
+            "at": NOW.isoformat(), "count": 1, "error": "code=513", "refused": True}
+        self.path.write_text(json.dumps(value))
+        for options in ({}, {"keep_state": True}):
+            lease = self.pool.take(DUO, RUNTIME, purpose="Tests", **options)
+            self.assertEqual(lease.key, "Project Duo 2")
+            self.assertTrue(self.pool.release(lease, outcome="done"))
+        self.assertEqual([call for call in self.simctl.named(stuck) if call[0] != "list"], [])
+
     def test_take_reuses_a_free_member_and_creates_the_lowest_free_number_when_none_is_free(self):
         self.simctl.add("Project Duo 1", state="Booted")
         held = self.simctl.add("Project Duo 2")
@@ -1030,6 +1134,12 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("Project Duo 2", listed)
         self.assertIn("prunable", listed)
+        self.simctl.fail["delete"] = lambda rest: (1, "", self.REFUSED)
+        self.assertEqual(command("prune", stale)[0], 1)
+        line = next(line for line in command("list")[1].splitlines() if "Project Duo 2" in line)
+        self.assertIn("deletion failed 1 time, last at", line)
+        self.assertIn(f"prune {stale}`", line)
+        del self.simctl.fail["delete"]
         status, output, _ = command("prune", stale)
         self.assertEqual((status, output.strip()), (0, "Project Duo 2"))
         status, udid, _ = command("take", "--device", "iPhone-Duo", "--runtime", "iOS-27-1")

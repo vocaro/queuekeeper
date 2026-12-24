@@ -52,6 +52,7 @@ from queuekeeper_mobile import devices as device_record
 from queuekeeper_mobile.holds import TAKE_HOLD, Holds
 from .. import apple_platform  # noqa: F401 -- switches the Apple platform on
 from queuekeeper import disk, lane_results, offload_host
+from queuekeeper.config import qk_said
 from queuekeeper.resources import process_start
 from . import lifecycle, reap_host, speech, spotlight, template as warmed
 
@@ -60,6 +61,19 @@ from . import lifecycle, reap_host, speech, spotlight, template as warmed
 # clone of its kind's template, which takes seconds, so no longer idle limit keeps one (owner's decision,
 # 2026-11-07, historical issue 259, replacing the 14 days of 2026-10-26).
 PRUNE_AFTER = timedelta(hours=1)
+# The entry field that says a device's last deletion failed: when, how often in a row, simctl's error, and whether
+# simctl refused it for want of permission, which waiting does not cure (vocaro/queuekeeper#669).
+DELETION_FAILED = "deletionFailed"
+# How the outcome of a prune that could not delete its device starts.
+PRUNING_FAILED = "Pruning failed"
+# How long takes wait to try a deletion again that failed for another reason, such as its time limit: the first
+# after one failure, twice as long after each more in a row, up to the second.
+DELETION_RETRY, DELETION_RETRY_LONGEST = timedelta(hours=1), timedelta(hours=24)
+# simctl's error for a refused move or removal: NSFileWriteNoPermissionError, over EPERM or EACCES.
+DELETION_REFUSED = re.compile(r"NSCocoaErrorDomain, code=513\b|NSPOSIXErrorDomain, code=(?:1|13)\b"
+                              r"|Operation not permitted|Permission denied")
+# How much of simctl's error the record keeps.
+DELETION_ERROR_KEPT = 600
 # How long a whole kind must be unused before a requested prune (`qk simulator-pool prune`, `qk disk`) deletes its
 # lowest-numbered member and then its template. A take never does: it is about to use the kind. A kind a project
 # has left, such as one on a runtime it moved off, otherwise keeps a member and a template for good: 11 members
@@ -236,6 +250,12 @@ def instant(value):
     return device_record.moment(value)
 
 
+def listed_size(entry):
+    """The bytes simctl's listing gives a device's data and logs, or None when it gives none. Reading the folder
+    could give none either: `du` fails on a file provider's folder that is not downloaded."""
+    return (entry.get("dataPathSize") or 0) + (entry.get("logPathSize") or 0) or None
+
+
 @dataclass(frozen=True)
 class Member:
     name: str
@@ -248,6 +268,7 @@ class Member:
     last_used: datetime = None
     available: bool = True
     data: str = None
+    size: int = None
 
     @property
     def kind(self):
@@ -265,7 +286,7 @@ def members(pool, listing):
             found.append(Member(name, entry["udid"].upper(), match["label"], int(match["number"]),
                                 entry.get("deviceTypeIdentifier", ""), runtime, entry.get("state", ""),
                                 instant(entry.get("lastUsedAt") or entry.get("lastBootedAt")),
-                                entry.get("isAvailable", True), entry.get("dataPath")))
+                                entry.get("isAvailable", True), entry.get("dataPath"), listed_size(entry)))
     return sorted(found, key=lambda member: (member.kind, member.number))
 
 
@@ -281,6 +302,7 @@ class Template:
     available: bool = True
     data: str = None
     last_used: datetime = None
+    size: int = None
 
     @property
     def kind(self):
@@ -301,7 +323,7 @@ def templates(pool, listing):
             if match is None or match["runtime"] != runtime.rsplit(".", 1)[-1]: continue
             found.append(Template(name, entry["udid"].upper(), match["label"], entry.get("deviceTypeIdentifier", ""),
                                   runtime, entry.get("state", ""), entry.get("isAvailable", True), entry.get("dataPath"),
-                                  instant(entry.get("lastUsedAt") or entry.get("lastBootedAt"))))
+                                  instant(entry.get("lastUsedAt") or entry.get("lastBootedAt")), listed_size(entry)))
     return sorted(found, key=lambda template: (template.kind, template.name))
 
 
@@ -503,6 +525,12 @@ def entries_for(member, record):
             (key == member.name or str(entry.get("device") or "").upper() == member.udid)}
 
 
+def prune_failed(entry):
+    """Whether an entry's last reservation was a prune whose deletion failed: its release is no use of the device,
+    which was unused and released long enough before it, so it delays no other try."""
+    return bool(entry.get(DELETION_FAILED)) and str(entry.get("run")).startswith(PRUNING_FAILED)
+
+
 def prunable(member, pool_members, entries, now, idle_kinds=False, kind_after=KIND_PRUNE_AFTER):
     """(True, reason) when the pruning rule lets a session delete the member, else (False, reason). The
     lowest-numbered member of its kind goes only with idle_kinds, which a requested prune passes and a take's
@@ -529,6 +557,7 @@ def prunable(member, pool_members, entries, now, idle_kinds=False, kind_after=KI
     for key, entry in entries.items():
         if device_record.condition(entry) != "released":
             return False, f"its record entry {key} is {device_record.condition(entry)}"
+        if prune_failed(entry): continue
         released = instant(entry.get("releasedAt"))
         if released is None or now - released <= after:
             return False, f"its record entry {key} was released {entry.get('releasedAt') or 'at an unrecorded time'}"
@@ -554,11 +583,49 @@ def template_prunable(template, pool_members, entries, now, after=KIND_PRUNE_AFT
     for key, entry in entries.items():
         if device_record.condition(entry) != "released":
             return False, f"its record entry {key} is {device_record.condition(entry)}"
+        if prune_failed(entry): continue
         released = instant(entry.get("releasedAt"))
         if released is None or now - released <= after:
             return False, f"its record entry {key} was released {entry.get('releasedAt') or 'at an unrecorded time'}"
     return True, (f"its kind has no member left and it is unused since {template.last_used:%Y-%m-%d %H:%M}, "
                   f"more than {span(after)}")
+
+
+def deletion_failed(device, record):
+    """What the record says of a listed member's or template's failed deletion, or None. An entry for another
+    device under the same name says nothing of this one."""
+    entry = record.get("devices", {}).get(device.name)
+    if not isinstance(entry, dict) or str(entry.get("device") or "").upper() != device.udid: return None
+    return entry.get(DELETION_FAILED) or None
+
+
+def deletion_retry(failed):
+    """When a take may try the failed deletion again, or None when only a requested prune does: simctl was
+    refused permission, which no wait changes."""
+    if failed.get("refused"): return None
+    pause = min(DELETION_RETRY * 2 ** min(failed.get("count", 1) - 1, 10), DELETION_RETRY_LONGEST)
+    return (instant(failed.get("at")) or datetime.min.replace(tzinfo=timezone.utc)) + pause
+
+
+def retry_words(pool, udid):
+    return ["simulator-pool", "--pool", pool, "prune", udid]
+
+
+def deletion_said(pool, device, failed):
+    """A failed deletion in words, for the pool's list, `qk doctor` and `qk disk`: when, how often, the error,
+    what the device occupies, when takes try again and the command that does now."""
+    again = deletion_retry(failed)
+    size = f"it occupies {disk.human(device.size)}; " if device.size else ""
+    return (f"deletion failed {failed.get('count', 1)} time{'s' if failed.get('count', 1) != 1 else ''}, last at "
+            f"{failed.get('at')}: {' '.join(str(failed.get('error')).split())}; {size}"
+            + ("takes no longer try it" if again is None else f"a take tries again after {again:%Y-%m-%d %H:%M} UTC")
+            + f"; to try now, run `{qk_said(retry_words(pool, device.udid))}`")
+
+
+def undeleted(pool, listing, record):
+    """Each listed member or template whose deletion failed, with what the record says of it."""
+    return [(device, failed) for device in [*members(pool, listing), *templates(pool, listing)]
+            if (failed := deletion_failed(device, record)) is not None]
 
 
 def span(delta):
@@ -964,6 +1031,7 @@ class Pool(Holds):
             "voices": {use: (voices.get(use) or {}).get("seconds") for use in ("firstUse", "secondUse")}},
             preservation=RESET.format(template=source.key, at=details.get("warmedAt"),
                                       build=details.get("runtimeBuild")))["revision"]
+        self._forget_failure(lease)
         lease.reset = source.key
         self.log(f"RESET {lease.key} ({lease.udid}) from {source.key}, made {details.get('warmedAt')} on runtime build "
                  f"{details.get('runtimeBuild')}, in {seconds} s, change in volume free space {change}")
@@ -985,9 +1053,13 @@ class Pool(Holds):
         member's reservation by a take or creation that a session, not a run, holds (offload_host.TAKEN)."""
         if not self.owner:
             raise ValueError(f"name the owner whose reservation takes {key}")
+        current = self.record.entry(key)
         if revision is None:
-            current = self.record.entry(key)
             revision = current.get("revision", 0) if current else 0
+        # A failed deletion stays on record while the entry names the same device (_forget_failure clears it).
+        if current and device is not None and str(current.get("device") or "").upper() == device.upper() and \
+                current.get(DELETION_FAILED):
+            details[DELETION_FAILED] = current[DELETION_FAILED]
         try:
             start = process_start(os.getpid())
         except OSError:
@@ -1027,6 +1099,9 @@ class Pool(Holds):
         record = self.record.load()
         candidates = (member for member in self.members(listing)
                       if member.kind == (device_type, runtime) and member.state == "Shutdown" and member.available
+                      # simctl neither erases nor boots a device it was refused the deletion of: it stays marked
+                      # deleted (vocaro/queuekeeper#669).
+                      and not (deletion_failed(member, record) or {}).get("refused")
                       and member.udid not in exclude and all(device_record.condition(entry) == "released"
                                                             for entry in entries_for(member, record).values()))
         details = {"preservation": preservation or (KEPT_STATE if keep_state else PRESERVATION)}
@@ -1072,6 +1147,7 @@ class Pool(Holds):
             if erased is not None and erased.returncode != 0:
                 self.release(lease, outcome=f"Erase failed before {purpose}: {erased.stderr.strip()}", shutdown=False)
                 continue
+            if not keep_state: self._forget_failure(lease)
             if keep_state:
                 self.log(f"TOOK {member.name} ({member.udid}), not erased: it keeps its state")
             elif lease.reset is not None:
@@ -1363,22 +1439,47 @@ class Pool(Holds):
                                    kind_after=kind_after))
                 for member in found if device_type is None or member.kind == (device_type, runtime)]
 
-    def _delete_device(self, name, udid):
-        """Delete a device with simctl: None once simctl no longer lists it, else (what to say, the outcome to
-        release its reservation with) (device_record.prune_reserved)."""
-        deleted = self.run("delete", udid, timeout=300)
-        if deleted.returncode != 0 or self.state(udid) is not None:
-            return (f"{name}: simctl delete failed: {deleted.stderr.strip()}",
-                    f"Pruning failed: simctl delete exited {deleted.returncode}")
-        return None
+    def _delete_device(self, lease, device):
+        """Delete a device lease holds with simctl: None once simctl no longer lists it, else (what to say, the
+        outcome to release its reservation with) (device_record.prune_reserved), the failure recorded on its
+        entry, so that takes pass it over (deletion_retry) and `list`, `qk doctor` and `qk disk` show it."""
+        deleted = self.run("delete", device.udid, timeout=300)
+        # A deletion that reached its time limit may still have finished.
+        if self.state(device.udid) is None: return None
+        error = deleted.stderr.strip() or (f"it exited {deleted.returncode}" if deleted.returncode else
+                                           "it exited 0 and simctl still lists the device")
+        earlier = (self.record.entry(lease.key) or {}).get(DELETION_FAILED) or {}
+        failed = {"at": self.clock().astimezone(timezone.utc).isoformat(timespec="seconds"),
+                  "count": earlier.get("count", 0) + 1, "error": error[:DELETION_ERROR_KEPT],
+                  "refused": rejected(deleted) and DELETION_REFUSED.search(error) is not None}
+        lease.revision = self.record.update(lease.key, owner=self.owner, revision=lease.revision,
+                                            **{DELETION_FAILED: failed})["revision"]
+        return (f"{device.name} ({device.udid}): simctl delete failed: {deletion_said(self.name, device, failed)}",
+                f"{PRUNING_FAILED}: simctl delete exited {deleted.returncode}")
+
+    def _forget_failure(self, lease):
+        """Clear a failed deletion from the entry of a device now deleted, or of a member just reset or erased: what
+        stopped the deletion may be gone with the old data, so pruning may try once more."""
+        if (self.record.entry(lease.key) or {}).get(DELETION_FAILED):
+            lease.revision = self.record.update(lease.key, owner=self.owner, revision=lease.revision,
+                                                **{DELETION_FAILED: None})["revision"]
 
     def prune(self, device_type=None, runtime=None, udids=None, kind_after=KIND_PRUNE_AFTER):
         """Delete eligible members, the highest-numbered first, and return their names. With no kind named,
         the templates the rule lets go follow, among them that of a kind whose last member this deleted.
-        kind_after replaces KIND_PRUNE_AFTER, as `qk disk` does when the volume is short of space."""
+        kind_after replaces KIND_PRUNE_AFTER, as `qk disk` does when the volume is short of space. A take, which
+        names a kind, passes over a member whose deletion failed until deletion_retry; a requested prune tries it."""
         pruned, emptied, idle_kinds = [], set(), device_type is None
         candidates = [member for member, allowed, _ in self.eligible(device_type, runtime, kind_after=kind_after)
                       if allowed and (udids is None or member.udid in udids)]
+        if not idle_kinds:
+            record, now = self.record.load(), self.clock()
+            waiting = [member for member in candidates if (failed := deletion_failed(member, record)) is not None
+                       and ((again := deletion_retry(failed)) is None or now < again)]
+            if waiting:
+                candidates = [member for member in candidates if member not in waiting]
+                self.log(f"Not pruned, since their deletion failed before: {', '.join(m.name for m in waiting)}; "
+                         f"`{qk_said(['simulator-pool', '--pool', self.name, 'list'])}` says why")
         for member in sorted(candidates, key=lambda member: -member.number):
             entries = entries_for(member, self.record.load())
             found = self.members()
@@ -1394,6 +1495,7 @@ class Pool(Holds):
                                                            kind_after)[0]
 
             def finish(lease, member=member):
+                self._forget_failure(lease)
                 revision = self.record.update(member.name, owner=self.owner, revision=lease.revision, pruned={
                     "udid": member.udid, "at": self.clock().isoformat(), "deviceType": member.device_type,
                     "runtime": member.runtime, "lastUsedAt": member.last_used.isoformat()})["revision"]
@@ -1408,7 +1510,7 @@ class Pool(Holds):
                     lambda member=member, entries=entries: Lease(member.name, member.udid, self._reserve(
                         member.name, "Prune an unused pool member", member.udid,
                         revision=entries.get(member.name, {}).get("revision", 0))),
-                    changed=changed, delete=lambda lease, member=member: self._delete_device(member.name, member.udid),
+                    changed=changed, delete=lambda lease, member=member: self._delete_device(lease, member),
                     release=lambda lease, outcome: self.release(lease, outcome=outcome, shutdown=False),
                     finish=finish, said=self.log):
                 continue
@@ -1435,6 +1537,7 @@ class Pool(Holds):
             entry = self.record.entry(template.name)
 
             def finish(lease, template=template, why=why):
+                self._forget_failure(lease)
                 revision = self.record.update(template.name, owner=self.owner, revision=lease.revision, pruned={
                     "udid": template.udid, "at": self.clock().isoformat(), "deviceType": template.device_type,
                     "runtime": template.runtime, "why": why})["revision"]
@@ -1449,7 +1552,7 @@ class Pool(Holds):
                         template.name, "Prune a template whose runtime is gone", template.udid,
                         revision=(entry or {}).get("revision", 0))),
                     changed=lambda lease, template=template: self.state(template.udid) != "Shutdown",
-                    delete=lambda lease, template=template: self._delete_device(template.name, template.udid),
+                    delete=lambda lease, template=template: self._delete_device(lease, template),
                     release=lambda lease, outcome: self.release(lease, outcome=outcome, shutdown=False),
                     finish=finish, said=self.log):
                 pruned.append(template.name)
@@ -1838,15 +1941,19 @@ def main(argv, project=None):
                     hold=timedelta(minutes=args.hold) if args.action == "take" else HOLD)
         if args.action == "list":
             listing = pool.listing()
-            record = pool.record.load().get("devices", {})
+            loaded = pool.record.load()
+            record = loaded.get("devices", {})
+            stuck = {device.udid: f"; {deletion_said(name, device, failed)}"
+                     for device, failed in undeleted(name, listing, loaded)}
             for member, allowed, reason in pool.eligible(listing=listing):
                 print(f"{member.name}  {member.udid}  {member.runtime.rsplit('.', 1)[-1]}  {member.state}  "
-                      f"{'prunable' if allowed else 'kept'}: {reason}; {origin(record.get(member.name))}")
+                      f"{'prunable' if allowed else 'kept'}: {reason}; {origin(record.get(member.name))}"
+                      + stuck.get(member.udid, ""))
             for found, current, reason in pool.templates(listing):
                 kind = "template" if current else "stale template" + (", prunable" if not found.available else "")
                 failed = out_of_use(record.get(found.name))
                 print(f"{found.name}  {found.udid}  {found.runtime.rsplit('.', 1)[-1]}  {found.state}  {kind}: {reason}"
-                      + (f"; {failed}" if failed else ""))
+                      + (f"; {failed}" if failed else "") + stuck.get(found.udid, ""))
         elif args.action == "template":
             for number in (signal.SIGTERM, signal.SIGHUP):
                 signal.signal(number, stopped)

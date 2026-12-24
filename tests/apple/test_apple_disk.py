@@ -158,6 +158,24 @@ class SimulatorTests(Fixture):
         self.assertEqual(items[other["udid"]].status, disk.KEPT)
         self.assertIn("in no project's pool", items[other["udid"]].reason)
 
+    def test_a_member_or_template_simctl_may_not_delete_is_its_owners(self):
+        # vocaro/queuekeeper#669: each cleanup would try it again and fail.
+        stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - days * 86400))
+        lowest, refused, timed = (device("Project Duo 1", used=stamp(0)), device("Project Duo 2", used=stamp(1)),
+                                  device("Project Duo 3", used=stamp(1)))
+        template = device("Project iPad template (iOS-27-0)", isAvailable=False, availabilityError="runtime missing")
+        entry = lambda found, refused: {"device": found["udid"], "state": "released", "releasedAt": stamp(0), "run": "Pruning failed: x", "deletionFailed": {
+            "at": stamp(0.1), "count": 2, "error": "code=513", "refused": refused}}
+        record = json.dumps({"devices": {refused["name"]: entry(refused, True), timed["name"]: entry(timed, False),
+                                         template["name"]: entry(template, True)}})
+        items = self.simulators([lowest, refused, timed, template], pools=frozenset({"Project"}),
+                                records={"/record.json": record})
+        for found in (refused, template):
+            self.assertEqual(items[found["udid"]].status, disk.OWNER)
+            self.assertIn("that simctl could not delete: deletion failed 2 times", items[found["udid"]].reason)
+            self.assertEqual(items[found["udid"]].command[-2:], ["prune", found["udid"]])
+        self.assertEqual(items[timed["udid"]].status, disk.CANDIDATE)
+
     def test_a_kind_unused_for_7_days_offers_its_last_member_and_then_its_template(self):
         stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - days * 86400))
         of = lambda name, kind, days: device(name, used=stamp(days), deviceTypeIdentifier=kind)

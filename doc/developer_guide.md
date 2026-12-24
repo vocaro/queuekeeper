@@ -4413,6 +4413,10 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   revision found eligible, rechecks it is shut down and unchanged, deletes by UDID, highest number first,
   and records `pruned` and the release. `KIND_PRUNE_AFTER` (7 days) guards a kind's last member and its
   template; `prunable` and `template_prunable` hold the conditions.
+  A deletion that fails is kept on the device's entry as `deletionFailed` (when, how many in a row, simctl's
+  error, whether permission was refused), which each later reservation of the same device carries over and a
+  deletion, a reset or an erase clears. `deletion_retry` says when a take may try again; a prune that names no
+  kind always tries (vocaro/queuekeeper#669).
 - **Stale explicit modules.** `qk run` puts the Apple package's `_shims` first on each Apple lane's PATH,
   here and on another Mac, so `xcodebuild` and `swift` called by name go through a wrapper that removes
   the module cache named in the error (`SwiftExplicitPrecompiledModules`, `ModuleCache.noindex` or
