@@ -853,6 +853,20 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
   reused at a new commit supplies a test-count baseline there, in a separate file beside actual
   runs. The passed verdict and publication marker preserve the source through push recovery.
   [Reusing a passing local gate](user_guide.md#reusing-a-passing-local-gate) describes opt-in.
+- **The lanes of the round before** (vocaro/queuekeeper#671). An ordinary round of a project with
+  `queue.reuseGate` makes a `gate_reuse.account`: its base, a digest of its commits without their IDs
+  and committer times, its entries, and a digest of the Mac, toolchain and lane environment
+  (`gate_reuse.conditions`). `Worker.gate` adds each opted-in lane that ran whole here and passed
+  (`gate_reuse.lane_pass`), naming its receipt in the commit store by digest. `Worker.no_verdict` writes
+  both to `round-passes.json` (`leave_passes`) once it knows that the round had no failure, so a round that
+  ends any other way, or a worker that dies, leaves nothing. The next round removes the file as it
+  reads it (`Queue.take_round_passes`): after any other round, the ignored files that a later lane reads
+  could be another batch's. `gate_reuse.carried` compares the accounts, and `from_round` verifies
+  each lane just before its turn, by the same `verified` as a local pass. A reused lane keeps its
+  original source when that round gives no verdict either. It is left out of `gateExecution`, and like
+  a local pass it supplies a test-count baseline at the landing commit, in the same separate file, which
+  names the source and which neither kind of reuse reads as a pass. `prune` keeps the logs these sources name.
+  Queuekeeper's own queue cannot match, since its toolkit revision is the commit under test.
 - **Short checks skip admission.** The preflight lanes, `qk docs check` and quick checks run in
   the worker's checkout without admission, so seconds of checking never wait behind a whole-host
   gate. One that passes `DOCS_CHECK_LIMIT` (60 s) runs again admitted. `config.quick_check` says
@@ -1653,6 +1667,7 @@ State lives under `queuekeeper-queue` in the repository's common Git directory:
 |---|---|
 | the entries and the lock | Every entry, its ref and its state |
 | `round.json` | The worker's account of its round: bisect suspects, each gate's lane, Mac, age, what it waits for and since when, any stack |
+| `round-passes.json` | The lanes that passed in a round that gave no verdict, for the next round alone (`gate_reuse`) |
 | `closed.json` | A closure: why, who, when, `until` (its deadline) and the closer's `worktree` |
 | `worker.log` | The worker's log |
 | `logs/ROUND-LANE.log` | Each gate's log, which `qk queue status` names |

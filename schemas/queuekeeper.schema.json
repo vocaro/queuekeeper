@@ -1244,7 +1244,7 @@
           }
         },
         "reuseGate": {
-          "description": "Gate lanes whose whole local pass may be reused, mapped to read-only commands that identify their execution inputs. Only main's setting applies",
+          "description": "Gate lanes whose whole local pass, or pass in the round before when another lane of it gave no verdict, may be reused, mapped to read-only commands that identify their execution inputs. Only main's setting applies",
           "type": "object",
           "additionalProperties": {
             "type": "array",
