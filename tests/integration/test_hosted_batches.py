@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import hosted_batches, hosted_validation, merge_queue as mq, pre_push, pull_requests
+from queuekeeper import events, hosted_batches, hosted_validation, merge_queue as mq, pre_push, pull_requests
 from test_support.hosted_batches import HostedProject
 from test_support.queue import run
 
@@ -268,6 +268,174 @@ class HostedBatches(HostedProject):
             self.assertTrue(worker.hosted_round([], base, mq.config_at(self.repo, base)))
         self.assertEqual(self.state(entry)["state"], "landed")
         self.assertEqual((worker.alone, worker.limit, worker.suspects), (False, 2, 2))
+
+
+class Died(BaseException):
+    """The worker's process ends: nothing it would do about an error of its own runs."""
+
+
+class FailureOutlivesTheWorker(HostedProject):
+    """A failed candidate's verdict is settled once, whenever the worker dies between the result and the settlement
+    (vocaro/queuekeeper#594)."""
+    def points(self, *settling):
+        """{where the worker dies: (owner, function, the calls that count, whether the call is made first)}, in the
+        order a failure passes them, the last ones settling the entries."""
+        def journal(path, *args, **kwargs): return path.name == hosted_batches.JOURNAL
+        def branch(root, *words): return words[0] == "push" and words[-1].startswith(":refs/heads/queuekeeper/batch/")
+        def evidence(queue, entry, **fields): return "candidateChecks" in fields
+        return {"before the entries have the evidence": (mq.Queue, "record", evidence, False),
+                "before the batch is closed": (self.github, "close", lambda number: True, False),
+                "after the batch is closed": (self.github, "close", lambda number: True, True),
+                "after its branch is deleted": (pull_requests, "git", branch, True),
+                **dict(settling),
+                "before the journal is removed": (Path, "unlink", journal, False)}
+
+    def die(self, owner, name, counts=lambda *args, **kwargs: True, after=False):
+        """Run the queue until the first call of owner.name that counts, and end its worker there."""
+        real = getattr(owner, name)
+
+        def dying(*args, **kwargs):
+            if not counts(*args, **kwargs): return real(*args, **kwargs)
+            if after: real(*args, **kwargs)
+            raise Died
+        with patch.object(owner, name, dying), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Died):
+            self.work()
+
+    def restart(self):
+        with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(self.work(), 0)
+        self.assertFalse(hosted_batches.active(mq.Queue(self.repo)))
+        self.assertEqual(run(self.repo, "git", "ls-remote", "origin", "refs/heads/queuekeeper/batch/*"), "")
+
+    def failures(self, entry):
+        return [event for event in events.read(mq.Queue(self.repo).directory, None, ())
+                if event["kind"] == "entry.failed" and event.get("entry") == entry]
+
+    def test_a_lone_failure_is_settled_once_without_publishing_again(self):
+        self.hosted()
+        self.verdict = "failure"
+        settling = [("before the entry is settled", (mq.Queue, "settle", lambda *args, **kwargs: True, False)),
+                    ("after the entry is settled", (mq.Queue, "settle", lambda *args, **kwargs: True, True))]
+        for number, (point, how) in enumerate(self.points(*settling).items(), 7):
+            with self.subTest(point):
+                entry = self.queue(self.pull(number, f"{number}.txt"))
+                created, checked = len(self.github.created), len(self.candidate_verdicts)
+                self.die(*how)
+                self.restart()
+                state = self.state(entry)
+                self.assertEqual(state["state"], "failed")
+                self.assertEqual(state["why"], "hosted batch checks failed: Candidate CI: failure")
+                self.assertEqual(state["candidateChecks"]["verdict"], "failed")
+                self.assertIn('"verdict": "failed"', Path(state["log"]).read_text())
+                self.assertEqual(len(self.github.created) - created, 1)
+                self.assertEqual(len(self.candidate_verdicts) - checked, 1)
+                self.assertEqual(len(self.failures(entry)), 1)
+        self.assertEqual(self.github.merges, [])
+
+    def test_a_failure_together_is_split_without_publishing_it_again(self):
+        self.hosted()
+
+        def verdict(head):
+            names = set(run(self.repo, "git", "ls-tree", "--name-only", head).split())
+            return "failure" if any({f"{number}.txt", f"{number + 1}.txt"} <= names for number in range(10, 90, 10)) \
+                else "success"
+        self.verdict = verdict
+        settling = [("before the split", (mq.Worker, "failed", lambda *args, **kwargs: True, False)),
+                    ("after the split", (mq.Worker, "failed", lambda *args, **kwargs: True, True))]
+        for number, (point, how) in zip(range(10, 90, 10), self.points(*settling).items()):
+            with self.subTest(point):
+                entries = [self.queue(self.pull(each, f"{each}.txt")) for each in (number, number + 1)]
+                created = len(self.github.created)
+                self.die(*how)
+                self.assertEqual(len(self.github.created) - created, 1)
+                self.restart()
+                self.assertEqual([self.state(entry)["state"] for entry in entries], ["landed", "failed"])
+                # Both together, then each alone.
+                self.assertEqual(len(self.github.created) - created, 3)
+
+    def test_a_failed_local_gate_is_not_run_again(self):
+        self.hosted("combined")
+        entry = self.queue(self.pull(7, "bad.txt"))
+        self.die(mq.Queue, "settle")
+        self.assertEqual(self.gates(), 1)
+        self.restart()
+        self.assertEqual(self.state(entry)["state"], "failed")
+        self.assertIn("the queue's lanes fail on this commit", self.state(entry)["why"])
+        self.assertTrue(Path(self.state(entry)["log"]).is_file())
+        self.assertEqual(self.gates(), 1)
+        self.assertEqual(self.github.created, [])
+
+    def test_a_failure_whose_branch_was_not_deleted_is_kept_for_the_next_try(self):
+        self.hosted()
+        self.verdict = "failure"
+        entry, lost, git = self.queue(self.pull(7, "one.txt")), [], pull_requests.git
+
+        def losing(root, *words):
+            if words[0] == "push" and words[-1].startswith(":") and not lost:
+                lost.append(words)
+                return 1, "", "lost the connection"
+            return git(root, *words)
+        with patch.object(pull_requests, "git", losing): self.restart()
+        self.assertEqual(self.state(entry)["state"], "failed")
+        self.assertEqual((len(lost), len(self.github.created), len(self.candidate_verdicts)), (1, 1, 1))
+
+    def test_a_recorded_failure_that_no_longer_fits_sends_no_entry_back(self):
+        self.hosted()
+
+        def moved():
+            run(self.repo, "git", "push", "-q", "origin",
+                f"{self.commit('moved', 'main-moves')}:refs/heads/main")
+
+        for number, (name, change, expected) in enumerate((
+                ("main moved", lambda entry: moved(), "landed"),
+                ("the pull request has a new head",
+                 lambda entry: self.github.originals.update({entry["pullRequest"]["number"]: "f" * 40}), "removed"),
+                ("the label was removed",
+                 lambda entry: self.github.labels.update({entry["pullRequest"]["number"]: []}), "removed"),
+                ("the entry was withdrawn",
+                 lambda entry: mq.Queue(self.repo).settle(entry, mq.REMOVED, removedWhy="withdrawn"), "removed")), 1):
+            with self.subTest(name):
+                first, second = (self.queue(self.pull(number * 10 + each, f"{number}{each}.txt")) for each in (0, 1))
+                self.verdict = "failure"
+                created = len(self.github.created)
+                self.die(mq.Worker, "failed")
+                change(self.state(first))
+                self.verdict = "success"
+                self.restart()
+                self.assertEqual([self.state(entry)["state"] for entry in (first, second)], [expected, "landed"])
+                self.assertEqual(self.failures(first) + self.failures(second), [])
+                # The failed candidate, then one new one of what still waited: a split would have made two.
+                self.assertEqual(len(self.github.created) - created, 2)
+                self.assertEqual(self.github.merges[-1], self.github.created[-1])
+
+    def test_a_lone_recorded_failure_on_an_older_main_is_checked_again(self):
+        self.hosted()
+        self.verdict = "failure"
+        entry = self.queue(self.pull(7, "one.txt"))
+        self.die(mq.Queue, "settle")
+        run(self.repo, "git", "push", "-q", "origin", f"{self.commit('moved', 'main-moves')}:refs/heads/main")
+        self.verdict = "success"
+        self.restart()
+        self.assertEqual(self.state(entry)["state"], "landed")
+        self.assertEqual(self.failures(entry), [])
+        self.assertEqual(self.github.merges, self.github.created[1:])
+
+    def test_a_recorded_failure_ends_a_bisect_only_if_its_own_batch_was_in_it(self):
+        self.hosted()
+        self.verdict = "failure"
+        for number, alone, left in ((7, False, (None, 0)), (8, True, (1, 3))):
+            with self.subTest(alone=alone):
+                entry = self.queue(self.pull(number, f"{number}.txt"))
+                self.die(mq.Queue, "settle")
+                queue = mq.Queue(self.repo)
+                batch = hosted_batches.read(queue)
+                hosted_batches.save(queue, {**batch, "alone": alone})
+                worker = mq.Worker(queue)
+                worker.limit, worker.suspects, worker.alone = 1, 3, not alone
+                base = run(self.repo, "git", "rev-parse", "origin/main")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertTrue(worker.hosted_round([], base, mq.config_at(self.repo, base)))
+                self.assertEqual(self.state(entry)["state"], "failed")
+                self.assertEqual((worker.limit, worker.suspects), left)
 
 
 class Protection(unittest.TestCase):

@@ -8902,11 +8902,13 @@ class Worker:
         if isinstance(outcome, hosted_batches.Requeue):
             queue.mark(outcome.entries, QUEUED)
         elif isinstance(outcome, hosted_batches.Rejected):
+            self.alone = outcome.alone
             if outcome.why and len(outcome.entries) == 1:
                 queue.settle(outcome.entries[0], FAILED, why=outcome.why, log=str(outcome.log))
                 if not self.alone: self.limit, self.suspects = None, 0
             else:
                 self.failed(outcome.entries, outcome.log)
+            hosted_batches.discard(inputs)
         elif isinstance(outcome, hosted_batches.Merged):
             if outcome.remaining:
                 self.reset(outcome.head)

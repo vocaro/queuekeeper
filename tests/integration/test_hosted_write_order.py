@@ -24,7 +24,7 @@ class WriteOrder(HostedProject):
         saved, unlinked, git = hosted_batches.save, Path.unlink, pull_requests.git
 
         def save(queue, batch):
-            words = [key for key in ("creating", "number", "localPassed", "merging", "settled") if batch.get(key)]
+            words = [key for key in ("creating", "number", "localPassed", "merging", "rejected", "settled") if batch.get(key)]
             verdict = (batch.get("candidateChecks") or {}).get("verdict")
             self.trace.append(" ".join(["journal", *words, *([f"checks={verdict}"] if verdict else [])]))
             saved(queue, batch)
@@ -263,7 +263,8 @@ class WriteOrder(HostedProject):
         self.expect("unverified-creation")
 
 
-# Each path's writes, as recorded before the hosted round was split from the worker (vocaro/queuekeeper#626): journal saves
+# Each path's writes, as recorded before the hosted round was split from the worker (vocaro/queuekeeper#626), except that a
+# failure is journaled and its journal removed only once it is settled (vocaro/queuekeeper#594): journal saves
 # with what the journal then held, entry writes, GitHub calls, and the batch branch's pushes.
 ORDER = {
     "lands": """
@@ -355,16 +356,16 @@ ORDER = {
     "lone-failure": """
         mark queued | github read 7 | record e7 originalChecks | github protection | journal | drop candidateChecks |
         drop batchPullRequest | mark testing e7 | branch push | journal creating | github create_batch |
-        journal creating number | journal creating number checks=failed |
-        record e7 batchPullRequest,candidateChecks,logs | github close | branch delete | journal removed |
-        settle e7 failed |
+        journal creating number | journal creating number rejected checks=failed |
+        record e7 batchPullRequest,candidateChecks,logs | github close | branch delete |
+        settle e7 failed | journal removed |
     """,
     "bisect": """
         mark queued | github read 7 | github read 8 | record e7 originalChecks | record e8 originalChecks |
         github protection | journal | drop candidateChecks | drop batchPullRequest | mark testing e7 e8 | branch push |
-        journal creating | github create_batch | journal creating number | journal creating number checks=failed |
+        journal creating | github create_batch | journal creating number | journal creating number rejected checks=failed |
         record e7 batchPullRequest,candidateChecks,logs | record e8 batchPullRequest,candidateChecks,logs |
-        github close | branch delete | journal removed | failed 2 | mark queued e7 e8 | github read 7 |
+        github close | branch delete | failed 2 | mark queued e7 e8 | journal removed | github read 7 |
         record e7 originalChecks | github protection | journal | drop candidateChecks | drop batchPullRequest |
         mark testing e7 | branch push | journal creating | github create_batch | journal creating number |
         journal creating number checks=passed | record e7 batchPullRequest,candidateChecks,logs | github read 7 |
@@ -375,8 +376,8 @@ ORDER = {
         journal creating number merging settled checks=passed | branch delete | journal removed | github read 8 |
         record e8 originalChecks | github protection | journal | drop candidateChecks | drop batchPullRequest |
         mark testing e8 | branch push | journal creating | github create_batch | journal creating number |
-        journal creating number checks=failed | record e8 batchPullRequest,candidateChecks,logs | github close |
-        branch delete | journal removed | settle e8 failed |
+        journal creating number rejected checks=failed | record e8 batchPullRequest,candidateChecks,logs | github close |
+        branch delete | settle e8 failed | journal removed |
     """,
     "withdrawn": """
         mark queued | github read 7 | record e7 originalChecks | github protection | journal | drop candidateChecks |
@@ -403,13 +404,14 @@ ORDER = {
     """,
     "combined-failure": """
         mark queued | github read 7 | record e7 originalChecks | github protection | journal | drop candidateChecks |
-        drop batchPullRequest | mark testing e7 | gate | drop candidateChecks | drop batchPullRequest |
-        journal removed | failed 1 | settle e7 failed |
+        drop batchPullRequest | mark testing e7 | gate | journal rejected | drop candidateChecks |
+        drop batchPullRequest | failed 1 | settle e7 failed | journal removed |
     """,
     "combined-bisect": """
         mark queued | github read 7 | github read 8 | record e7 originalChecks | record e8 originalChecks |
         github protection | journal | drop candidateChecks | drop batchPullRequest | mark testing e7 e8 | gate |
-        drop candidateChecks | drop batchPullRequest | journal removed | failed 2 | mark queued e7 e8 | github read 7 |
+        journal rejected | drop candidateChecks | drop batchPullRequest | failed 2 | mark queued e7 e8 |
+        journal removed | github read 7 |
         record e7 originalChecks | github protection | journal | drop candidateChecks | drop batchPullRequest |
         mark testing e7 | gate | journal localPassed | branch push | journal creating localPassed |
         github create_batch | journal creating number localPassed | journal creating number localPassed checks=passed |
@@ -420,8 +422,8 @@ ORDER = {
         settle pushed 1 | settle e7 landed | passed 1 |
         journal creating number localPassed merging settled checks=passed | branch delete | journal removed |
         github read 8 | record e8 originalChecks | github protection | journal | drop candidateChecks |
-        drop batchPullRequest | mark testing e8 | gate | drop candidateChecks | drop batchPullRequest |
-        journal removed | failed 1 | settle e8 failed |
+        drop batchPullRequest | mark testing e8 | gate | journal rejected | drop candidateChecks |
+        drop batchPullRequest | failed 1 | settle e8 failed | journal removed |
     """,
     "isolation-mismatch": """
         mark queued | github read 7 | record e7 originalChecks | github protection | journal | drop candidateChecks |
