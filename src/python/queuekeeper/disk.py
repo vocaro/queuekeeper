@@ -44,7 +44,8 @@ STATUS_ORDER = {CANDIDATE: 0, OWNER: 1, KEPT: 2}
 CATEGORIES = {"kept-results": "Lane results kept by commit beside the receipts (pruned by their rule)",
               "pinned-checkouts": "Checkouts runs are pinned to, of the folders projects' plugins load from",
               "pull-request-checkouts": "Checkouts qk pr check keeps per open pull request (removed by qk pr check)",
-              "queue-workers": "The merge queue's checkouts, beside the main checkouts in queuekeeper-workers/"}
+              "queue-workers": "The merge queue's checkouts, beside the main checkouts in queuekeeper-workers/",
+              "farm-copies": "Copies of projects other Macs sent here, by folder name (listed only)"}
 # --delete removes every candidate category without asking (the owner's decision, 2026-11-05, widening that
 # of 2026-11-03 from simulators and runtimes to every candidate): a candidate is what the rules prove nobody
 # owns, so it needs no second judgment; what only the owner can judge is an owner item, never removed.
@@ -82,6 +83,7 @@ class Item:
     # of the group in the order.
     group: str = None
     identity: str = None  # what must still match at removal, even if the path is a candidate again
+    measured: bool = True  # False when size leaves out what was not measured in time (farm_copies)
 
 
 @dataclass(frozen=True)
@@ -995,6 +997,7 @@ def pressure_limits(args):
 # Reporting
 
 def report(items, volume, unreadable, min_size, out=print, pressure=None):
+    from . import farm_copies  # which imports this module
     if volume:
         total, used, free = volume
         out(f"Data volume {DATA_VOLUME}: {human(used)} used of {human(total)}, {human(free)} free.")
@@ -1004,17 +1007,20 @@ def report(items, volume, unreadable, min_size, out=print, pressure=None):
         "so removing one can free less.\n")
     for category, title in CATEGORIES.items():
         group = sorted((item for item in items if item.category == category),
-                       key=lambda item: (STATUS_ORDER[item.status], -item.size))
+                       key=lambda item: (STATUS_ORDER[item.status],
+                                         category == farm_copies.CATEGORY and not farm_copies.old(item), -item.size))
         if not group: continue
         out(title)
+        if category == farm_copies.CATEGORY: out(f"  {farm_copies.total_said(group)}")
         hidden = {}
         for item in group:
             # A kept pull-request checkout is listed whatever its size, as the user guide says (vocaro/queuekeeper#400).
-            if item.size < min_size and category not in ALWAYS_LISTED:
+            if item.size < min_size and item.measured and category not in ALWAYS_LISTED:
                 count, size = hidden.get(item.status, (0, 0))
                 hidden[item.status] = (count + 1, size + item.size)
                 continue
-            out(f"  {item.status:9} {human(item.size):>10}  {item.path}")
+            size = human(item.size) if item.measured else f"over {human(item.size)}" if item.size else "unmeasured"
+            out(f"  {item.status:9} {size:>10}  {item.path}")
             out(f"            {item.reason}")
             if item.command: out(f"            $ {shlex.join(item.command)}")
         for status, (count, size) in hidden.items():
@@ -1029,7 +1035,8 @@ def report(items, volume, unreadable, min_size, out=print, pressure=None):
         out("Unreadable during measurement: " + "; ".join(f"{root} ({count})" for root, count in top))
     for status, label in ((CANDIDATE, "Candidates"), (OWNER, "Owner decisions"), (KEPT, "Kept")):
         chosen = [item for item in items if item.status == status]
-        out(f"{label}: {len(chosen)} items, {human(sum(item.size for item in chosen))}.")
+        out(f"{label}: {len(chosen)} items, {'' if all(item.measured for item in chosen) else 'at least '}"
+            f"{human(sum(item.size for item in chosen))}.")
 
 
 def plan(items, out=print, goal=None):
@@ -1237,8 +1244,8 @@ def add_arguments(parser):
     action.add_argument("--prune-pins", action="store_true", help="remove the checkouts runs were pinned to that no "
                         "run has used for a week and no process uses, and nothing else")
     parser.set_defaults(only=None)
-    if SCOPED:
-        parser.add_argument("--only", choices=sorted(SCOPED), help="inventory and check use only for this category")
+    parser.add_argument("--only", choices=sorted(SCOPED | {"farm-copies"}),
+                        help="inventory and check use only for this category")
     parser.add_argument("--yes", nargs="?", const="", metavar="WHO",
                         help="with --delete, name in each ledger entry who asked for this run (such as 'owner, "
                         "2026-11-05 chat'); --delete asks nobody since 2026-11-05, so this only records the ask")
@@ -1295,6 +1302,10 @@ def execute(args, run=subprocess.run, out=print):
                                                   force=True)
         items, pressure = loosen(host, sizes, items, pressure.free, pressure.low, pressure.goal, selected)
     goal = pressure.goal if pressure and pressure.free < pressure.low else None
+    from . import farm_copies  # which imports this module
+    # Only a plain listing measures these: --delete, which a lane may run before it starts, never removes one.
+    if not (args.delete or args.dry_run) and args.only in (None, farm_copies.CATEGORY):
+        items += farm_copies.items(host, progress, None if args.only else farm_copies.MEASURE_SECONDS)
     if args.dry_run: items = [item for item in items if item.status == CANDIDATE]
     if args.json:
         out(json.dumps({"volume": volume, "pressure": pressure and {"basis": "allocated", **asdict(pressure)},

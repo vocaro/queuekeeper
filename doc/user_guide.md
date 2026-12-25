@@ -5170,8 +5170,8 @@ token in its URL is left out: the other Mac uses its own credentials. If your `o
 Mac, as in a clone of a local checkout, the other Mac's checkout gets none, and Queuekeeper says so; run
 a command that fetches with `qk admit --here`. Projects are told apart there by folder name, so when
 another project of the same name was sent first, yours is not taken: `qk run` and `qk admit` run it on
-this Mac, and `qk remote` says to use `--here` or a folder with another name. These checkouts stay until
-you remove them, also for a clone you have deleted.
+this Mac, and `qk remote` says to use `--here` or a folder with another name. These checkouts stay, also
+for a clone you have deleted; [`qk disk`](#taking-the-inventory) on that Mac lists them, and removes none.
 
 A waiting whole-host lane keeps its arrival in another Mac's heavy queue even when its project
 has no usable free checkout. While it cannot claim a checkout, requests already holding checkouts
@@ -7755,6 +7755,7 @@ python3 scripts/qk disk --json
 python3 scripts/qk disk --only derived-data --dry-run  # Apple plugin, just Xcode's default cache
 python3 scripts/qk disk --only swiftpm-artifacts --dry-run
 python3 scripts/qk disk --only android-test-avds --dry-run
+python3 scripts/qk disk --only farm-copies  # what other Macs sent here, every size measured
 ```
 
 - **What it reads.** Every project in `~/Development` (`--development` names another folder), and
@@ -7772,7 +7773,18 @@ python3 scripts/qk disk --only android-test-avds --dry-run
   a candidate. The Android plugin recognizes the private test devices described below in scratch
   folders.
 
-Use `--only` with one of the three categories above to limit both the inventory and `--delete`.
+**Copies other Macs sent.** On a Mac that takes work, the inventory also lists each folder name's repository
+(`queuekeeper-farm/repositories/NAME.git`) and checkouts (`queuekeeper-farm/checkouts/NAME`), those no
+dispatch used for 30 days first, then by size. It says when a dispatch last used the name, whether a run
+holds a slot now, where results are kept, the origin, and how many commits are not on origin's
+branches as last fetched there, or that this is not known. It is only a listing: every copy is kept,
+no command is offered, and `--delete` never removes one, however short the volume is. It does not look for
+uncommitted changes, and it does not say that a copy is safe to delete. `qk disk` reads only the Mac
+it runs on, so run it there. Measuring stops after 30 seconds in all, the longest unused first, and a
+size that is incomplete is marked (`measured` is false in `--json`); `--only farm-copies` measures every one,
+which can take many minutes. `--delete` and `--dry-run` leave these copies out of their report.
+
+Use `--only` with one of the three plugin categories above to limit both the inventory and `--delete`.
 Queuekeeper skips other inventories and the full process listing. It requests matching process
 IDs for each candidate and checks for open files and working directories. If it cannot verify use,
 the item stays. The free-space goal still applies.
@@ -7814,6 +7826,7 @@ open file or an argument inside it. The rules for each category:
 | Unity projects' `Library`, `Temp` and `Logs` | Idle, no editor has the project open, and Git ignores the folder and tracks nothing in it. Otherwise kept |
 | Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |
 | Queue worker checkouts | Queue-owned, detached at a commit on fetched origin/main, clean of tracked changes and untracked work, with no process, running worker or waiting queue entry, and at least seven days idle. Ignored build files go with the checkout, which the queue recreates when needed |
+| Copies other Macs sent | Never; they are only listed |
 | Pinned checkouts | Unused by any run for a week and by any process, or a `COMMIT.ready` file with no checkout left beside it; removed by `qk disk --prune-pins` |
 
 For DerivedData, Queuekeeper recognizes workspaces under the development and temporary folders.

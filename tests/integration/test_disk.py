@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
@@ -14,7 +15,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, config as configuration, disk
+from queuekeeper import cli, config as configuration, disk, farm_copies, offload_host
 import host_isolation
 
 LATER = time.time() + 10 * 86400  # every fixture looks idle from here
@@ -737,6 +738,156 @@ class PressureTests(Extended):
         removed = disk.delete([gone], lambda category: [gone], self.ledger, out=lambda line: None)
         self.assertEqual(removed, 0)
         self.assertEqual(json.loads(self.ledger.read_text())["outcome"], "skipped: already removed with an earlier item")
+
+
+class FarmCopiesTests(Extended):
+    """What `qk disk` lists of the copies other Macs' dispatches left on this one (vocaro/queuekeeper#677)."""
+
+    def setUp(self):
+        super().setUp()
+        self.farm = self.home / offload_host.FARM_ROOT
+        (self.farm / "repositories").mkdir(parents=True)
+        self.old = self.copy("old", 40)
+        self.new = self.copy("new", 2)
+
+    def copy(self, name, days, slots=(0,)):
+        """A name's repository and checkouts as dispatches leave them, last used so many days before LATER."""
+        repository = self.farm / f"repositories/{name}.git"
+        git(self.root, "init", "-q", "--bare", str(repository))
+        git(self.main, "push", "-q", str(repository), "HEAD:refs/queuekeeper/checkouts/first")
+        for slot in slots:
+            tree = self.farm / f"checkouts/{name}/{slot}/{name}"
+            git(repository, "worktree", "add", "-q", "--detach", str(tree), "refs/queuekeeper/checkouts/first")
+            (tree.parents[1] / f"{slot}.lock").write_text("{}\n")
+        self.used(name, days)
+        return repository
+
+    def used(self, name, days):
+        repository, at = self.farm / f"repositories/{name}.git", LATER - days * 86400
+        for path in (*(self.farm / f"checkouts/{name}").glob("*.lock"), repository / "packed-refs",
+                     *(repository / part for part in ("refs", "refs/queuekeeper", "refs/queuekeeper/checkouts"))):
+            if path.exists(): os.utime(path, (at, at))
+
+    def listed(self, **options):
+        return {Path(item.path).name.removesuffix(".git"): item for item in farm_copies.items(self.host(), **options)}
+
+    def tree(self):
+        """Every path under the farm with what a write would change of it."""
+        return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_size) for path in self.farm.rglob("*")}
+
+    def run_disk(self, *arguments, free=None):
+        output, error = StringIO(), StringIO()
+        volume = patch.object(disk, "volume_usage", lambda path=None: (10 ** 12, 10 ** 12 - free, free)) if free \
+            else contextlib.nullcontext()
+        with patch.object(disk.Host, "current", side_effect=lambda *_: self.host()), \
+                patch.object(disk.Host, "local", side_effect=lambda *_: self.host()), \
+                patch.object(disk, "ledger_path", return_value=self.ledger), volume, \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
+            self.assertEqual(cli.main(["--project", str(self.root), "disk", *arguments]), 0, error.getvalue())
+        return output.getvalue()
+
+    def test_each_name_says_what_is_known_and_changes_nothing(self):
+        git(self.old, "config", "remote.origin.url", "https://me:secret@example.com/me/old.git")
+        (self.farm / "checkouts/old/0/old/.build/queuekeeper/tests").mkdir(parents=True)
+        before = self.tree()
+        found = self.listed()
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(set(found), {"old", "new"})
+        for item in found.values(): self.assertEqual((item.status, item.command, item.measured), (disk.KEPT, None, True))
+        old = found["old"]
+        self.assertGreater(old.size, 0)
+        self.assertAlmostEqual(old.idle, 40 * 86400, delta=60)
+        for words in ("last used by a dispatch 40.0 days ago", "no run holds a checkout of it", "1 checkout slot ",
+                      "results kept in slot 0", "origin https://example.com/me/old.git",
+                      "whether origin has its commits is not known"):
+            self.assertIn(words, old.reason)
+        self.assertNotIn("secret", old.reason)
+        self.assertIn("no results found", found["new"].reason)
+        self.assertIn("no origin", found["new"].reason)
+
+    def test_a_held_slot_is_said_and_its_lock_is_never_taken(self):
+        lock = self.farm / "checkouts/old/0.lock"
+        real, taken = fcntl.flock, []
+        with lock.open("r+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with patch.object(fcntl, "flock", side_effect=lambda *call: (taken.append(call), real(*call))[1]):
+                found = self.listed()
+        self.assertIn("a run holds its checkout in slot 0", found["old"].reason)
+        self.assertNotIn("a run holds", found["new"].reason)
+        self.assertEqual(taken, [])
+        self.assertFalse(farm_copies.locked(lock))
+        self.assertFalse(farm_copies.locked(self.farm / "checkouts/old/7.lock"))
+
+    def test_commits_are_compared_with_origin_s_branches_only_where_those_were_fetched(self):
+        git(self.old, "update-ref", "refs/remotes/origin/main", "refs/queuekeeper/checkouts/first")
+        self.assertIn("every commit its refs and checkouts name is on origin's branches", self.listed()["old"].reason)
+        # A checkout's own commit counts, which no ref names.
+        tree = self.farm / "checkouts/old/0/old"
+        commit(tree, "work.txt", "only here\n")
+        self.assertIn("1 commit not on origin's branches as last fetched here", self.listed()["old"].reason)
+        git(self.old, "pack-refs", "--all")
+        self.assertIn("1 commit not on origin's branches", self.listed()["old"].reason)
+
+    def test_a_toolkit_s_repository_names_the_projects_it_is_checked_out_beside(self):
+        kit = self.copy("kit", 1, slots=())
+        git(kit, "worktree", "add", "-q", "--detach", str(self.farm / "checkouts/new/0/kit"),
+            "refs/queuekeeper/checkouts/first")
+        self.used("kit", 3)
+        with (self.farm / "checkouts/new/0.lock").open("r+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            item = self.listed()["kit"]
+        self.assertEqual(item.path, str(kit))
+        self.assertAlmostEqual(item.idle, 3 * 86400, delta=60)
+        self.assertIn("also checked out beside new", item.reason)
+        self.assertIn("a run holds a slot of new that has a checkout of it", item.reason)
+
+    def test_a_size_not_measured_in_time_is_said_and_the_longest_unused_are_measured_first(self):
+        measured = []
+        def run(command, **options):
+            if "du" not in command: return subprocess.run(command, **options)
+            measured.append(command[-1])
+            if "/new" in command[-1]: raise subprocess.TimeoutExpired(command, options["timeout"])
+            return subprocess.CompletedProcess(command, 0, f"4\t{command[-1]}\n", "")
+        host = self.host(run=run)
+        found = {Path(item.path).name: item for item in farm_copies.items(host, seconds=600)}
+        self.assertEqual([("/old" in path, "/new" in path) for path in measured],
+                         [(True, False)] * 2 + [(False, True)] * 2)
+        self.assertEqual((found["old"].size, found["old"].measured), (8192, True))
+        self.assertEqual((found["new"].size, found["new"].measured), (0, False))
+        self.assertIn("size not measured in time", found["new"].reason)
+        # Out of time, nothing more is started.
+        measured.clear()
+        farm_copies.items(host, seconds=0)
+        self.assertEqual(measured, [])
+
+    def test_the_report_puts_names_long_unused_first_and_offers_no_command(self):
+        text = self.run_disk("--min-size-mb", "0")
+        self.assertIn("2 names, ", text)
+        self.assertIn("; 1 not used for 30 days, ", text)
+        self.assertLess(text.index(str(self.farm / "checkouts/old")), text.index(str(self.farm / "checkouts/new")))
+        self.assertNotIn(f"{self.farm}/checkouts/old\n            $", text)
+        self.assertNotRegex(text, rf"\$ .*{self.farm}")
+        items = json.loads(self.run_disk("--only", "farm-copies", "--json"))["items"]
+        self.assertEqual([(item["category"], item["status"], item["command"]) for item in items],
+                         [("farm-copies", disk.KEPT, None)] * 2)
+
+    def test_delete_leaves_every_copy_also_when_space_is_short(self):
+        paths = [path for name in ("old", "new") for path in
+                 (self.farm / f"repositories/{name}.git/HEAD", self.farm / f"checkouts/{name}/0/{name}/README")]
+        for arguments, free in ((("--delete",), 10 ** 12 - 1), (("--delete", "--min-idle-hours", "0"), disk.GIB),
+                                (("--only", "farm-copies", "--delete"), disk.GIB)):
+            with self.subTest(arguments=arguments), patch.object(farm_copies, "items") as listed:
+                text = self.run_disk(*arguments, free=free)
+                self.assertNotRegex(text, rf"(removed|skipped).*{self.farm}")
+                # Nor does it spend a waiting lane's time measuring them.
+                listed.assert_not_called()
+        self.assertFalse(self.scratch.exists())  # The positive control: --delete did remove a candidate.
+        # Given the items themselves, it still removes none.
+        items = farm_copies.items(self.host())
+        for goal in (None, 10 ** 15):
+            self.assertEqual(disk.delete(items, lambda category: items, self.ledger, out=lambda line: None,
+                                         free=lambda: disk.GIB, goal=goal), 0)
+        for path in paths: self.assertTrue(path.exists(), path)
 
 
 if __name__ == "__main__":

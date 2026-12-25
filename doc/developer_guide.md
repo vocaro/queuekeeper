@@ -3019,8 +3019,14 @@ its checkouts. A new origin replaces the old one only for work that shares histo
 Unrelated work is refused as another project's, also when it has no origin, which `remote.execute`
 raises as `Unavailable` and not `Misconfigured`, so that an automatic offer runs on the sending Mac.
 A policy reader whose code is in the project's checkout (`plugins.policy_reader_in`) fetches there before
-anything runs, so without an origin another Mac can reach the work is not sent. Nothing reclaims the
-repositories and checkouts of a name no longer used (vocaro/queuekeeper#677).
+anything runs, so without an origin another Mac can reach the work is not sent.
+
+**Leftover copies.** Nothing reclaims the repositories and checkouts of a name no longer used
+(vocaro/queuekeeper#677). `farm_copies.py` lists them for `qk disk`, always as kept: it fetches nothing, writes
+nothing, and asks whether a slot is held with `F_GETLK`, since even a momentary `flock` could make a claim
+pass over a warm checkout. The last use is the newest change to a slot's lock file, which each claim writes, or
+to the repository's refs, which each push changes; a toolkit's repository has only the latter.
+`disk.execute` adds the listing only when nothing is to be removed, so a lane's reclaim never waits for it.
 
 **Races.** Two dispatches pushing one commit race for its ref, and the loser gets
 `cannot lock ref ...: reference already exists`. Queuekeeper then checks with `git ls-remote`
