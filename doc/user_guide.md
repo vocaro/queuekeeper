@@ -6185,8 +6185,8 @@ unused for 7 days, or for as little as a day when `qk disk` finds the volume
 When `simctl` cannot delete a member or template, the pruning command says so once, with the space it
 occupies, and records the failure. The take that found it goes on. A deletion refused for want of
 permission, with `NSCocoaErrorDomain` 513 or `Operation not permitted`, is not tried again by later takes,
-which only name the member in one line and never hand it out, since `simctl` then refuses to erase or
-boot it too. Any other failure, such as a time limit, is tried again by a take
+which only name the member in one line and never hand it out, since `simctl` then refuses to boot it,
+even after an erase. Any other failure, such as a time limit, is tried again by a take
 after an hour, then two, four and so on up to a day. `qk simulator-pool list` and `qk doctor` on this
 Mac, and `qk disk` as an owner decision when permission was refused, show the error, the time, the number of
 failures and the command that tries at once, `qk simulator-pool prune UDID`. The record clears when the
@@ -6194,8 +6194,11 @@ deletion succeeds, or when a take resets or erases a member whose deletion faile
 
 A simulator in which an app registered a File Provider domain cannot be deleted or erased as it stands: macOS
 refuses to move the folders above the domain's, and a refused deletion leaves the simulator marked
-deleted, so it no longer boots. Before pruning deletes a member it has reserved and found shut down, it
-therefore removes the domain folders under the member's `data/Library/CloudStorage`, and says so. Do not have
+deleted, so it never boots again. Before pruning deletes a member it has reserved and found shut down, or a
+take resets or erases one, Queuekeeper therefore removes the domain folders under the member's
+`data/Library/CloudStorage`, and says so. A take never hands out a member marked deleted. It leaves it to
+pruning, and `qk simulator-pool list` says so; a kind's lowest-numbered one stays until you prune it as
+above. A take that could not erase a member does not count as a use of it, so its hour runs on. Do not have
 the app remove its domain first (`NSFileProviderManager.remove`): that moves the folder to where Queuekeeper
 does not remove it, and the member then stays, shown as above. Uninstalling the app does not help either.
 

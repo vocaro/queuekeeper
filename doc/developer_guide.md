@@ -4439,15 +4439,19 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   A deletion that fails is kept on the device's entry as `deletionFailed` (when, how many in a row, simctl's
   error, whether permission was refused), which each later reservation of the same device carries over and a
   deletion, a reset or an erase clears. `deletion_retry` says when a take may try again; a prune that names no
-  kind always tries (vocaro/queuekeeper#669).
+  kind always tries (vocaro/queuekeeper#669). A reservation that ended without handing the member out, because its
+  erase or deletion failed, records the release before it as `notHandedOut`, and `last_release` counts that one:
+  otherwise takes more often than hourly would keep a member they cannot use from ever being pruned.
 - **File provider domains.** `simctl delete` and `simctl erase` move the device's `data` folder to a temporary
   one, and macOS answers EPERM to renaming any folder above a file provider domain's root, even in place. The
   root itself can be removed where it is with `/bin/rm -rf` (Python's `shutil.rmtree` times out opening the
-  domain's dataless `.Trash`), and both commands then work, also on
-  a device an earlier refusal marked deleted. `clear_domains` does this just before a prune's deletion. It
-  cannot free a device whose app called `NSFileProviderManager.remove`: that moves the root, dataless, into
-  `Library/Application Support/FileProvider/Purgatory`, where it blocks the same way and `rm` fails too. A
-  take's erase clears nothing, so a member with a domain fails its erase and the take goes on to the next
+  domain's dataless `.Trash`), and both commands then work. `clear_domains` does this
+  just before a prune's deletion and a take's erase, on a member reserved and seen shut down. A refused
+  deletion leaves `isDeleted` set in `device.plist`. The device can still be deleted, but an erase leaves the mark
+  and `simctl boot` answers "Unable to boot deleted device", so a take passes over a marked member
+  (`marked_deleted`) without reserving it. `clear_domains` cannot free a device whose app called
+  `NSFileProviderManager.remove`: that moves the root, dataless, into
+  `Library/Application Support/FileProvider/Purgatory`, where it blocks the same way and `rm` fails too
   (measured on macOS 27.3.1 with iOS 27.2 simulators, vocaro/queuekeeper#669).
 - **Stale explicit modules.** `qk run` puts the Apple package's `_shims` first on each Apple lane's PATH,
   here and on another Mac, so `xcodebuild` and `swift` called by name go through a wrapper that removes
