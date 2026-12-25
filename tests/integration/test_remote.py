@@ -4416,6 +4416,90 @@ class SharedOriginTests(unittest.TestCase):
                 self.assertEqual(git(checkout, "rev-parse", "HEAD"), commit)
 
 
+class SharedNameTests(unittest.TestCase):
+    """Projects whose folders have one name share a repository on another Mac, never an origin
+    (vocaro/queuekeeper#677)."""
+
+    ORIGIN = "https://example.com/first/tool.git"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.repository = self.base / "tool.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.repository)], check=True)
+        self.first, self.second = self.project("first"), self.project("second")
+
+    def project(self, name):
+        """A project's checkout with a history of its own."""
+        folder = self.base / name / "tool"
+        folder.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
+        (folder / "README.md").write_text(f"{name}\n")
+        commit_all(folder)
+        return folder
+
+    def place(self, project, slot, origin):
+        """Send project's commit and place it in slot; return what was said."""
+        commit = git(project, "rev-parse", "HEAD")
+        ref = f"{remote.REF}{commit}"
+        git(project, "push", "-q", str(self.repository), f"{commit}:{ref}")
+        with patch.object(offload_host, "say") as said:
+            offload_host.place(self.repository, self.base / str(slot) / "tool", commit, ref, origin)
+        return " ".join(call.args[0] for call in said.call_args_list)
+
+    def origin(self):
+        return git(self.repository, "config", "--get", "remote.origin.url")
+
+    def test_another_project_is_refused_and_the_origin_stays(self):
+        self.assertEqual(self.place(self.first, 0, self.ORIGIN), "")
+        for origin in ("https://example.com/second/tool.git", None):
+            with self.subTest(origin=origin):
+                with self.assertRaises(offload_host.OtherProject) as refused:
+                    self.place(self.second, 1, origin)
+                self.assertIn(f"another project of the same folder name, whose origin is {self.ORIGIN}",
+                              str(refused.exception))
+                self.assertIn("qk admit --here", refused.exception.fix)
+                self.assertFalse(refused.exception.busy)
+                self.assertEqual(self.origin(), self.ORIGIN)
+                # Neither a checkout nor the ref the push brought is left.
+                self.assertFalse((self.base / "1").exists())
+                self.assertEqual(git(self.repository, "for-each-ref", "--format=%(refname)", remote.REF), "")
+        # The first project's work goes on, from another checkout of it with no origin of its own too.
+        for slot, origin in ((0, self.ORIGIN), (1, None)): self.assertEqual(self.place(self.first, slot, origin), "")
+
+    def test_the_first_project_is_still_told_once_its_checkout_is_gone(self):
+        self.place(self.first, 0, self.ORIGIN)
+        shutil.rmtree(self.base / "0")
+        with self.assertRaises(offload_host.OtherProject):
+            self.place(self.second, 0, "https://example.com/second/tool.git")
+        self.assertEqual(self.origin(), self.ORIGIN)
+
+    def test_an_origin_an_earlier_toolkit_wrote_is_told_by_the_checkouts(self):
+        self.place(self.first, 0, self.ORIGIN)
+        git(self.repository, "update-ref", "-d", offload_host.ORIGIN_PROJECT)
+        with self.assertRaises(offload_host.OtherProject):
+            self.place(self.second, 1, "https://example.com/second/tool.git")
+        self.assertEqual(self.origin(), self.ORIGIN)
+
+    def test_a_project_s_own_new_origin_replaces_the_old_one_and_is_said(self):
+        self.place(self.first, 0, self.ORIGIN)
+        (self.first / "README.md").write_text("moved\n")
+        commit_all(self.first)
+        moved = "https://example.com/elsewhere/tool.git"
+        self.assertIn(f"is now {moved}, in place of {self.ORIGIN}", self.place(self.first, 1, moved))
+        self.assertEqual(self.origin(), moved)
+        # Another spelling of one origin is no other origin.
+        self.assertEqual(self.place(self.first, 1, "ssh://git@Example.com/elsewhere/tool"), "")
+
+    def test_an_origin_is_compared_by_what_it_names(self):
+        same = ["https://github.com/o/r.git", "https://github.com/o/r/", "https://me@GitHub.com/o/r",
+                "ssh://git@github.com/o/r.git", "git@github.com:o/r.git"]
+        self.assertEqual({offload_host.origin_key(url) for url in same}, {("github.com", "o/r")})
+        for url in ["https://github.com/o/other.git", "https://example.com/o/r.git", "https://github.com:8443/o/r"]:
+            self.assertNotEqual(offload_host.origin_key(url), ("github.com", "o/r"), url)
+
+
 class ToolkitUpdateTests(unittest.TestCase):
     """offload_host.update_toolkit, which keeps another Mac's own toolkit checkout at origin/main when it can
     and leaves it otherwise, saying why, over a home that is a temporary directory."""

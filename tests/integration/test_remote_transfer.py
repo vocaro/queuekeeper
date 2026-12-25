@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, offload_host, remote, resources
+from queuekeeper import cli, offload_host, plugins, remote, resources
 import host_isolation
 from test_support import apple_host
 from host_isolation import stretched
@@ -152,6 +152,67 @@ class RemoteTransferTests(RemoteCase):
                           ("worker:repositories/example-project.git", "worker:repositories/example-project.git")]:
             git(clone, "remote", "set-url", "origin", url)
             self.assertEqual(remote.origin(clone), sent)
+
+    SHOW_ORIGIN = ("git", "config", "--get", "remote.origin.url")
+
+    def policy_reader(self, folder):
+        """A policy reader whose code is in folder, as a project that is its own policy's source has."""
+        module = folder / ".build/policy.py"
+        module.parent.mkdir(exist_ok=True)
+        module.write_text("def read(root, stream=None): return None\n")
+        names = {}
+        exec(compile(module.read_text(), str(module), "exec"), names)  # noqa: S102 - the source above
+        return patch.object(plugins, "POLICY", [names["read"]])
+
+    def test_a_project_s_origin_reaches_the_checkout_made_for_it(self):
+        # vocaro/queuekeeper#677: the repository there had no origin, so a fetch of the project's own failed.
+        for url, sent in [("https://example.com/me/example.git", "https://example.com/me/example.git"),
+                          ("git@github.com:me/example.git", "https://github.com/me/example.git"),
+                          # No secret in a URL leaves this Mac.
+                          ("https://me:secret@example.com/me/example.git", "https://example.com/me/example.git")]:
+            with self.subTest(url=url):
+                git(self.project, "config", "remote.origin.url", url)
+                with self.policy_reader(self.project):
+                    status, output, error = self.qk("remote", "admit", "--", *self.SHOW_ORIGIN)
+                self.assertEqual(status, 0, output + error)
+                self.assertEqual(output.strip().splitlines()[-1], sent)
+                self.assertNotIn("secret", output + error)
+
+    def test_a_project_with_a_path_for_an_origin_is_sent_without_one_and_that_is_said(self):
+        git(self.project, "config", "remote.origin.url", "/Users/someone/Development/example")
+        status, output, error = self.qk("remote", "admit", "--", "git", "remote")
+        self.assertEqual((status, output.strip()), (0, ""), error)
+        self.assertIn("the checkout on another Mac gets no origin", error)
+        self.assertIn("qk admit --here", error)
+
+    def test_a_policy_reader_that_would_fetch_from_no_origin_keeps_the_work_here(self):
+        for url, why in [("/Users/someone/Development/example", "a path on this Mac"), (None, "has no origin")]:
+            with self.subTest(url=url), self.policy_reader(self.project):
+                if url: git(self.project, "config", "remote.origin.url", url)
+                else: git(self.project, "config", "--unset", "remote.origin.url")
+                with contextlib.chdir(self.project): status, _output, error = self.qk("admit", "--", "true")
+                self.assertEqual(status, 0, error)
+                self.assertIn("queuekeeper: the command runs on this Mac", error)
+                self.assertIn(why, error)
+                self.assertNotIn(remote.UPSTREAM, error)
+                # Nothing was sent.
+                self.assertFalse((self.home / remote.ROOT / "repositories").exists())
+
+    def test_work_whose_folder_name_is_another_project_s_there_runs_here(self):
+        git(self.project, "config", "remote.origin.url", "https://example.com/me/example.git")
+        self.assertEqual(self.qk("remote", "admit", "--", "true")[0], 0)
+        repository = self.home / remote.ROOT / "repositories/example.git"
+        # Another project of that name: a history and an origin of its own.
+        git(self.project, "checkout", "-q", "--orphan", "other")
+        commit_all(self.project)
+        git(self.project, "config", "remote.origin.url", "https://example.com/other/example.git")
+        with contextlib.chdir(self.project): status, _output, error = self.qk("admit", "--", "true")
+        self.assertEqual(status, 0, error)
+        self.assertIn("queuekeeper: the command runs on this Mac", error)
+        self.assertIn("fake did not take it:", error)
+        self.assertIn("another project of the same folder name, whose origin is https://example.com/me/example.git", error)
+        self.assertIn("qk admit --here", error)
+        self.assertEqual(git(repository, "config", "--get", "remote.origin.url"), "https://example.com/me/example.git")
 
     def test_a_toolkit_with_uncommitted_changes_goes_as_a_snapshot_and_counts_for_no_commit(self):
         # historical issue 104: the toolkit's working tree goes as the project's does, where it used to

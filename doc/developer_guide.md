@@ -3011,6 +3011,17 @@ there names every commit its checkouts hold as `refs/queuekeeper/checkouts/COMMI
 each push. Without them a one-line change sent the whole history. No Git setting is used:
 `push.negotiate` needs protocol v2, which a stock macOS sshd does not pass.
 
+**The origin.** `git init --bare` gives a repository no origin, so each plan carries the sending
+checkout's (`remote.project_origin`, `remote.origin` for the toolkit), and `offload_host.set_origin` writes
+it into the repository, which every checkout of that folder name shares. `refs/queuekeeper/origin-project`
+holds the first commit of the project it was written for; a repository from before that ref is judged by
+its checkouts. A new origin replaces the old one only for work that shares history with it, and the log says so.
+Unrelated work is refused as another project's, also when it has no origin, which `remote.execute`
+raises as `Unavailable` and not `Misconfigured`, so that an automatic offer runs on the sending Mac.
+A policy reader whose code is in the project's checkout (`plugins.policy_reader_in`) fetches there before
+anything runs, so without an origin another Mac can reach the work is not sent. Nothing reclaims the
+repositories and checkouts of a name no longer used (vocaro/queuekeeper#677).
+
 **Races.** Two dispatches pushing one commit race for its ref, and the loser gets
 `cannot lock ref ...: reference already exists`. Queuekeeper then checks with `git ls-remote`
 whether either name holds the commit and goes on if so; otherwise it pushes again, three attempts

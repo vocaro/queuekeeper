@@ -203,6 +203,9 @@ def bytecode_aside(environment):
 # another Mac has from its refs alone, and a detached checkout's HEAD is none of them, so without
 # these a push sends the commit's whole history.
 CACHE = "refs/queuekeeper/checkouts/"
+# A repository's ref for the first commit of the project its origin was written for, by which another project whose
+# folder has the same name is told from it (set_origin).
+ORIGIN_PROJECT = "refs/queuekeeper/origin-project"
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 # Seconds a pool simulator's launchd_sim must have run before reap may shut it down.
@@ -332,6 +335,10 @@ class Refusal(RuntimeError):
     def __init__(self, reason, fix=None, busy=False):
         super().__init__(reason)
         self.fix, self.busy = fix, busy
+
+
+class OtherProject(Refusal):
+    """The repository here that the work's folder name gives it has the origin of another project."""
 
 
 # The variable naming the file into which a declining admission writes why (cli.admitted_here), and that file's
@@ -5930,24 +5937,64 @@ def bare_folder_advice(folder, origin=None):
             "folder's copies are not wanted); git remote set-head origin -a")
 
 
+def origin_key(url):
+    """What an origin names, however it is spelled: its host and path, without scheme, account or `.git`."""
+    rest = re.sub(r"^[a-z+]+://", "", url.strip(), flags=re.IGNORECASE).rstrip("/").removesuffix(".git")
+    host, separator, path = re.sub(r"^[^/@]*@", "", rest).partition("/")
+    if "://" not in url and ":" in host:  # scp's host:path
+        host, _, first = host.partition(":")
+        path = first + separator + path
+    return host.lower(), path.strip("/")
+
+
+def set_origin(repository, commit, origin):
+    """Give repository, which every checkout of a folder's name here shares, the origin of the project commit is of.
+
+    Projects whose folders have one name share a repository, so an origin is replaced only by another of its own
+    project, as when it moved or a fork is sent, and that is said. ORIGIN_PROJECT tells which project it is of by
+    history; a repository an earlier toolkit gave its origin has no such ref, and is judged by its checkouts.
+    Another project's work is refused, also when it has no origin to give: it would fetch the wrong project."""
+    # Different checkout slots can place the repository at once. Hold the shared lock only for its config.
+    with (repository / "eng-origin.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        at = ["git", "--git-dir", str(repository)]
+        held = output([*at, "config", "--get", "remote.origin.url"])
+        if not held and not origin: return
+        known = output([*at, "rev-parse", "--verify", "--quiet", f"{ORIGIN_PROJECT}^{{commit}}"])
+        if held and not (origin and origin_key(held) == origin_key(origin)):
+            blocks = [dict((line.split(" ", 1) + [""])[:2] for line in block.splitlines())
+                      for block in git(*at[1:], "worktree", "list", "--porcelain").split("\n\n")]
+            of = [known] if known else [block["HEAD"] for block in blocks if "HEAD" in block and "prunable" not in block]
+            if not all(output([*at, "merge-base", other, commit]) for other in of):
+                raise OtherProject(
+                    f"{repository} there belongs to another project of the same folder name, whose origin is "
+                    f"{held}, " + (f"not {origin}" if origin else "and this one has no origin another Mac can fetch from"),
+                    "run it on the Mac you are on with `qk admit --here -- COMMAND` or `qk run --here LANE`, or send it "
+                    "from a checkout whose folder has another name")
+            if origin: say(f"the origin of {repository} is now {origin}, in place of {held}")
+        if not origin: return
+        if held != origin: git(*at[1:], "config", "remote.origin.url", origin)
+        if not known:
+            first = git(*at[1:], "rev-list", "--first-parent", "--max-parents=0", commit)
+            git(*at[1:], "update-ref", ORIGIN_PROJECT, first)
+
+
 def place(repository, checkout, commit, ref, origin=None):
     """Check commit out, detached, in a persistent worktree whose ignored inputs and builds stay.
 
-    Only the toolkit names an origin: a heavy lane's policy refresh fetches it. Every checkout of the
-    repository shares its origin, so one naming a path on the sending Mac is refused before it is
-    written: here it names another checkout, or nothing, and every run's refresh would fail."""
+    The origin is the sending checkout's: a policy refresh, or the command itself, may fetch from it. Every
+    checkout of the repository shares it (set_origin), so one naming a path on the sending Mac is refused before it
+    is written: here it names another checkout, or nothing, and every run's refresh would fail."""
     if origin and local_url(origin):
-        raise Refusal(f"the toolkit's origin is {origin}, a path on the sending Mac, from which no checkout here "
+        raise Refusal(f"the sending checkout's origin is {origin}, a path on the sending Mac, from which no checkout here "
                       "can fetch the policy",
                       "set the sending checkout's origin to https://github.com/vocaro/queuekeeper.git and "
                       "send the work again")
-    if origin:
-        # Different checkout slots can place the toolkit at once. Hold the shared lock only for its config.
-        with (repository / "eng-origin.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            command = ["--git-dir", str(repository), "config"]
-            if output(["git", *command, "--get", "remote.origin.url"]) != origin:
-                git(*command, "remote.origin.url", origin)
+    try: set_origin(repository, commit, origin)
+    except OtherProject:
+        # Nothing will check the commit out, so it is not kept.
+        output(["git", "--git-dir", str(repository), "update-ref", "-d", ref])
+        raise
     if checkout.exists():
         git("checkout", "--detach", "--quiet", commit, cwd=checkout)
     else:
@@ -6841,11 +6888,12 @@ def main(plan):
         pass  # Settled below, as a withdrawal accepted while the run was refused or stopped is.
     except Refusal as refusal:
         result.update(refused=str(refusal), busy=refusal.busy, fix=refusal.fix)
+        if isinstance(refusal, OtherProject): result["otherProject"] = True
     except (OSError, RuntimeError, ValueError) as error:
         result["error" if begun else "refused"] = str(error)
     finally:
         if (left := _start.settle()) is not None:
-            for key in ("refused", "busy", "fix", "error", "toolchainRefusal"): result.pop(key, None)
+            for key in ("refused", "busy", "fix", "error", "toolchainRefusal", "otherProject"): result.pop(key, None)
             result.update(exitStatus=plan["busy"], stopped=False, withdrawn=left[0], withdrawnWhile=left[1])
         if not begun and result.get("refused") and plan.get("admissionOffer"):
             result["notStarted"] = plan["admissionOffer"]

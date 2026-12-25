@@ -5165,6 +5165,14 @@ Ordinary `qk admit -- COMMAND` runs the requested command alone, including when 
 Mac or falls back to a temporary local checkout. A checkout a run left with changes is passed over
 and kept for inspection; the message names the files and the command that removes it.
 
+That checkout gets the `origin` of the checkout you send from, so a command can fetch there. An account or
+token in its URL is left out: the other Mac uses its own credentials. If your `origin` is a path on this
+Mac, as in a clone of a local checkout, the other Mac's checkout gets none, and Queuekeeper says so; run
+a command that fetches with `qk admit --here`. Projects are told apart there by folder name, so when
+another project of the same name was sent first, yours is not taken: `qk run` and `qk admit` run it on
+this Mac, and `qk remote` says to use `--here` or a folder with another name. These checkouts stay until
+you remove them, also for a clone you have deleted.
+
 A waiting whole-host lane keeps its arrival in another Mac's heavy queue even when its project
 has no usable free checkout. While it cannot claim a checkout, requests already holding checkouts
 can proceed through heavy admission. As a checkout frees, the lane resumes its heavy priority, and

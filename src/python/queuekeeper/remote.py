@@ -875,14 +875,16 @@ def checkout_name(root):
     return common.parent.name if common.name == ".git" else Path(root).resolve().name
 
 
-def origin(root):
-    """The toolkit's origin for policy refresh, with GitHub SSH URLs normalized to HTTPS.
+def origin(root, fallback=UPSTREAM):
+    """The checkout's origin for another Mac's fetches, such as a policy refresh, with GitHub SSH URLs normalized to
+    HTTPS and any account or token taken out of an HTTP URL: another Mac has its own credentials, and the URL is
+    shown and stored there.
 
-    Another Mac writes it into the repository that every checkout of the toolkit there shares,
+    Another Mac writes it into the repository that every checkout of that name there shares,
     so a path, such as a clone's origin naming the checkout it was cloned from, is refused: there it
     names another checkout, and every session's policy refresh fails until a dispatch sends a URL
     again. The fix names that checkout's own origin, when it has a URL, or
-    UPSTREAM. The refusal is a RuntimeError, which send makes Unavailable."""
+    fallback. The refusal is a RuntimeError, which send makes Unavailable."""
     try: url = git(root, "config", "--get", "remote.origin.url")
     except RuntimeError: return None
     if offload_host.local_url(url):
@@ -890,11 +892,35 @@ def origin(root):
         if not source.is_absolute(): source = Path(root) / source
         try: upstream = git(source, "config", "--get", "remote.origin.url")
         except (RuntimeError, OSError): upstream = None
-        if not upstream or offload_host.local_url(upstream): upstream = UPSTREAM
+        upstream = fallback if not upstream or offload_host.local_url(upstream) else without_account(upstream)
         raise RuntimeError(f"{root}'s origin is {url}, a path on this Mac, from which another Mac cannot fetch the "
                            f"policy; set it with `git -C {shlex.quote(str(root))} remote set-url origin {upstream}` "
                            "and send the work again")
-    return "https://github.com/" + url[len("git@github.com:"):] if url.startswith("git@github.com:") else url
+    return "https://github.com/" + url[len("git@github.com:"):] if url.startswith("git@github.com:") else \
+        without_account(url)
+
+
+def without_account(url):
+    """url without the account, password or token an HTTP one may hold before its host."""
+    return re.sub(r"^(https?://)[^/@]*@", r"\1", url, flags=re.IGNORECASE)
+
+
+def project_origin(root):
+    """The origin another Mac's checkout of the project at root is given, or None when it has none another Mac can
+    fetch from (vocaro/queuekeeper#677). Most work fetches nothing, so it goes without one, and a path is said. A
+    policy reader in this checkout fetches before anything runs, so then the work is not sent: the RuntimeError,
+    which execute makes Unavailable, says why, and an automatic offer runs on this Mac."""
+    needed = plugins.policy_reader_in(root)
+    try: found = origin(root, "URL")
+    except RuntimeError as path:
+        if needed: raise RuntimeError(f"{path}, or run it on this Mac with --here") from path
+        print(f"remote: the checkout on another Mac gets no origin, so a command that fetches from it fails there; "
+              f"run that with `qk admit --here`: {path}", file=sys.stderr, flush=True)
+        return None
+    if found is None and needed:
+        raise RuntimeError(f"{root} has no origin, from which the project's policy reader fetches on another Mac; add "
+                           "one with `git remote add origin URL`, or run it on this Mac with --here")
+    return found
 
 
 def developer_directory():
@@ -2843,6 +2869,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             if toolkit == Path(root).resolve():
                 project["origin"] = origin(root)
             else:
+                # Its checkout there is a worktree of a bare repository, which has no origin unless it is given one.
+                project["origin"] = project_origin(root)
                 # The toolkit's working tree goes as the project's does, a snapshot when it has changes
                 # (owner's decision, historical issue 104), but a clean checkout on main that is only
                 # behind sends origin/main instead (owner's decision, historical issue 227).
@@ -3168,6 +3196,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if result is not None and result.get("refused"):
         shutil.rmtree(staging, ignore_errors=True)
         if result.get("busy"): raise Busy(f"{host} did not take it: {result['refused']}")
+        # Its repository there is another project's: no fault of that Mac's settings, and this Mac can run it.
+        if result.get("otherProject"): raise Unavailable(f"{host} did not take it: {result['refused']}; {result['fix']}")
         error = ToolchainMisconfigured if result.get("toolchainRefusal") else Misconfigured
         raise error(f"{host} refused it: {result['refused']}",
                             result.get("fix") or f"repair on {host} what that names")
