@@ -21,10 +21,11 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, config, lane_results, lane_timing, offload_host, place_holder, processes, remote, resources
+from queuekeeper import cli, config, disk, lane_results, lane_timing, offload_host, place_holder, processes, remote, resources
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import display, foreground
+from queuekeeper_apple import disk as apple_disk
 from queuekeeper_apple.simulators import pool as simulator_pool
 import host_isolation
 from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
@@ -339,8 +340,10 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_doctor_warns_while_xcode_default_simulators_exist(self):
         default, member = "11111111-2222-3333-4444-555555555555", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        stray = "99999999-2222-3333-4444-555555555555"
         listing = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
-            {"udid": default, "name": "iPhone 17"}, {"udid": member, "name": "Example iPhone 17 Pro 1"}]}}
+            {"udid": default, "name": "iPhone 17"}, {"udid": member, "name": "Example iPhone 17 Pro 1"},
+            {"udid": stray, "name": "Mine"}]}}
         def simctl(*arguments, timeout=600):
             self.assertEqual(arguments, ("list", "devices", "-j"))
             return subprocess.CompletedProcess(arguments, 0, json.dumps(listing), "")
@@ -355,10 +358,19 @@ class ConfigurationTests(unittest.TestCase):
                     with patch.object(cli.shutil, "which", return_value="/usr/bin/true"), patch.object(cli, "source_identity", return_value={}), \
                             patch.object(simulator_pool, "simctl", side_effect=simctl), \
                             patch.object(simulator_pool, "default_devices", return_value=frozenset(defaults)), \
+                            patch.object(disk, "account_home", return_value=Path(directory)), \
+                            patch.object(apple_disk, "device_records", return_value={}), \
                             contextlib.redirect_stdout(StringIO()) as output:
                         self.assertEqual(cli.main(["--project", directory, "doctor"]), 0)
                     found = [w for w in json.loads(output.getvalue())["warnings"] if "default simulators" in w]
                     self.assertEqual(bool(found), warned, found)
+                    # A simulator in no pool is a note of a project with one, and never a warning (vocaro/queuekeeper#676).
+                    noted = [n for n in json.loads(output.getvalue())["notes"] if "no pool Queuekeeper knows" in n]
+                    self.assertEqual(bool(noted), "simulator-pool" in capabilities, noted)
+                    if noted:
+                        self.assertIn(stray, noted[0])
+                        self.assertNotIn(member, noted[0])
+                        self.assertEqual(default in noted[0], not warned)
                     if warned:
                         self.assertIn(f"1 of Xcode's default simulators exist on this Mac: iPhone 17 (iOS-27-2, {default})",
                                       found[0])

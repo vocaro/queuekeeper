@@ -18,8 +18,9 @@ nothing and exits 0.
   (polling): such a loop outlives its run when its test matches something else, such as another session's run. And
   it refuses `tail -f` piped into a reader that quits at its first match, such as `grep -m1` or `head` (following):
   tail learns its reader is gone only when it next writes, so it waits forever once the match was the file's last
-  line, as a run's summary is. It reads the command's words, follows `cd`, `git -C` and `sh -c`, and lets through
-  anything it cannot parse."""
+  line, as a run's summary is. And it refuses what a plugin says the project's agents may not run, such as creating
+  a simulator in a project with a simulator pool (plugin_refusal, vocaro/queuekeeper#676). It reads the command's
+  words, follows `cd`, `git -C` and `sh -c`, and lets through anything it cannot parse."""
 from dataclasses import dataclass
 import json
 import os
@@ -29,6 +30,8 @@ import shlex
 import subprocess
 import sys
 import time
+
+from . import config, plugins
 
 MAIN = "main"
 # A sent-back entry older than this is history, not news for a new session.
@@ -84,6 +87,23 @@ def queue_label(root):
     try: label = json.loads((Path(root) / "queuekeeper.json").read_text()).get("pullRequests", {}).get("label")
     except (OSError, ValueError, AttributeError): label = None
     return label if isinstance(label, str) and label.strip() else "queue"
+
+
+def project_settings(root):
+    """The queuekeeper.json of the project checked out at root as read, unchecked, or {}."""
+    try: found = json.loads((Path(root) / "queuekeeper.json").read_text())
+    except (OSError, ValueError): return {}
+    return found if isinstance(found, dict) else {}
+
+
+def agent_parts(settings, command=None):
+    """Load the plugins that add to the agent rule and guard of a project with these settings, and say whether there
+    are any: the owners of the keys of config.PLUGIN_AGENT_KEYS it sets, or with command only of those whose pattern
+    command matches. The project's other plugins are not loaded, so one of its own that is broken changes nothing."""
+    owners = [config.PLUGIN_CONFIG_KEYS[key] for key, pattern in config.PLUGIN_AGENT_KEYS.items()
+              if settings.get(key) and (command is None or pattern.search(command))]
+    plugins.load(owners)
+    return bool(owners)
 
 
 def event():
@@ -173,15 +193,18 @@ def notice(chosen, checkout, held, held_recovery):
 def outdated_rule(checkout):
     """One line naming the instruction files whose Queuekeeper block is intact but is not the rule this Queuekeeper
     writes, or None. An edited block is left alone, as `qk agents setup` leaves it. It reads two small files and
-    compares text, so a session start pays no subprocess for it (vocaro/queuekeeper#485)."""
+    compares text, so a session start pays no subprocess for it (vocaro/queuekeeper#485); a project whose rule a plugin
+    adds to loads that plugin."""
     from . import agent_setup
-    mode = agent_setup.HOSTED_QUEUE_MODE if hosted_queue(checkout) else integration(checkout)
-    rule = agent_setup.RULES[mode]
-    stale = []
+    blocks = {}
     for name in agent_setup.INSTRUCTIONS:
         try: found, intact = agent_setup.find_block((checkout / name).read_text())
         except (OSError, UnicodeError): continue
-        if found is not None and intact and found.group(0) != agent_setup.block(rule): stale.append(name)
+        if found is not None and intact: blocks[name] = found.group(0)
+    if not blocks: return None
+    try: rule = agent_setup.rule_for(checkout)[1]
+    except Exception: return None  # A plugin that does not load leaves the rule unknown, and the rest of the notice.
+    stale = [name for name, written in blocks.items() if written != agent_setup.block(rule)]
     if not stale: return None
     return (f"Queuekeeper: the agent rule in {' and '.join(stale)} was written by another version of Queuekeeper, which "
             "`qk agents setup` brings up to date. Do not run it yourself, as every session would; mention it to the "
@@ -220,8 +243,18 @@ def segments(command):
     return None if found is None else [words for words, _ in found]
 
 
-def separated(command):
-    """segments(command), each with what ended it: "|" for a pipe (| or |&), or "" for anything else."""
+def substitution(command, start):
+    """The text of the command substitution whose first character is at start, up to the parenthesis that closes it."""
+    depth = 1
+    for index in range(start, len(command)):
+        depth += {"(": 1, ")": -1}.get(command[index], 0)
+        if not depth: return command[start:index]
+    return command[start:]
+
+
+def separated(command, quoted=None):
+    """segments(command), each with what ended it: "|" for a pipe (| or |&), or "" for anything else. A $(...) in double
+    quotes stays part of its word, and its text is added to the list quoted when one is given."""
     found, current, word, quote, index = [], [], None, None, 0
     def finish_word():
         nonlocal word
@@ -242,7 +275,10 @@ def separated(command):
             elif character == "\\" and command[index + 1:index + 2] in ('"', "\\", "$", "`"):
                 index += 1
                 word += command[index]
-            else: word += character
+            else:
+                if quoted is not None and command.startswith("$(", index):
+                    quoted.append(substitution(command, index + 2))
+                word += character
         elif character == "\\":
             index += 1
             if command[index:index + 1] != "\n": word = (word or "") + command[index:index + 1]
@@ -665,6 +701,36 @@ def labeling(command, label, depth=0):
     return None
 
 
+def simple_commands(command, depth=0):
+    """The words of each simple command in command, without redirections, assignments and wrappers (plain), also of
+    those in a shell's -c script, in a double-quoted $(...) and after `qk admit --`. None that cannot be parsed."""
+    quoted = []
+    found = separated(command, quoted) if depth <= 3 else None
+    if found is None: return
+    for inner in quoted: yield from simple_commands(inner, depth + 1)
+    for words, _ in found:
+        while words and words[0] in LOOP_WORDS: words = words[1:]
+        words = plain(words)
+        if (admitted := config.queuekeeper_at(words, "admit")) is not None and "--" in words[admitted:]:
+            words = plain(words[words.index("--", admitted) + 1:])
+        if not words: continue
+        script = next((index for index, word in enumerate(words[1:-1], 1) if re.fullmatch(r"-[a-z]*c", word)), None)
+        if Path(words[0]).name in SHELLS and script: yield from simple_commands(words[script + 1], depth + 1)
+        else: yield words
+
+
+def plugin_refusal(command, directory):
+    """Why a plugin refuses command to an agent of the project directory is in, or else of the session's project, or
+    None. Only a command that matches the pattern of a key the project sets loads a plugin (agent_parts)."""
+    if not any(pattern.search(command) for pattern in config.PLUGIN_AGENT_KEYS.values()): return None
+    for folder in (git(directory, "rev-parse", "--show-toplevel"), os.environ.get("CLAUDE_PROJECT_DIR")):
+        settings = project_settings(folder) if folder else {}
+        if not agent_parts(settings, command): continue
+        return next((why for words in simple_commands(command) for guard in plugins.AGENT_GUARDS
+                     if (why := guard(words, settings))), None)
+    return None
+
+
 def refusal_integration(refusal):
     """Use the target's fetched main, or the branch's configuration when adopting Queuekeeper."""
     top = git(refusal.directory, "rev-parse", "--show-toplevel") if refusal.directory is not None else None
@@ -726,7 +792,9 @@ def pre_tool_use(payload):
                 "itself as a background command: you are told when it ends. See how far it has got with `qk progress`, "
                 "and read its output file with `grep` or `tail -n` once it has ended. Follow a landing with "
                 f"`qk queue wait ID` or the same `qk land --wait`. {switch}")
-    if not denied: return None
+    if not denied:
+        why = plugin_refusal(command, directory)
+        return f"Queuekeeper refused this: {why} {switch}" if why else None
     why = denied.reason
     mode, uncertain = refusal_integration(denied)
     if uncertain:

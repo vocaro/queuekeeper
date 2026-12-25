@@ -5,7 +5,8 @@ two marker lines: the merge queue's, or, in a project whose queuekeeper.json say
 the pull request's (vocaro/queuekeeper#374). It merges Claude Code hooks into .claude/settings.json: one at
 SessionStart that reports this worktree's entries that came back or wait (agent_hooks.session_start), and optionally
 a PreToolUse guard that refuses landing on main by hand and sleeping loops that poll for a run
-(agent_hooks.pre_tool_use).
+(agent_hooks.pre_tool_use). A plugin can add to both, as the Apple plugin does for a project with a simulator pool
+(plugins.AGENT_RULES and AGENT_GUARDS, vocaro/queuekeeper#676).
 
 The begin marker records a hash of what was written. Setup run again rewrites a block that still matches it, so the
 rule follows Queuekeeper's and the project's integration; removal deletes only such a block, never one a person
@@ -24,7 +25,9 @@ import shlex
 import subprocess
 import sys
 
-from .agent_hooks import DIRECT_MAIN, PULL_REQUEST, PULL_REQUEST_QUEUE, integration, hosted_queue
+from . import plugins
+from .agent_hooks import (DIRECT_MAIN, PULL_REQUEST, PULL_REQUEST_QUEUE, agent_parts, hosted_queue, integration,
+                          project_settings)
 
 # The rules, word for word the blocks under "Tell your agents" in the user guide (a test keeps them equal): RULE for
 # a project that lands through the merge queue, PULL_REQUEST_RULE for one that integrates through pull requests.
@@ -97,6 +100,14 @@ EVENTS = {SESSION_START: ("SessionStart", None), PRE_TOOL_USE: ("PreToolUse", "B
 # A command setup wrote, under whichever launcher: `qk hook session-start`, `python3 scripts/qk hook pre-tool-use`.
 OURS = re.compile(r"(?:^|[\s/])qk hook (session-start|pre-tool-use)$")
 TIMEOUT = 15
+
+
+def rule_for(root):
+    """(mode, rule) for the project at root: its integration's key in RULES, and that rule with what the plugins of its
+    settings add to the end. Raises whatever a plugin that does not load raises."""
+    mode, settings = HOSTED_QUEUE_MODE if hosted_queue(root) else integration(root), project_settings(root)
+    added = [text for part in plugins.AGENT_RULES if (text := part(settings))] if agent_parts(settings) else []
+    return mode, "".join([RULES[mode], *added])
 
 
 def digest(body):
@@ -195,8 +206,8 @@ def readme_conflicts(root, scanned, mode):
     except (OSError, ValueError): return []
 
 
-def write_rule(path, force, body=RULE):
-    """Put the block of rule body in path. Returns (status, line)."""
+def write_rule(path, force, mode, body):
+    """Put the block of body, mode's rule, in path. Returns (status, line)."""
     try: text = path.read_text() if path.exists() else ""
     except OSError as error: return 2, f"{path}: cannot read: {error}"
     found, intact = find_block(text)
@@ -210,16 +221,16 @@ def write_rule(path, force, body=RULE):
         return 0, f"{path}: the Queuekeeper rule is current"
     else:
         updated = text[:found.start()] + block(body) + text[found.end():]
-        other = other_mode(found.group(2), body)
+        other = other_mode(found.group(2), mode)
         said = f"{path}: rewrote the Queuekeeper rule" + (f", which was the rule for {MODES[other]}" if other else "")
     try: path.write_text(updated)
     except OSError as error: return 2, f"{path}: cannot write: {error}"
     return 0, said
 
 
-def other_mode(written, body):
-    """The integration whose rule written is, when that is not the rule body, or None."""
-    return next((mode for mode, rule in RULES.items() if written == rule and rule != body), None)
+def other_mode(written, mode):
+    """The integration other than mode whose rule written is, whatever a plugin added to its end, or None."""
+    return next((other for other, rule in RULES.items() if other != mode and written.startswith(rule)), None)
 
 
 def remove_rule(path):
@@ -354,11 +365,15 @@ def remove_hooks(settings):
 
 def setup(root, args):
     mode = integration(root)
-    rule_mode = HOSTED_QUEUE_MODE if hosted_queue(root) else mode
+    try: rule_mode, rule = rule_for(root)
+    except Exception as error:  # noqa: BLE001 -- whatever a plugin raises as it loads
+        print(f"queuekeeper: a plugin that adds to the project's agent rule did not load, so nothing was written: {error}",
+              file=sys.stderr)
+        return 2
     status, lines = 0, [f"the project is {MODES[rule_mode]} (\"integration\" in queuekeeper.json), so agents get that rule"]
     warnings, files = [], instruction_files(root, args.file)
     for path in files:
-        found, said = write_rule(path, args.force, RULES[rule_mode])
+        found, said = write_rule(path, args.force, rule_mode, rule)
         status = max(status, found)
         lines.append(said)
         if found != 2:
@@ -429,7 +444,11 @@ def remove(root, args):
 def check(root, args):
     """Exit 0 when the project's integration's rule and the SessionStart hook are both in place."""
     mode, rule, wrong = integration(root), False, False
-    rule_mode = HOSTED_QUEUE_MODE if hosted_queue(root) else mode
+    try: rule_mode, body = rule_for(root)
+    except Exception as error:  # noqa: BLE001 -- whatever a plugin raises as it loads
+        print(f"queuekeeper: a plugin that adds to the project's agent rule did not load, so nothing was checked: {error}",
+              file=sys.stderr)
+        return 1
     files = instruction_files(root, args.file) if args.file else [root / name for name in INSTRUCTIONS]
     for warning in readme_conflicts(root, files, mode): print(conflict_line(*warning))
     for path in files:
@@ -439,8 +458,8 @@ def check(root, args):
         if found is None: continue
         rule = True
         for warning in conflicts(path, text, mode): print(conflict_line(*warning))
-        current = found.group(0) == block(RULES[rule_mode])
-        if other := other_mode(found.group(2), RULES[rule_mode]) if intact else None:
+        current = found.group(0) == block(body)
+        if other := other_mode(found.group(2), rule_mode) if intact else None:
             wrong = True
             print(f"{path}: the Queuekeeper rule for {MODES[other]}, but the project is {MODES[rule_mode]}: "
                   "`qk agents setup` rewrites it")
@@ -487,10 +506,35 @@ def doctor_warnings(root, config):
     for name in INSTRUCTIONS:
         try: found, intact = find_block((Path(root) / name).read_text())
         except OSError: continue
-        if found is not None and intact and (other := other_mode(found.group(2), RULES[mode])):
+        if found is not None and intact and (other := other_mode(found.group(2), mode)):
             warnings.append(f"{name} tells agents the rule for {MODES[other]}, but queuekeeper.json's integration "
                             f"is {mode}: run `qk agents setup` to write the rule that fits")
     return warnings
+
+
+def doctor_notes(root):
+    """A note when the project's coding agents have no Queuekeeper rule, or Claude Code no session-start hook, as
+    `qk agents check` finds them (vocaro/queuekeeper#676). A project with neither agent instructions nor a .claude folder
+    shows no sign of agents and gets none, nor does one that lacks only the guard, a choice. The hooks count only
+    where Claude Code is used: a CLAUDE.md or a .claude folder."""
+    root, texts = Path(root), {}
+    for name in INSTRUCTIONS:
+        try: texts[name] = (root / name).read_text()
+        except (OSError, UnicodeError): continue
+    claude = "CLAUDE.md" in texts or (root / SETTINGS.parent).is_dir()
+    if not texts and not claude: return []
+    missing = []
+    if not any(find_block(text)[0] for text in texts.values()):
+        missing.append(f"{' and '.join(texts) or 'the project'} {'hold' if len(texts) > 1 else 'holds'} no Queuekeeper rule")
+    if claude:
+        try: settings = read_settings(root / SETTINGS)
+        except (OSError, ValueError): settings = None  # `qk agents check` says why it cannot be read.
+        if settings is not None and not installed(settings, SESSION_START):
+            absent = [EVENTS[name][0] for name in EVENTS if not installed(settings, name)]
+            missing.append(f"{SETTINGS} has no Queuekeeper {' or '.join(absent)} hook")
+    if not missing: return []
+    return [f"the project's coding agents are not set up for Queuekeeper: {', and '.join(missing)}. `qk agents check` says "
+            "what is in place, and `qk agents setup --guard` adds the rule and the hooks"]
 
 
 def main(argv, project=None):

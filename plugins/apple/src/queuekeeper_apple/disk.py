@@ -204,6 +204,23 @@ def record_entries(host):
     return {"devices": entries}
 
 
+def naming_record(records, udid, name):
+    """The first readable device record that names a simulator, by its UDID or by its name as a JSON string, or None."""
+    return next((path for path, text in records.items() if text and (udid in text.upper() or
+                 (name and json.dumps(name).upper() in text.upper()))), None)
+
+
+def unpooled(host):
+    """[(runtime, device)] of the simulators simctl lists that no known pool, device record or Xcode default accounts
+    for: made by hand, by a script or by an agent, which nothing here can tell apart. None when that cannot be judged,
+    as when simctl or a device record could not be read."""
+    if host.simulators is None or None in host.records.values(): return None
+    known = {*pool_members(host), *pool_templates(host), *host.default_devices}
+    return [(runtime, device) for runtime, devices in host.simulators.get("devices", {}).items() for device in devices
+            if device["udid"].upper() not in known
+            and naming_record(host.records, device["udid"].upper(), device.get("name", "")) is None]
+
+
 def refused_deletion(pool, device, entries):
     """What the record says of a member or template that simctl may not delete, or None: each cleanup would try
     it again and fail, so its owner decides (vocaro/queuekeeper#669)."""
@@ -238,9 +255,7 @@ def simulators(host, usage, sizes):
                 by_udid[udid] = made
                 return made
             command = ["xcrun", "simctl", "delete", udid]
-            # A record names a device by UDID or by its name as a JSON string.
-            record = next((path for path, text in host.records.items() if text and (udid in text.upper() or
-                          (name and json.dumps(name).upper() in text.upper()))), None)
+            record = naming_record(host.records, udid, name)
             use = usage.of(directory) if directory else None
             process = usage.naming(udid)
             if device.get("state") != "Shutdown": items.append(item(KEPT, f"{device.get('state')}: a session is using it"))

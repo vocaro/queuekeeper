@@ -664,6 +664,19 @@ commit. A project can name the release with
 [Renaming or retiring a setting](#renaming-or-retiring-a-setting). A plugin in a project's own folder can add a lane
 key with no declaration in the core; `parse` accepts it once the command has loaded the plugin.
 
+### Adding to the agent rule and guard
+
+A plugin adds text to the end of the rule `qk agents setup` writes through `plugins.AGENT_RULES`, and refuses an
+agent's Bash command through `plugins.AGENT_GUARDS`, which is asked about each simple command's words. The Apple
+plugin uses both for a project with a `simulatorPool` (`queuekeeper_apple/agents.py`).
+
+The hooks and `qk agents` run before the project's plugins load, and the guard runs before every Bash command an
+agent gives. So the core declares, in `config.PLUGIN_AGENT_KEYS`, each top-level key whose plugin adds to either,
+with a pattern. The guard loads the key's owner, about 0.13 s, only when a command matches the pattern and the
+project sets the key; every other command costs one search of its text. `agent_hooks.agent_parts` loads that
+owner alone, so a project's own broken plugin changes nothing. When the owner does not load, the guard lets the
+command through, and `qk agents setup` writes nothing rather than a rule without its part.
+
 ### The lane-result record
 
 A test runner says what it ran in a record (`lane_record.py`), so that its wording is no input to
@@ -5109,7 +5122,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   `queuekeeper.json` example in the [user guide](user_guide.md), the
   [isolation operator guide](isolation_operator_guide.md) and the [README](../README.md), indented
   ones too, and compares the four agent rules under [Tell your agents](user_guide.md#tell-your-agents)
-  with `agent_setup.RULES`. The two guides' examples use the core alone, and the README's iOS example
+  with `agent_setup.RULES`, and the text a plugin adds, tagged with its key, with what it adds. The two guides' examples use the core alone, and the README's iOS example
   uses the Apple plugin. Tag a whole configuration `json queuekeeper.json` so the test reads it and
   GitHub highlights it as JSON; `lanes` and `plugins` may be omitted. Tag fragments and `--json`
   results plain `json`. Tag each rule `markdown MODE`, with `MODE` its key in `agent_setup.RULES`.

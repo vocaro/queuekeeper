@@ -162,6 +162,16 @@ class OutdatedRule(SessionStart):
         self.write(agent_setup.block(agent_setup.PULL_REQUEST_RULE))
         self.assertIsNone(self.context())
 
+    def test_a_plugins_part_of_the_rule_counts_and_one_that_does_not_load_says_nothing(self):
+        (self.linked / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Example"}))
+        self.write(agent_setup.block(agent_setup.RULE))
+        self.assertIn("qk agents setup", self.context())
+        self.write(agent_setup.block(agent_setup.rule_for(self.linked)[1]))
+        self.assertIsNone(self.context())
+        self.entry("work-1", "failed", why="The gate failed")
+        with patch.object(agent_hooks.plugins, "load", side_effect=ImportError("broken")):
+            self.assertIn("work-1", self.context())
+
     def test_it_follows_a_queue_notice_and_needs_no_queue(self):
         self.write(agent_setup.block("An older rule.\n"), "CLAUDE.md")
         self.assertIn("CLAUDE.md", self.context())
@@ -438,6 +448,71 @@ class Guard(Repository):
                         "tail -f run.log >| copy.log; head -1 copy.log", "tail -n 6 run.log | head -1"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))
+
+    # vocaro/queuekeeper#676
+    MAKING = ("xcrun simctl create Mine iPhone-17-Pro iOS-27-2", "simctl clone UDID Mine",
+              "/Applications/Xcode.app/Contents/Developer/usr/bin/simctl create Mine iPhone-17-Pro",
+              "xcrun --sdk iphonesimulator simctl --set /tmp/set create Mine iPhone-17-Pro",
+              "DEVELOPER_DIR=/X xcrun simctl create Mine iPhone-17-Pro > udid.txt", "bash -c 'xcrun simctl create Mine T'",
+              "zsh -lc 'cd /tmp && xcrun simctl create Mine T'", "udid=$(xcrun simctl create Mine T)",
+              'udid="$(xcrun simctl create "My Phone" T)" && xcrun simctl boot "$udid"',
+              "for n in 1 2; do xcrun simctl create Mine$n T; done", "if ! xcrun simctl create Mine T; then exit 1; fi",
+              "qk admit --here -- xcrun simctl create Mine T", "python3 scripts/qk admit -- bash -c 'xcrun simctl clone A B'",
+              "cat > run.sh <<'EOF'\nset -e\nxcrun simctl create Mine T\nEOF")
+
+    def pool(self, folder, **settings):
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)  # The outer agent's own project, when a hook's environment gives it.
+        (folder / "queuekeeper.json").write_text(json.dumps({"name": "guard-fixture", **settings}))
+
+    def test_making_a_simulator_is_refused_in_a_project_with_a_pool(self):
+        self.pool(self.linked, simulatorPool="Example")
+        for command in self.MAKING:
+            with self.subTest(command=command):
+                said = self.decision(command, queue_advice=False)
+                self.assertIsNotNone(said)
+                for part in ("outside the Example pool", "qk simulator-pool take --device", "qk simulator-pool release UDID"):
+                    self.assertIn(part, said)
+
+    def test_reading_simulators_and_queuekeepers_own_commands_pass(self):
+        self.pool(self.linked, simulatorPool="Example")
+        for command in ("xcrun simctl list devices -j", "xcrun simctl help create", "xcrun simctl io UDID screenshot create.png",
+                        "xcrun simctl boot UDID", "xcrun simctl delete UDID", "xcrun simctl listapps clone", "xcrun --find simctl",
+                        "qk admit --here -- qk simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2",
+                        "python3 scripts/qk simulator-tests --scheme Example --device iPhone-17-Pro",
+                        "qk simulator-pool template --device iPhone-17-Pro --runtime iOS-27-2 # simctl create",
+                        "grep -rn 'simctl create' src", "git commit -m 'Refuse simctl create and clone'",
+                        "gh issue comment 1 --body \"simctl create is refused\"", "xcrun simctl create 'unclosed"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
+    def test_projects_without_a_pool_may_make_simulators(self):
+        self.pool(self.linked)
+        with patch.object(agent_hooks.plugins, "load", wraps=agent_hooks.plugins.load) as load:
+            for command in self.MAKING:
+                with self.subTest(command=command):
+                    self.assertIsNone(self.decision(command))
+            self.assertEqual([call.args[0] for call in load.call_args_list if call.args[0]], [])
+
+    def test_the_sessions_project_counts_when_the_command_runs_outside_any(self):
+        self.pool(self.linked, simulatorPool="Example")
+        self.assertIsNone(self.decision("xcrun simctl create Mine T", self.root))
+        with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.linked)}):
+            self.assertIn("Example pool", self.decision("xcrun simctl create Mine T", self.root, queue_advice=False))
+
+    def test_only_a_command_that_could_make_a_simulator_loads_the_plugin(self):
+        self.pool(self.linked, simulatorPool="Example")
+        with patch.object(agent_hooks.plugins, "load") as load, patch.object(agent_hooks, "project_settings") as settings:
+            for command in ("make test", "xcrun simctl list devices", "git clone URL"):
+                self.assertIsNone(self.decision(command))
+            load.assert_not_called()
+            settings.assert_not_called()
+
+    def test_a_plugin_that_does_not_load_lets_the_command_through(self):
+        self.pool(self.linked, simulatorPool="Example")
+        with patch.object(agent_hooks.plugins, "load", side_effect=ImportError("broken")), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertIsNone(self.decision("xcrun simctl create Mine T"))
+        self.assertIn("broken", said.getvalue())
 
     def test_other_tools_and_the_owners_switch_pass(self):
         found = self.hook("pre-tool-use", {"tool_name": "Write", "tool_input": {"command": "git push origin main"}})

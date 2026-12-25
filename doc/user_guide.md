@@ -618,7 +618,9 @@ hook. Commit both files and land them, so that every worktree has them.
   session-start hook both are, and no hook runs its launcher by a relative path. A block that is
   the other mode's rule makes it exit 1. A block written by another version of Queuekeeper is
   reported but still exits 0, as the session-start hook (below) already tells the project's
-  sessions about it.
+  sessions about it. `qk doctor` adds a note, not a warning, when a project with an `AGENTS.md`,
+  a `CLAUDE.md` or a `.claude` folder has no rule, or, where Claude Code is used, no session-start
+  hook. It says nothing of a missing guard alone, which is your choice.
 - **Instructions that contradict the rule** are warned of by both `setup` and `check`, with the
   file and line, and never change an exit status or the file. They look in the instruction files
   the rule is in (`AGENTS.md`, `CLAUDE.md`, or those `--file` names) outside the block, for a
@@ -703,6 +705,17 @@ through `tail` or `head`, and trim when reading it; `qk progress` says how far a
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
 Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
 this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+```
+
+A project that sets [`simulatorPool`](#the-simulator-pool) gets this at the end of its rule, whichever that is:
+
+```markdown simulatorPool
+Take every simulator from this project's pool, also for a quick check by hand:
+`qk admit --here -- qk simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+`qk simulator-pool release UDID` gives it back when you are done; `qk simulator-tests` takes its own. Never
+create or clone a simulator yourself, and never use one of another project, another session or Xcode's
+defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server
+included, before it attaches to a device or picks one itself; never a name or `booted`.
 ```
 
 [For agents](#for-agents) has the exit codes and output they can rely on.
@@ -6121,6 +6134,11 @@ qk simulator-pool list
   fails loudly rather than filling a default simulator with apps. `check --held` also requires that you
   hold it. `qk doctor` and `qk disk --delete` delete Xcode's default simulators when they are shut down
   and unused.
+- **Agents take from the pool too.** `qk agents setup --guard` [tells them so](#tell-your-agents), and its
+  [guard](#claude-codes-hooks) refuses `simctl create` and `simctl clone` in a project with a pool.
+- **`qk doctor` notes the simulators in no pool** it knows of, that no device record names and that are not
+  Xcode's defaults. It knows the pools of the projects in `~/Development` and those a take logged. It cannot
+  tell yours from one a script or agent left, so it deletes none of them.
 - **Before releasing**, copy evidence off: the next session resets the member.
 - Keep the names of a configured pool's members and leave their deletion to pruning.
 
@@ -7031,6 +7049,16 @@ with `q`, or `awk` with `exit`. `tail` notices that its reader has gone only whe
 so when the match was the file's last line, as a run's summary is, the command never ends and
 stays a running background task in Claude Code, holding open the session or subagent that started
 it. `tail -f` into a reader that keeps reading, such as `grep --line-buffered`, passes.
+
+In a project that sets [`simulatorPool`](#the-simulator-pool), it refuses `simctl create` and
+`simctl clone`, run through `xcrun` or not, since nothing reserves, accounts for or cleans up a
+simulator made outside the pool. The refusal gives the `qk simulator-pool take` command to use. It
+also finds them after `qk admit --`, in a command substitution, and in a script that a
+here-document writes. Every other `simctl` command passes, as do Queuekeeper's own commands, which
+create pool members themselves. `boot`, `erase` and `delete` on a device your session does not hold
+pass too, because the guard sees a variable's name where the device will be. The guard reads only
+Claude Code's Bash commands: a simulator tool of an MCP server goes past it, so the
+[rule](#tell-your-agents) tells agents to give such a tool the UDID that `take` printed.
 
 It reads each command of a line, follows `cd`, `git -C` and `sh -c`, and judges a push or merge
 after a `git switch` or `git checkout` in the same line by the branch switched to. Where it
