@@ -20,10 +20,20 @@ from . import farm, offload_host as host, providers, remote, resources
 
 LIMIT = 180
 VERSION = 1
+# What a receiver answers while admission there holds or queues work, or cannot be read.
+ADMISSIONS_LEFT = "admissions are active, waiting or unknown; inspect qk admissions now"
 
 
 class Waiting(ValueError):
     """Known work remains; the owner can wait without preempting it."""
+
+
+class Unconfirmed(Waiting):
+    """The receiver did not answer the request: said is what is known of why, without a restart's advice."""
+
+    def __init__(self, message, said):
+        super().__init__(message)
+        self.said = said
 
 
 def arguments(operations):
@@ -177,26 +187,45 @@ def sender_devices():
     return record
 
 
+def entry_held(entry):
+    return (not isinstance(entry, dict) or entry.get("state") != "released"
+            or entry.get("activeRun", False) is not False)
+
+
 def devices_held(record):
-    return (any(not isinstance(entry, dict) or entry.get("state") != "released"
-                or entry.get("activeRun", False) is not False for entry in record["devices"].values())
-            or any(record.get("queues", {}).values()))
+    return any(map(entry_held, record["devices"].values())) or any(record.get("queues", {}).values())
+
+
+def held_words(record):
+    """The reservations devices_held finds in record, each with its session and since when, for a message."""
+    said = []
+    for name, entry in sorted(record["devices"].items()):
+        if not entry_held(entry): continue
+        entry = entry if isinstance(entry, dict) else {}
+        said.append(f"{name} held by {entry.get('ownerChatID') or 'an unnamed session'}"
+                    + (f" since {entry['reservedAt']}" if entry.get("reservedAt") else ""))
+    said += [f"{len(waiting)} waiting for {name}" for name, waiting in sorted(record.get("queues", {}).items()) if waiting]
+    return "; ".join(said)
 
 
 def shared_devices_held(record):
     """Whether the sending Mac's record, as the farm's keeper, holds a device the other Mac may use. A pool simulator
     or emulator names the process that holds it (HOLDER) and runs on the sending Mac alone, so it says nothing of
     the Mac being restarted, whose own record drain() reads whole."""
-    return devices_held({**record, "devices": {
+    return devices_held(shared_devices(record))
+
+
+def shared_devices(record):
+    return {**record, "devices": {
         name: entry for name, entry in record["devices"].items()
-        if not isinstance(entry, dict) or not isinstance(entry.get(host.HOLDER), dict) or host.physical_device_entry(entry)}})
+        if not isinstance(entry, dict) or not isinstance(entry.get(host.HOLDER), dict) or host.physical_device_entry(entry)}}
 
 
 def drain(parent, profile):
     reading = host.admissions_now()
     if (reading["state"] != "observed" or reading["holders"] != [] or reading["waiters"] != []
             or reading["checkpoints"] != [] or not isinstance(reading.get("unattributed"), list)):
-        raise Waiting("admissions are active, waiting or unknown; inspect qk admissions now")
+        raise Waiting(ADMISSIONS_LEFT)
     maximum = reading["limits"]["slotsMax"]
     if type(maximum) is not int or maximum < 1: raise ValueError("cannot confirm the host slot budget")
     registry = host.EnvironmentRegistry(parent)
@@ -225,7 +254,7 @@ def drain(parent, profile):
         raise ValueError("unattributed admission slots remain; inspect qk admissions now")
     devices = host.device_record_whole()
     if devices_held(devices):
-        raise Waiting("foreground, device or simulator reservations remain")
+        raise Waiting(f"foreground, device or simulator reservations remain: {held_words(devices)}")
     # Checkout locks cover offloaded work before and after its admission.
     root = checkout_root()
     if any(start is None or host.alive({"pid": pid, "start": start}) for pid, start in host.dispatchers(root)):
@@ -465,10 +494,12 @@ def call(mac, request, *, streaming=False):
                                 env=remote.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=None if streaming else subprocess.PIPE, text=True, timeout=LIMIT + 150)
     except (OSError, subprocess.SubprocessError):
-        raise Waiting("receiver connection interrupted; keep the Mac paused and verify before retrying") from None
+        raise Unconfirmed("receiver connection interrupted; keep the Mac paused and verify before retrying",
+                          "the connection to it was interrupted") from None
     if result.returncode:
-        raise Waiting("receiver did not confirm the request; keep the Mac paused and inspect/verify before retrying"
-                         + (": " + result.stderr.strip() if result.stderr else ""))
+        raise Unconfirmed("receiver did not confirm the request; keep the Mac paused and inspect/verify before retrying"
+                          + (": " + result.stderr.strip() if result.stderr else ""),
+                          (result.stderr or "").strip() or f"it did not say whether it has drained (exit {result.returncode})")
     reply = json.loads(result.stdout)
     if (not isinstance(reply, dict) or reply.get("version") != VERSION
             or reply.get("parent") != request["parent"] or reply.get("id") != request.get("id")
@@ -480,6 +511,34 @@ def call(mac, request, *, streaming=False):
     if reply.get("status") not in allowed[request["phase"]]:
         raise ValueError("receiver reported an unknown maintenance state")
     return reply
+
+
+def checked_keeper(mac):
+    """The Mac the farm names as its device record's keeper, or None for this one; refused when it is a third Mac."""
+    keeper = farm.device_record()
+    if keeper is not None and keeper["id"] != mac["id"]:
+        raise ValueError("the device record keeper is another Mac; its reservations cannot be fenced here")
+    return keeper
+
+
+def request(mac, here, keeper, phase, **options):
+    """What the receiver is asked in phase."""
+    return {"version": VERSION, "parent": mac["id"], "sender": here, "senderName": host.mac_name(),
+            "keeper": keeper["id"] if keeper else here, "phase": phase, "logout": False, "profile": None,
+            "automatic": False, "retryAttended": False, **options}
+
+
+def drain_reading(mac, request, keeper):
+    """Whether the Mac has drained, by both Macs' records: {"status": "drained"} as the receiver answers it (drain),
+    or "waiting" with a message. It changes nothing. A receiver that does not answer raises Unconfirmed."""
+    if remote.running_on(mac["ssh"]):
+        return {"status": "waiting", "message": "work this Mac sent there has not ended"}
+    if keeper is None:
+        record = sender_devices()
+        if shared_devices_held(record):
+            return {"status": "waiting", "message": "the farm device record has outstanding reservations: "
+                                                    + held_words(shared_devices(record))}
+    return call(mac, {**request, "phase": "plan"})
 
 
 def main(args):
@@ -496,12 +555,9 @@ def main(args):
 
 def perform(args, mac, here):
     phase = "verify" if args.verify else "cancel" if args.cancel else "apply" if args.apply else "plan"
-    keeper = farm.device_record()
-    if keeper is not None and keeper["id"] != mac["id"]:
-        raise ValueError("the device record keeper is another Mac; its reservations cannot be fenced here")
-    request = {"version": VERSION, "parent": mac["id"], "sender": here, "senderName": host.mac_name(),
-               "keeper": keeper["id"] if keeper else here, "phase": phase,
-               "logout": args.logout, "profile": args.recover_setup, "automatic": args.automatic, "retryAttended": args.retry_attended}
+    keeper = checked_keeper(mac)
+    asked = request(mac, here, keeper, phase, logout=args.logout, profile=args.recover_setup, automatic=args.automatic,
+                    retryAttended=args.retry_attended)
     if args.recover_setup and (not host.environment_label(args.recover_setup) or args.logout):
         raise ValueError("--recover-setup needs a valid VM profile and an actual reboot")
     if args.retry_attended and (not args.apply or args.automatic):
@@ -510,7 +566,7 @@ def perform(args, mac, here):
         raise ValueError("--automatic requires --apply")
     if args.wait < 0: raise ValueError("--wait must not be negative")
     if phase == "plan":
-        result = call(mac, request)
+        result = call(mac, asked)
         if remote.running_on(mac["ssh"]) or keeper is None and shared_devices_held(sender_devices()):
             result = {**result, "status": "waiting", "message": "the sending Mac has outstanding dispatches or device reservations"}
         print(json.dumps(result, indent=2))
@@ -524,31 +580,23 @@ def perform(args, mac, here):
             if args.verify or args.cancel: raise ValueError("no recorded maintenance operation")
             operation = {"id": uuid.uuid4().hex, "logout": args.logout, "profile": args.recover_setup,
                          "createdPause": current["state"] == farm.ACTIVE, "ssh": mac["ssh"], "parent": mac["id"],
-                         "keeper": request["keeper"], "sent": False}
+                         "keeper": asked["keeper"], "sent": False}
             current["restart"] = operation
             if operation["createdPause"]:
                 current.update(state=farm.PAUSED, pausedBecause=args.reason or "farm restart",
                                pause={"reason": args.reason or "farm restart", "owner": operation["id"],
                                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         if (operation["ssh"] != mac["ssh"] or operation["parent"] != mac["id"]
-                or operation["keeper"] != request["keeper"]
+                or operation["keeper"] != asked["keeper"]
                 or args.logout and not operation["logout"] or args.recover_setup and args.recover_setup != operation["profile"]):
             raise ValueError("maintenance registration or requested mode changed")
         if current["state"] != farm.PAUSED:
             raise ValueError("maintenance target must remain paused")
-    request.update(id=operation["id"], logout=operation["logout"], profile=operation["profile"])
+    asked.update(id=operation["id"], logout=operation["logout"], profile=operation["profile"])
     deadline = time.monotonic() + args.wait
     if phase == "apply" and not operation["sent"]:
         while True:
-            keeper = farm.device_record()
-            if keeper is not None and keeper["id"] != mac["id"]:
-                raise ValueError("the device record keeper is another Mac; its reservations cannot be fenced here")
-            if remote.running_on(mac["ssh"]):
-                pending = {"status": "waiting", "message": "a dispatcher still has work on this Mac"}
-            elif keeper is None and shared_devices_held(sender_devices()):
-                pending = {"status": "waiting", "message": "the farm device record has outstanding reservations"}
-            else:
-                pending = call(mac, {**request, "phase": "plan"})
+            pending = drain_reading(mac, asked, checked_keeper(mac))
             if pending["status"] == "drained": break
             print(pending.get("message", "waiting for receiver to drain"), file=sys.stderr, flush=True)
             if time.monotonic() >= deadline: return 75
@@ -559,17 +607,15 @@ def perform(args, mac, here):
             operation = {**operation, "sent": True}
             current["restart"] = operation
     if phase == "cancel":
-        result = call(mac, request) if operation["sent"] else {"status": "cancelled"}
+        result = call(mac, asked) if operation["sent"] else {"status": "cancelled"}
     else:
         while True:
-            keeper = farm.device_record()
-            if keeper is not None and keeper["id"] != mac["id"]:
-                raise ValueError("the device record keeper is another Mac; its reservations cannot be fenced here")
+            keeper = checked_keeper(mac)
             with (host.record_lock() if keeper is None else contextlib.nullcontext()):
                 if keeper is None and shared_devices_held(sender_devices()):
                     result = {"status": "waiting", "message": "the farm device record has outstanding reservations"}
                 else:
-                    result = call(mac, request, streaming=args.apply)
+                    result = call(mac, asked, streaming=args.apply)
             if phase != "apply" or result["status"] != "waiting" or time.monotonic() >= deadline:
                 break
             print(result["message"], file=sys.stderr, flush=True)

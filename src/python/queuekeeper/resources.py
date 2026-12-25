@@ -2882,7 +2882,8 @@ def farm_mac_name(mac, count):
 
 
 def unknown_host(name, role, why, state="unknown"):
-    """A host `qk admissions now` could not read: unknown, never idle; or notConfigured, a farm with no other Mac."""
+    """A host `qk admissions now` could not read: unknown, never idle; notConfigured, a farm with no other Mac; or
+    offline, a paused Mac that is away (remote.offline)."""
     return {"name": name, "role": role, "state": state, "reasons": [why], "observedAt": None, "limits": None,
             "slots": None, "model": None, "holders": None, "unattributed": None, "waiters": None, "reclaimed": None,
             "checkpoints": None}
@@ -2919,7 +2920,7 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, 
     that of each of the farm's Macs, including paused Macs, in the farm's order, all asked at once
     over ssh, each within remote.ADMISSIONS_BUDGET seconds. Each of them carries its name in the farm (mac), its
     hardware UUID (id) and its SSH destination (ssh), and its role is its key among the hosts (farm_role). A Mac
-    that cannot be read is unknown with why, and this Mac's reading stands beside it. A holder's originating
+    that cannot be read is unknown with why, or offline while it is paused and away (remote.offline), and this Mac's reading stands beside it. A holder's originating
     worktree can associate it with a checkpoint on any of the Macs that answered."""
     from queuekeeper import farm, offload_host, remote
     read_here = read_here or offload_host.admissions_now
@@ -2937,7 +2938,10 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, 
     def ask(mac):
         name, role = farm_mac_name(mac, len(found)), farm_role(mac, len(found))
         try: reading = {"name": name, "role": role, **read_there(mac["ssh"], remote.ADMISSIONS_BUDGET)}
-        except remote.Unavailable as error: reading = unknown_host(name, role, str(error))
+        except remote.Unavailable as error:
+            away, loss = remote.offline(mac, error)
+            reading = unknown_host(name, role, away or "; ".join(filter(None, (str(error), loss))),
+                                   "offline" if away else "unknown")
         except Exception as error:  # noqa: BLE001 - a reading that fails is unknown, never idle
             reading = unknown_host(name, role, f"its reading failed: {type(error).__name__}: {error}")
         return {**reading, "mac": mac["name"], "id": mac.get("id"), "ssh": mac["ssh"],
@@ -3044,6 +3048,9 @@ def now_lines(reading, at=None):
         if host.get("paused"):
             name += f" (paused: {farm.described(host['pause'])})"
         state, reasons = host.get("state"), host.get("reasons") or []
+        if state == "offline":
+            lines.append(f"{name}: offline: {'; '.join(reasons)}; once it is back, `qk farm resume {host.get('mac')}`")
+            continue
         if state in ("unknown", "notConfigured"):
             lines.append(f"{name}: {'unknown' if state == 'unknown' else 'not configured'}: {'; '.join(reasons)}")
             continue
@@ -3141,10 +3148,11 @@ def now_lines(reading, at=None):
 
 def now_main(argv=None, out=print, read=None):
     """qk admissions now: who holds and who waits for heavy-work admission on each Mac now. 0
-    when every Mac asked about was read whole, 1 when one is partial or unknown, 2 for a mistaken command line."""
+    when every Mac asked about was read whole or is offline (paused and away), 1 when one is partial or unknown, 2 for a mistaken command line."""
     parser = argparse.ArgumentParser(prog="qk admissions now", description="Show who holds heavy-work admission on "
         "this Mac and the farm's other Macs now, and who waits for it, for how long and why, as each waiter says it. It changes "
-        "nothing. A Mac that cannot be read is unknown, never idle.")
+        "nothing. A Mac that cannot be read is unknown, never idle, and exits 1; a paused one that is away is "
+        "offline, which is no failure.")
     parser.add_argument("--json", action="store_true", help="print the readings as JSON")
     parser.add_argument("--here", action="store_true", help="read this Mac only, in this process's namespace")
     args = parser.parse_args(argv)
@@ -3156,7 +3164,7 @@ def now_main(argv=None, out=print, read=None):
     if args.json: out(json.dumps(reading, indent=2))
     else:
         for line in now_lines(reading): out(line)
-    return 0 if all(host.get("state") in ("observed", "notConfigured") for host in reading["hosts"]) else 1
+    return 0 if all(host.get("state") in ("observed", "notConfigured", "offline") for host in reading["hosts"]) else 1
 
 
 def by_hand():

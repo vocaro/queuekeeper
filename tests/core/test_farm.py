@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- isolates this module's host state as every test module's
-from queuekeeper import cli, farm, farm_restart, offload_host, remote
+from queuekeeper import cli, farm, farm_drain, farm_restart, offload_host, remote
 
 STUDIO = {"id": "AAAA-1", "name": "Studio"}
 MINI = {"id": "BBBB-2", "name": "Mini"}
@@ -698,6 +699,157 @@ class AdoptRootTests(unittest.TestCase):
                 patch.object(offload_host, "mac_name", return_value="Loft"), \
                 patch.object(offload_host.Path, "home", return_value=self.home):
             self.assertEqual(offload_host.answer({"join": {"root": remote.ROOT}}), {"id": "CCCC-3", "name": "Loft", "moved": False})
+
+
+class DrainTests(FarmCase):
+    """`qk farm pause NAME --wait`, with the receiver's own answer (farm_restart.call) and reading faked."""
+    DRAINED, WAITING = {"status": "drained"}, {"status": "waiting", "message": farm_restart.ADMISSIONS_LEFT}
+    GATE = {"label": "gate", "pid": 41, "heldSeconds": 720, "process": "running", "origin": {"repository": "reader"}}
+    LANE = {"label": "ui lane", "pid": 42, "waitedSeconds": 65}
+
+    def setUp(self):
+        super().setUp()
+        self.add("studio.local")
+        self.sent, self.record, self.answers, self.readings = [], {"devices": {}}, [], []
+        for target, name, value in (
+                (farm_restart, "identity", lambda: "HERE-0"), (farm_restart, "call", self.call),
+                (remote, "running_on", lambda host: self.sent), (remote, "admissions_there", self.read),
+                (offload_host, "device_record_whole", lambda: self.record), (farm_drain, "POLL", 0)):
+            patched = patch.object(target, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def call(self, mac, request, **_):
+        self.assertEqual((mac["name"], request["phase"]), ("Studio", "plan"))  # it asks, and never applies
+        return self.next(self.answers)
+
+    def read(self, host):
+        found = self.next(self.readings)
+        return {"holders": [], "waiters": [], "checkpoints": [], **found}
+
+    @staticmethod
+    def next(found):
+        """The next of found, the last again and again; an exception is raised and a function called."""
+        one = found.pop(0) if len(found) > 1 else found[0]
+        if callable(one): one = one()
+        if isinstance(one, Exception): raise one
+        return one
+
+    def qk(self, *arguments):
+        with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error:
+            status = cli.main(["farm", "pause", "Studio", *arguments])
+        return status, output.getvalue(), error.getvalue()
+
+    def test_a_mac_in_service_is_paused_and_the_wait_ends_once_it_has_drained(self):
+        self.answers, self.readings = [self.WAITING, self.WAITING, self.DRAINED], [{"holders": [self.GATE], "waiters": [self.LANE]}]
+        status, output, error = self.qk("--reason", "moving it", "--wait")
+        self.assertEqual(status, 0)
+        self.assertRegex(output, r"\APaused Studio  paused \(moving it; .*\n"
+                                 r"Studio has drained: .* until `qk farm resume Studio`\n\Z")
+        self.assertEqual(error.count("running for 12m"), 1, error)  # said once while nothing changes
+        self.assertIn("gate, PID 41 (from repository reader)", error)
+        self.assertIn("(0s): 1 running and 1 waiting there\n", error)
+        self.assertIn("waiting for 1m", error)
+        self.assertEqual(farm.find("Studio")["state"], farm.PAUSED)
+
+    def test_a_mac_already_paused_keeps_its_record_and_is_waited_for(self):
+        farm.pause("Studio", "other work", owner="other")
+        before, self.answers = farm.pause_record(farm.find("Studio")), [self.DRAINED]
+        status, output, _ = self.qk("--reason", "mine", "--wait")
+        self.assertEqual((status, farm.pause_record(farm.find("Studio"))), (0, before))
+        self.assertIn("Already paused", output)
+
+    def test_one_still_busy_at_the_limit_ends_75_naming_what_runs_and_stays_paused(self):
+        self.answers, self.readings = [self.WAITING], [{"holders": [self.GATE], "waiters": [self.LANE]}]
+        status, output, _ = self.qk("--wait", "--limit", "0", "--json")
+        found = json.loads(output)
+        self.assertEqual((status, found["status"], found["mac"]), (75, "busy", "Studio"))
+        self.assertEqual([(one["label"], one["pid"], one["seconds"], one["from"]) for one in found["running"]],
+                         [("gate", 41, 720, "repository reader")])
+        self.assertEqual([(one["label"], one["seconds"]) for one in found["waiting"]], [("ui lane", 65)])
+        self.assertEqual(farm.find("Studio")["state"], farm.PAUSED)
+
+    def test_work_this_mac_sent_and_reservations_it_keeps_hold_the_wait(self):
+        self.answers, self.readings = [self.DRAINED], [{}]
+        self.sent = ["journal"]
+        self.assertEqual(self.qk("--wait", "--limit", "0")[0], 75)
+        self.sent, self.record = [], {"devices": {"iPad": {"state": "reserved", "ownerChatID": "session 9",
+                                                          "reservedAt": "2026-12-24T08:00:00Z"}}}
+        status, output, _ = self.qk("--wait", "--limit", "0")
+        self.assertEqual(status, 75)
+        self.assertIn("iPad held by session 9 since 2026-12-24T08:00:00Z", output)
+
+    def test_one_resumed_during_the_wait_ends_1_and_is_not_paused_again(self):
+        def resumed():
+            farm.resume("Studio")
+            return self.DRAINED
+        self.answers = [self.WAITING, resumed]
+        self.readings = [{"holders": [self.GATE]}]
+        status, output, _ = self.qk("--wait")
+        self.assertEqual((status, farm.find("Studio")["state"]), (1, farm.ACTIVE))
+        self.assertIn("was resumed during the wait", output)
+
+    def test_one_out_of_reach_is_never_taken_for_drained_and_is_asked_again(self):
+        away = farm_restart.Unconfirmed("advice", "ssh: no route")
+        self.answers, self.readings = [away], [remote.Unreachable("studio.local did not answer", "wake it")]
+        status, output, _ = self.qk("--wait", "--limit", "0")
+        self.assertEqual(status, 75)
+        self.assertIn("did not confirm by the limit that it has drained: studio.local did not answer.", output)
+        self.answers = [away, self.DRAINED]
+        self.assertEqual(self.qk("--wait")[0], 0)
+
+    def test_an_entry_that_will_not_end_by_itself_ends_the_wait_with_its_recovery(self):
+        for process, more, why in (("ended", {}, "its process has ended"), ("unknown", {}, "cannot be checked"),
+                                   ("running", {"stranded": True}, "it is uncertain")):
+            with self.subTest(process=process):
+                orphan = {**self.GATE, "process": process, **more}
+                # While other work runs, the wait goes on; once only the orphan is left, it ends.
+                self.answers = [self.WAITING]
+                self.readings = [{"holders": [orphan, {**self.GATE, "pid": 43}]}, {"holders": [orphan], "waiters": [self.LANE]},
+                                 {"holders": [orphan]}]
+                status, output, error = self.qk("--wait")
+                self.assertEqual(status, 1)
+                self.assertIn("will not drain by itself", output)
+                self.assertIn(why, error)
+                self.assertIn("`qk admissions recover 41 --host studio.local`", error)
+
+    def test_a_wait_that_cannot_be_judged_is_refused_before_the_mac_is_paused(self):
+        for arguments in (("--limit", "5"), ("--json",), ("--wait", "--limit", "-1"), ("--wait", "--limit", "nan")):
+            with self.subTest(arguments=arguments): self.assertEqual(self.qk(*arguments)[0], 2)
+        with patch.object(farm, "device_record", return_value={"id": "THIRD", "name": "third"}):
+            self.assertEqual(self.qk("--wait")[0], 2)
+        self.assertEqual(farm.find("Studio")["state"], farm.ACTIVE)
+
+    def test_a_pause_without_the_wait_asks_no_mac(self):
+        self.assertEqual(self.qk()[0], 0)  # self.answers is empty, so a question would fail
+
+
+class OfflineTests(FarmCase):
+    """remote.offline: which failure to read a Mac is a deliberate absence. connection() itself runs."""
+
+    def judge(self, name="studio.invalid", port="22", *, state=farm.PAUSED, sent=(), lost=None, error=None, **settings):
+        with patch.object(remote, "ssh_settings", return_value={"hostname": name, "port": str(port), **settings}), \
+                patch.object(remote, "running_on", return_value=list(sent)), \
+                patch.object(remote, "local_network_lost", return_value=lost):
+            return remote.offline({"name": "Studio", "ssh": "studio.local", "state": state},
+                                  error or remote.Unreachable("studio.local did not answer", "wake it"))
+
+    def test_only_a_paused_mac_that_is_away_with_none_of_this_macs_work_is_offline(self):
+        self.assertEqual(self.judge(), ("studio.local did not answer", None))
+        self.assertEqual(self.judge(state=farm.ACTIVE), (None, None))
+        self.assertEqual(self.judge(error=remote.Misconfigured("login refused", "fix it")), (None, None))
+        self.assertEqual(self.judge(error=remote.Unavailable("no reading")), (None, None))
+        for more, why in (({"sent": ["journal"]}, "1 run this Mac sent there"), ({"lost": "macOS denies it"}, "macOS denies it"),
+                          ({"proxyjump": "bastion"}, "through a proxy")):
+            away, said = self.judge(**more)
+            self.assertIsNone(away)
+            self.assertIn(why, said)
+
+    def test_a_mac_whose_port_takes_or_refuses_a_connection_is_there(self):
+        with socket.create_server(("127.0.0.1", 0)) as listening:
+            port = listening.getsockname()[1]
+            self.assertIn("still answers", self.judge("127.0.0.1", port)[1])
+        self.assertIn("still answers", self.judge("127.0.0.1", port)[1])  # closed now, so refused
 
 
 if __name__ == "__main__":

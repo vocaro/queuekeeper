@@ -172,6 +172,8 @@ RESERVATIONS = {"released": "Unreserved", "held": "Reserved", "reserved": "Reser
                 "orphan": "Needs recovery", "uncertain": "Needs recovery"}
 RECOVERY = {"orphan": "Its run ended while holding it: `qk devices recover` puts it right",
             "uncertain": "What its last run changed is not yet proven put back: `qk devices recover`"}
+# A paused Mac, by the core's state of it (remote.offline): one that was not read and is not offline is a loss.
+PAUSED = {"observed": "Paused", "partial": "Paused", "offline": "Offline · paused"}
 # The badge each standing draws, and the standings drawn faded, not reached.
 BADGES = {"good": "✓", "bad": "✕", "warning": "!", "reserved": ""}
 FADED = ("bad", "offline")
@@ -303,7 +305,7 @@ def host_words(found, repository):
     slots = found.get("slots") or {}
     named = {"laptop": "laptop", "desktop": "desktop"}.get(hardware.get("kind"), "Mac")
     return {**found, "read": read_, "standing": standing, "icon": icon(hardware.get("kind"), standing, f"{named}, {standing}"),
-            "model": hardware.get("model"), "stateSaid": "Paused" if found.get("paused") else None if read_ else found.get("state"),
+            "model": hardware.get("model"), "stateSaid": PAUSED.get(found.get("state"), "Paused · not read") if found.get("paused") else None if read_ else found.get("state"),
             "slotsSaid": f"{slots.get('used')} of {slots.get('most')} slots" if read_ else None,
             "guaranteedSaid": f"{slots['guaranteed']} always open, underlined" if read_ and slots.get("guaranteed") else None,
             "cells": [{**cell, "title": ("Environment reservation remains charged" if cell.get("environmentReserved") else
@@ -502,7 +504,7 @@ def flow_words(model, repository, hosts=()):
                 children.append({"title": words.plural(omitted, "more VM profile"), "sub": "See Mac card", "kind": "profile", "edges": []})
             if not children and environments["reason"]:
                 children.append({"title": "VM inventory", "sub": environments["reason"], "kind": "profile", "edges": []})
-        shown_macs.append({**one, "read": read_, "short": str(one.get("name")).split(" (")[0] + (" · paused" if host_.get("paused") else ""),
+        shown_macs.append({**one, "read": read_, "short": str(one.get("name")).split(" (")[0] + (" · offline" if one.get("state") == "offline" else " · paused" if host_.get("paused") else ""),
                            "cells": min(MOST_CELLS, one.get("most") or 0) if read_ else 0,
                            "usedSaid": f"{one.get('used')} of {one.get('most')}" if read_ else None,
                            "stateSaid": None if read_ else one.get("state"), "running": bool(one.get("gates")),

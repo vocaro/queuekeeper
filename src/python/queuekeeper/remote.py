@@ -48,6 +48,7 @@ import binascii
 import calendar
 import contextlib
 import ctypes
+import errno
 import fcntl
 import functools
 import hashlib
@@ -3565,7 +3566,9 @@ def environments(mac, operation, **options):
         adapter = provider_for("users")
         found = offload_host.environment_request(request["environments"], adapter) if adapter else offload_host.answer(request)
     else:
-        found = (ask(mac["ssh"], request, timeout=CENSUS_TIMEOUT) if mac["ssh"] else offload_host.answer(request))
+        # A list sends no work, so a Mac that is away is Unreachable, which offline() may judge.
+        found = (ask(mac["ssh"], request, timeout=CENSUS_TIMEOUT, unsent=operation == "list") if mac["ssh"]
+                 else offload_host.answer(request))
     if isinstance(found, dict) and found.get("error"): raise ValueError(f"{mac['name']}: {found['error']}")
     if not (isinstance(found, dict) and found.get("parentId") == mac["id"]
             and type(found.get("version")) is int and found["version"] == offload_host.ENVIRONMENT_VERSION
@@ -5376,6 +5379,29 @@ def unanswered(host, budget):
                 "link slow", f"read it again later, or see its load with `ssh {host} uptime`")
     if "unchecked" not in found: problem += ", and nothing took a connection on its ssh port either"
     return problem, "read it again once it is awake and on the network"
+
+
+def offline(mac, error):
+    """(why the farm's Mac is away as a paused Mac may be, None), or (None, what makes it a loss, if there is more to
+    say than error): the one judgment of a deliberate absence (vocaro/queuekeeper#666). error is what reading it
+    raised. A Mac is offline while it is paused, nothing takes or refuses a connection on its ssh port, and no run this
+    Mac sent there is still followed here. Every other failure is a loss: of a Mac in service, of one that is there
+    but fails, or of one that took work with it. A process that macOS denies the local network can say nothing of a
+    Mac there, and one reached through a proxy cannot be tried."""
+    if mac.get("state") != farm.PAUSED or not isinstance(error, Unreachable): return None, None
+    host = mac["ssh"]
+    if (sent := len(running_on(host))):
+        return None, f"{sent} run{'' if sent == 1 else 's'} this Mac sent there had not ended"
+    try: found = connection(host, ADMISSIONS_PROBE)
+    except (OSError, ValueError, subprocess.SubprocessError) as failure:
+        return None, f"its ssh port could not be tried: {failure}"
+    if "unchecked" in found: return None, "it is reached through a proxy, so whether it is off cannot be told"
+    if any(entry["outcome"] in ("connected", os.strerror(errno.ECONNREFUSED)) for entry in found.get("addresses") or []):
+        return None, "something there still answers on its ssh port, so it is not off"
+    lost = local_network_lost()
+    if isinstance(error, NoLocalNetwork) or lost and not off_local_network(host):
+        return None, lost or "this process has no Local Network access"
+    return error.problem, None
 
 
 class Declined(ValueError):

@@ -5248,6 +5248,11 @@ reservations check the maintenance record. An SSH disconnect cannot prove that m
 the request; the recorded request is observed and verified before the sender removes its pause.
 An attended retry is explicit and assumes the owner dismissed any previous prompt.
 
+`qk farm pause NAME --wait` (`farm_drain`) repeats that receiver's read-only plan through
+`farm_restart.drain_reading`, so there is one judgment of a drained Mac. It takes no lock and records nothing on the receiver.
+`remote.offline` is the one judgment of a deliberate absence: `qk admissions now`, the macs view and the
+environment inventory all take a paused Mac's failure to answer to it.
+
 The interrupted-baseline exception requires the exact exclusive charge and a corresponding
 normal supervised admission recovery record. A by-hand removal is insufficient. The Mac
 desktop provider proves the managed candidate's concrete identity, stopped state, staging

@@ -3527,8 +3527,9 @@ before these, with no session, and the JSON origin's `queue` field says the same
 shown as unknown, never idle. Its reason says whether the Mac's ssh port still took a connection: one
 that did is there, but too busy or on too slow a link to answer in time, and one that did not is
 likely off or away from the network. Paused Macs stay in the report with their recorded reason, session and time
-(`paused` and `pause` in JSON), including their holders and waiters while they drain. A paused Mac that
-cannot be read is unknown like any other Mac. A holder whose process has ended is shown as ended; admission frees
+(`paused` and `pause` in JSON), including their holders and waiters while they drain. A paused Mac that is
+away is shown as `offline`, which is no failure; any other Mac that can't be read makes the command exit 1
+([Taking a farm Mac offline](#taking-a-farm-mac-offline)). A holder whose process has ended is shown as ended; admission frees
 it at its next attempt. A live whole-host queue place held while its lane waits elsewhere names
 the sending Mac in the waiting list and as `heldFor` in JSON.
 
@@ -3724,6 +3725,7 @@ qk farm add DESTINATION [--name NAME]   # add a Mac, last in the order
 qk farm list                            # the Macs, in the order work is offered to them
 qk farm rename NAME NEW
 qk farm pause NAME [--reason TEXT]      # offer it no work until `qk farm resume NAME`
+qk farm pause NAME --wait               # and wait until nothing is left running there
 qk farm remove NAME                     # take it out for good
 qk farm foreground NAME [--off]         # allow lanes that take its screen, or not
 qk farm device-record [NAME|here]       # which Mac's device record reserves physical devices
@@ -3736,7 +3738,8 @@ with no Mac that takes work runs every lane on this Mac.
 - `qk farm add` reaches the Mac first and asks for its hardware UUID and local host name. The
   UUID tells Macs apart, so this Mac, or a Mac already listed under another name, is refused.
 - A Mac's history follows its hardware, not its name, so renaming it is safe.
-- A paused Mac stays listed, is offered nothing, and finishes what it is running.
+- A paused Mac stays listed, is offered nothing, and finishes what it is running. To shut one down, see
+  [Taking a farm Mac offline](#taking-a-farm-mac-offline).
 - Work that already waits for a Mac when it is paused does not start there. It moves to another Mac that can
   run it, this one included, or keeps waiting for one that is busy. A lane sent to wait in the paused Mac's own
   queue is taken out of it within about 10 seconds of the Mac's answer, unless that Mac has admitted it by then.
@@ -3874,7 +3877,8 @@ unmeasured, so run it again.
 - If the farm Mac shows as offline or its key expired, someone has to look at it: it may be off,
   asleep, waiting to be unlocked, or signed out of the VPN.
 - From its own network, `ssh ACCOUNT@NAME.local` reaches it without the VPN.
-- To stop offering it work, run `qk farm pause NAME --reason TEXT`.
+- To stop offering it work, run `qk farm pause NAME --reason TEXT`. While it is paused and away it is shown
+  as [offline](#taking-a-farm-mac-offline), not as a failure.
 
 #### Devices
 
@@ -3884,7 +3888,66 @@ a lane that needs it can be sent there, with your reservation, by `qk remote run
 NAME LANE`. A device you carry with you is out of the farm Mac's reach. [Declare](#declared-devices)
 it `--absent offline` if being reached by no Mac should not be an error.
 
+### Taking a farm Mac offline
+
+To shut a farm Mac down or take it away, pause it, wait for its work to end, and resume it once it is back.
+For a restart, use [`qk farm restart`](#restarting-a-farm-mac) instead.
+
+```sh
+qk farm pause NAME --reason "moving it" --wait
+# shut the Mac down; later, once it is back:
+qk admissions now
+qk farm resume NAME
+```
+
+**Pause and wait.** `--wait` pauses the Mac, or keeps the pause it has, then returns once nothing is left
+running or waiting there. It judges that as `qk farm restart NAME --plan` does, so admitted work counts
+whoever sent it, and work run outside admission does not. It names what is left and for how long it has run,
+and never stops, withdraws or shortens any of it. `--limit SECONDS` changes the wait from 30 minutes, and
+`--json` prints the result as JSON.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Drained: nothing is left running or waiting there |
+| 75 | Not seen to drain by the limit: still busy, or out of reach. It stays paused; run the command again to go on waiting |
+| 1 | Waiting longer cannot help: the Mac was resumed or removed during the wait, or all that is left is entries whose processes have ended or that are uncertain. Each is named with its `qk admissions recover` command |
+| 2 | Refused, with nothing changed, as for a Mac the farm does not list |
+
+**Waiting work** moves to another Mac that can run it, or ends without running; [Adding and removing
+Macs](#adding-and-removing-macs) says which. Work sent there by name can still start during a pause, so do
+not send any.
+
+**Device reservations** hold the wait: those in the Mac's own record, and every reservation of a physical
+device in this Mac's record if it keeps the farm's, since the device may be in use from there. The session
+named has to release it. While the Mac is away, a device that only it reaches is reached by no Mac:
+`qk doctor` warns that its reach is not known if it is [declared](#declared-devices) `--absent error`, and a
+run that needs it waits. Declare it `--absent offline` first if that is expected. If the Mac keeps the
+farm's device record, no physical device can be reserved until it is back.
+
+**While it is away** the Mac is `offline` in `qk admissions now`, which still exits 0, and in
+`qk farm list --environments`. The dashboard, which shows a paused Mac only if it has registered VMs, says
+`Offline · paused`. `qk farm list`, `qk doctor` and `qk queue placement` do not contact a paused Mac and go
+on calling it paused. A Mac is offline when it is paused, nothing answers on its ssh port, and no run this
+Mac sent there is still being followed. In every other case a Mac that cannot be read is `unknown` and the
+exit status is 1: one that is not paused, one that answers but fails, and one that went away with work this
+Mac sent.
+
+Queuekeeper cannot see why a paused Mac is away, so a paused Mac that crashes or loses its network also
+reads as offline. It takes no work meanwhile, and a run that was lost with it says so itself, but look at
+the Mac if you expected it to stay up. A Mac reached through an SSH proxy is never called offline, as its
+port cannot be tried.
+
+**When it is back**, log in and unlock its screen if your lanes need that ([After a
+restart](#after-a-restart)). `qk admissions now` should read it again, still paused. Then run
+`qk farm resume NAME`, `qk doctor --check-only` to compare its tools with this Mac's, and `qk queue status`
+and `qk queue doctor` in the projects that use it. Work does not return to it until you resume it.
+
+Nothing pauses a Mac at a set time. For a deadline, pause early enough for its longest lane to end, with
+`--limit` set to the time you have, and decide yourself about whatever is still running at exit 75.
+
 ### Restarting a farm Mac
+
+To shut a Mac down for longer than a restart, see [Taking a farm Mac offline](#taking-a-farm-mac-offline).
 
 Run these commands as the operator from the sending Mac. First review the read-only receiver
 preflight. It reports the current boot, console account, FileVault and automatic-login settings,
@@ -4046,8 +4109,9 @@ active clean-user service requests its disposable qualification.
 `qk farm list --environments --json` reads this Mac and every listed Mac, including paused
 ones. Its versioned `hosts` list shows registrations under each parent. It omits template
 and pool names, local baseline identities and reservation tokens. A host that cannot answer
-has an error. Missing answers and conflicting contracts appear in `problems` and give
-exit 2. Plain `qk farm list --json` still reads only the sender's farm file.
+has an error, except that a paused Mac that is away has `offline` instead ([Taking a farm Mac
+offline](#taking-a-farm-mac-offline)). Missing answers and conflicting contracts appear in
+`problems` and give exit 2. Plain `qk farm list --json` still reads only the sender's farm file.
 
 Both `vm` and `users` accept the same operations.
 

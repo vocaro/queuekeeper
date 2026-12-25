@@ -282,6 +282,21 @@ class Commands(PrivateMac):
         self.add("worker", status=2)
         self.assertFalse(self.registry.path.exists())
 
+    def test_a_paused_mac_that_is_away_is_offline_in_the_inventory_and_no_problem(self):
+        def away(ssh, request, *, unsent=False, **_):  # as remote.ask raises for a Mac ssh cannot reach
+            if unsent: raise remote.Unreachable("cannot reach worker", "wake it")
+            raise remote.Misconfigured("cannot reach worker", "wake it")
+        self.join()
+        self.ask.side_effect = away
+        lost = json.loads(self.qk("list", "--environments", "--json", status=2))
+        self.assertIn("error", lost["hosts"][1])
+        farm.pause("worker")
+        found = json.loads(self.qk("list", "--environments", "--json"))
+        self.assertEqual((found["problems"], found["hosts"][1]["state"], found["hosts"][1]["offline"]),
+                         ([], "paused", "cannot reach worker"))
+        self.assertNotIn("registrations", found["hosts"][1])
+        self.assertIn("  offline: cannot reach worker\n", self.qk("list", "--environments"))
+
     def test_the_sender_does_not_publish_private_or_malformed_fields_from_a_receiver(self):
         self.join()
         self.add("worker")

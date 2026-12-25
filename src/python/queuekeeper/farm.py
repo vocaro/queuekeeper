@@ -413,11 +413,12 @@ def environment_inventory(provider=None, host=None):
     """Include paused Macs and keep a missing answer distinct from a Mac with no registrations."""
     from . import remote
     parents = [environment_parent(host)] if host else [environment_parent("here"), *read()]
-    hosts, problems, contracts = [], [], {}
+    hosts, problems, contracts, failures = [], [], {}, {}
 
     def survey(mac):
         try: return remote.environments(mac, "list")
-        except (OSError, ValueError, remote.Unavailable):
+        except (OSError, ValueError, remote.Unavailable) as error:
+            failures[mac["ssh"]] = error
             return "environment inventory unavailable, check connectivity, hardware UUID and registry version"
 
     others = {mac["ssh"]: mac for mac in parents if mac["ssh"]}
@@ -427,6 +428,10 @@ def environment_inventory(provider=None, host=None):
         found = readings[mac["ssh"]] if mac["ssh"] else survey(mac)
         parent = {"name": name, "state": mac["state"], "parentId": mac.get("id")}
         if isinstance(found, str):
+            away, _ = remote.offline(mac, failures.get(mac["ssh"]))
+            if away:
+                hosts.append(dict(parent, offline=away))
+                continue
             problems.append(f"{name}: {found}")
             hosts.append(dict(parent, error=found))
             continue
@@ -458,7 +463,8 @@ def list_environments(args):
     else:
         for mac in found["hosts"]:
             print(f"{mac['name']}  {mac['state']}")
-            if "error" in mac: continue
+            if "offline" in mac: print(f"  offline: {mac['offline']}")
+            if "error" in mac or "offline" in mac: continue
             if not mac["registrations"]: print("  no registered environments")
             for item in mac["registrations"]: print(f"  {environment_line(item)}")
         for problem in found["problems"]: print(f"qk farm: {problem}", file=sys.stderr)
@@ -551,6 +557,10 @@ def main(argv):
     pausing = operations.add_parser("pause", help="offer a Mac no work until it is resumed")
     pausing.add_argument("name")
     pausing.add_argument("--reason", help="why, for whoever finds it paused: recorded with this session and the time")
+    pausing.add_argument("--wait", action="store_true", help="then wait until nothing is left running or waiting there: "
+                         "0 drained, 75 not by the limit, 1 when waiting longer cannot help. It stops no work")
+    pausing.add_argument("--limit", type=float, metavar="SECONDS", help="how long --wait waits (default 1800)")
+    pausing.add_argument("--json", action="store_true", help="print --wait's result as JSON")
     operations.add_parser("resume", help="offer a paused Mac work again").add_argument("name")
     operations.add_parser("remove", help="take a Mac out of the farm for good").add_argument("name")
     marking = operations.add_parser("foreground", help="let foreground lanes take a Mac's screen, or with --off not: "
@@ -607,7 +617,16 @@ def main(argv):
             mac = rename(args.name, args.new)
             print(f"{args.name} is now {mac['name']}")
         elif args.operation == "pause":
-            print(paused_line(*pause(args.name, args.reason, owner=offload_host.default_owner())))
+            from . import farm_drain
+            if not args.wait and (args.limit is not None or args.json): raise ValueError("--limit and --json need --wait")
+            if args.limit is not None and not 0 <= args.limit < float("inf"):
+                raise ValueError("--limit is a number of seconds, 0 or more")
+            here = farm_drain.check(args.name)[1] if args.wait else None
+            mac, before = pause(args.name, args.reason, owner=offload_host.default_owner())
+            print(paused_line(mac, before), file=sys.stderr if args.json else sys.stdout, flush=True)
+            if args.wait:
+                return farm_drain.wait(mac, here, farm_drain.LIMIT if args.limit is None else args.limit,
+                                       as_json=args.json)
         elif args.operation == "resume":
             print(f"Resumed {line(resume(args.name))}")
         elif args.operation == "foreground":

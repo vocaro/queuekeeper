@@ -158,7 +158,9 @@ def holding_back(found):
 
 def standing(state, found):
     """How a Mac stands, by whether admission read it (state, "observed" when it did) and its condition: bad when it
-    was not read or its condition could not be; warning when something holds work back (holding_back); else good."""
+    was not read or its condition could not be; offline when it is paused and away (remote.offline); warning when
+    something holds work back (holding_back); else good."""
     found = found or {}
+    if state == "offline": return "offline"
     if state != "observed" or found.get("error"): return "bad"
     return "warning" if holding_back(found) else "good"
