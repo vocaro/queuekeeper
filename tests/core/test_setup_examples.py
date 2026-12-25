@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import agent_setup, config
+from queuekeeper import agent_hooks, agent_setup, config, plugins
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_PLUGINS = {"doc/user_guide.md": [], "doc/isolation_operator_guide.md": [], "README.md": ["queuekeeper_apple"]}
@@ -22,18 +22,28 @@ def examples(text):
     return [textwrap.dedent(found.group(2)) for found in EXAMPLE.finditer(text)]
 
 
+def generated_rules():
+    """What `qk agents setup` writes: the rule of each mode, and what a plugin adds for a key of a project's."""
+    rules = dict(agent_setup.RULES)
+    for key in config.PLUGIN_AGENT_KEYS:
+        agent_hooks.agent_parts({key: "Example"})
+        rules[key] = "".join(text for part in plugins.AGENT_RULES if (text := part({key: "Example"})))
+    return rules
+
+
 def rule_problems(guide):
     """How the rules under "Tell your agents" differ from the ones `qk agents setup` writes."""
+    rules = generated_rules()
     section = guide[guide.index("### Tell your agents"):]
     section = section[:section.index("\n### ")]
     blocks = RULE_BLOCK.findall(section)
     problems = [f"the user guide gives the rule for {mode} {count} times: give it once, in a block tagged "
                 f"`markdown {mode}`, word for word agent_setup.RULES"
-                for mode in agent_setup.RULES if (count := sum(tag == mode for tag, _ in blocks)) != 1]
+                for mode in rules if (count := sum(tag == mode for tag, _ in blocks)) != 1]
     for tag, body in blocks:
-        if tag not in agent_setup.RULES:
+        if tag not in rules:
             problems.append(f"a rule block is tagged `markdown {tag}`: tag it with a key of agent_setup.RULES")
-        elif body != agent_setup.RULES[tag]:
+        elif body != rules[tag]:
             problems.append(f"the user guide's rule for {tag} differs from agent_setup.RULES[{tag!r}]: "
                             "copy the generated rule word for word")
     return problems
@@ -153,9 +163,9 @@ class SetupExamples(unittest.TestCase):
 
     def test_a_changed_or_missing_rule_is_reported_by_mode(self):
         guide = (ROOT / "doc/user_guide.md").read_text()
-        for mode, rule in agent_setup.RULES.items():
+        for mode, rule in generated_rules().items():
             block = f"```markdown {mode}\n{rule}```"
-            for altered in (rule.replace("main", "trunk", 1), None):
+            for altered in ("Altered. " + rule, None):
                 with self.subTest(mode=mode, removed=altered is None):
                     self.assertIn(block, guide)
                     changed = guide.replace(block, "" if altered is None else f"```markdown {mode}\n{altered}```")

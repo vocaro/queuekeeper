@@ -95,6 +95,62 @@ class Agents(unittest.TestCase):
         self.assertEqual(self.qk("setup")[0], 0)
         self.assertEqual(path.read_text(), "Intro.\n\n" + agent_setup.block() + "\nOutro.\n")
 
+    def test_a_project_with_a_simulator_pool_is_told_to_take_from_it(self):
+        # vocaro/queuekeeper#676
+        path = self.root / "AGENTS.md"
+        self.integrate("direct-main")
+        self.assertEqual(self.qk("setup")[0], 0)
+        self.assertEqual(path.read_text(), agent_setup.block())
+        settings = json.loads((self.root / "queuekeeper.json").read_text())
+        (self.root / "queuekeeper.json").write_text(json.dumps({**settings, "simulatorPool": "Example"}))
+        self.assertIn("another version", self.qk("check")[1])
+        status, said = self.qk("setup")
+        self.assertEqual(status, 0, said)
+        self.assertNotIn("which was the rule for", said)
+        text = path.read_text()
+        self.assertIn(agent_setup.RULE + "Take every simulator from this project's pool", text)
+        for part in ("qk simulator-pool take", "qk simulator-pool release UDID", "Never\ncreate or clone", "MCP server"):
+            self.assertIn(part, text)
+        self.assertIn("the Queuekeeper rule, current", self.qk("check")[1])
+        # Another integration's rule is known as such with the plugin's part at its end.
+        self.integrate("pull-request")
+        status, said = self.qk("check")
+        self.assertEqual(status, 1)
+        self.assertIn("landing through the merge queue, but the project is integrating through pull requests", said)
+        self.assertEqual(self.qk("remove")[0], 0)
+        self.assertFalse(path.exists())
+
+    def test_a_plugin_that_does_not_load_leaves_the_rule_as_it_is(self):
+        (self.root / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Example"}))
+        with patch("queuekeeper.plugins.load", side_effect=ImportError("broken plugin")):
+            for action, expected in (("setup", 2), ("check", 1)):
+                status, said = self.qk(action)
+                self.assertEqual(status, expected)
+                self.assertIn("broken plugin", said)
+        self.assertFalse((self.root / "AGENTS.md").exists())
+        self.assertFalse(self.settings.exists())
+
+    def test_doctor_notes_agents_without_a_rule_or_hooks_only_where_agents_are_used(self):
+        # vocaro/queuekeeper#676
+        self.assertEqual(agent_setup.doctor_notes(self.root), [])
+        (self.root / "AGENTS.md").write_text("Land with `qk land`.\n")
+        [note] = agent_setup.doctor_notes(self.root)
+        self.assertIn("AGENTS.md holds no Queuekeeper rule", note)
+        self.assertNotIn("hook", note.split("`qk agents check`")[0])
+        self.settings.parent.mkdir()
+        [note] = agent_setup.doctor_notes(self.root)
+        self.assertIn("no Queuekeeper SessionStart or PreToolUse hook", note)
+        # A missing guard alone is the project's choice.
+        self.assertEqual(self.qk("setup")[0], 0)
+        self.assertEqual(agent_setup.doctor_notes(self.root), [])
+        self.settings.unlink()
+        [note] = agent_setup.doctor_notes(self.root)
+        self.assertNotIn("Queuekeeper rule,", note)
+        self.assertIn("SessionStart", note)
+        # What `qk agents check` reports as unreadable is not called absent.
+        self.settings.write_text("{")
+        self.assertEqual(agent_setup.doctor_notes(self.root), [])
+
     def test_a_relative_launcher_is_anchored_on_the_project(self):
         (self.root / "scripts").mkdir()
         (self.root / "scripts/qk").write_text("")

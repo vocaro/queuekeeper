@@ -224,6 +224,10 @@ TOP_LEVEL_KEYS = frozenset({"schemaVersion", "name", "plugins", "lanes", "integr
 PLUGIN_CONFIG_KEYS = {"unity": "queuekeeper_unity", "app": "queuekeeper_apple", "simulatorPool": "queuekeeper_apple",
                          "android": "queuekeeper_android", "emulatorPool": "queuekeeper_android",
                          "emulatorRetention": "queuekeeper_android"}
+# The top-level keys whose plugin adds to the project's agent rule and guard (hooks.AGENT_RULES and AGENT_GUARDS), each
+# with what a Bash command must match before the guard loads that plugin: the guard runs before every command, and
+# loading one takes about a tenth of a second (agent_hooks.agent_parts).
+PLUGIN_AGENT_KEYS = {"simulatorPool": re.compile(r"\bsimctl\b.*\b(?:create|clone)\b", re.DOTALL)}
 GROUP_KEYS = frozenset({"parallel", "jobs", "resource", "here", "model", "budgetMinutes", "wholeHost", "width", "unlockedScreen",
                         "labels", "failFast", "disk", "inputs"})
 

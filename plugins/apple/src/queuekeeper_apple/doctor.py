@@ -161,6 +161,29 @@ def undeleted_simulators(config):
             f"{simulator_pool.deletion_said(pool, device, failed)}" for device, failed in found]
 
 
+def unpooled_simulators(root, config):
+    """A note of the simulators on this Mac that no pool accounts for, by `qk disk`'s judgment, for a project with a pool
+    (vocaro/queuekeeper#676). It is no warning, and deletes nothing: one may be its owner's own."""
+    pool = config.get("simulatorPool")
+    if not pool: return []
+    try:
+        result = simulator_pool.simctl("list", "devices", "-j", timeout=120)
+        if result.returncode != 0: return []
+        host = apple_disk.Host.local(0)
+        host.simulators, host.records = json.loads(result.stdout), apple_disk.device_records()
+        host.default_devices = apple_disk.default_devices(simulator_pool.DEVICES)
+        host.pools = apple_disk.pools(host.development) | apple_disk.logged_pools() | {pool}
+        found = sorted(f"{device.get('name')} ({runtime.rsplit('.', 1)[-1]}, {device['udid'].upper()})"
+                       for runtime, device in apple_disk.unpooled(host) or [])
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, AttributeError, KeyError):
+        return []
+    if not found: return []
+    shown = ", ".join(found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+    return [f"{len(found)} simulator(s) on this Mac belong to no pool Queuekeeper knows: {shown}. Each may be someone's "
+            "own, or left by a script or an agent that created it instead of taking a pool member; `qk doctor` leaves "
+            "them alone, and whoever made one no longer needed deletes it with `xcrun simctl delete UDID`"]
+
+
 def idioms(command):
     """The idioms of the simulator types a command names with --device: iPhone, iPad or both. A device pass's
     --device names an entry of the device record, a physical device, so it has none here."""
@@ -336,3 +359,4 @@ def register():
     if fix_hosts not in plugins.HOST_FIXES: plugins.HOST_FIXES.append(fix_hosts)
     if simulator_warnings not in plugins.DOCTOR: plugins.DOCTOR.append(simulator_warnings)
     plugins.DOCTOR_WITHOUT_REPAIRS[simulator_warnings] = simulator_warnings
+    if unpooled_simulators not in plugins.DOCTOR_NOTES: plugins.DOCTOR_NOTES.append(unpooled_simulators)

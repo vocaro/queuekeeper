@@ -40,6 +40,41 @@ class UndeletedSimulators(unittest.TestCase):
             self.assertEqual((doctor.undeleted_simulators({"simulatorPool": "Example"}), calls), ([], []))
 
 
+class UnpooledSimulators(unittest.TestCase):
+    def noted(self, devices, settings=None, **reads):
+        listing = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+            {"udid": udid, "name": name, "state": "Shutdown"} for name, udid in devices.items()]}}
+        calls = []
+        def simctl(*arguments, timeout=600):
+            calls.append(arguments)
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(listing), "")
+        reads = {"device_records": {}, "default_devices": frozenset(), "pools": frozenset(), "logged_pools": frozenset(),
+                 **reads}
+        with mock.patch.object(doctor.simulator_pool, "simctl", simctl), \
+                mock.patch.multiple(doctor.apple_disk, **{name: mock.Mock(return_value=value) for name, value in reads.items()}):
+            found = doctor.unpooled_simulators(Path("/project"), {"simulatorPool": "Example"} if settings is None else settings)
+        self.assertIn(calls, ([], [("list", "devices", "-j")]))  # It reads, and changes nothing.
+        return found
+
+    def test_only_a_simulator_nothing_accounts_for_is_noted_and_none_is_called_a_leftover(self):
+        # vocaro/queuekeeper#676
+        udids = [f"{digit * 8}-2222-3333-4444-555555555555" for digit in "1234567"]
+        names = ["Example Phone 1", "Example Phone template (iOS-27-2)", "Other Phone 1", "Logged Phone 1", "iPhone 17 Pro",
+                 "Reserved", "Made by hand"]
+        reads = {"default_devices": frozenset({udids[4]}), "pools": frozenset({"Other"}), "logged_pools": frozenset({"Logged"}),
+                 "device_records": {"/record.json": json.dumps({"devices": {"Reserved": {"state": "in_use"}}})}}
+        [note] = self.noted(dict(zip(names, udids)), **reads)
+        self.assertIn(f"1 simulator(s) on this Mac belong to no pool Queuekeeper knows: Made by hand (iOS-27-2, {udids[6]}).", note)
+        self.assertIn("Each may be someone's own", note)
+        self.assertEqual(self.noted(dict(zip(names[:6], udids)), **reads), [])
+
+    def test_nothing_is_noted_without_a_pool_or_with_a_record_that_cannot_be_read(self):
+        stray = {"Mine": "11111111-2222-3333-4444-555555555555"}
+        self.assertEqual(len(self.noted(stray)), 1)
+        self.assertEqual(self.noted(stray, {}), [])
+        self.assertEqual(self.noted(stray, device_records={"/record.json": None}), [])
+
+
 class TwoIdiomLanes(unittest.TestCase):
     def warned(self, lanes, **settings):
         return doctor.idiom_warnings({"lanes": lanes, **settings})

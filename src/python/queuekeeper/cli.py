@@ -1728,8 +1728,9 @@ def main(argv=None):
     if packaged.marker(TOOLKIT_ROOT) is not None:
         # A project's launcher that names an installed release's folder loaded this from it: its own command starts it.
         os.execv(sys.executable, [sys.executable, str(TOOLKIT_ROOT / "bin/qk"), *argv])
-    # Claude Code's hooks and their setup read no project configuration and load no plugin, so that a plugin that
-    # fails to load never stops a session, and a hook that runs before each command starts fast (agent_hooks).
+    # Claude Code's hooks and their setup run before the project's configuration is checked and its plugins load, so that
+    # a plugin that fails to load never stops a session, and a hook that runs before each command starts fast. They
+    # load a plugin that adds to the rule or the guard themselves, only when it is needed (agent_hooks.agent_parts).
     first = 2 if words[:1] == ["--project"] else 1 if words[:1] and words[0].startswith("--project=") else 0
     project = words[1] if first == 2 else words[0].split("=", 1)[1] if first == 1 else None
     # `qk help COMMAND` is `qk COMMAND --help`.
@@ -2593,6 +2594,7 @@ def perform(argv, report, *, start_project=None):
             warnings += lane_coverage.doctor_warnings(test_lanes)
             affected = lane_coverage.affected_paths(root, config)
             plugin_notes = [note for check in plugins.DOCTOR_NOTES for note in check(root, config)]
+            agent_notes = agent_setup.doctor_notes(root)
             launcher_note = checkout.launcher_note(root, TOOLKIT_ROOT)
             # A newer release tag than the one this Queuekeeper is checked out at, from origin, if it answers (#351).
             newer = git_state.newer_release(TOOLKIT_ROOT) or packaged.newer_release(TOOLKIT_ROOT)
@@ -2604,7 +2606,7 @@ def perform(argv, report, *, start_project=None):
                 "notes": list(dict.fromkeys([*(note for hosts in compared for note in remote.python_crash_notes(hosts)),
                                              *(note for hosts in compared for note in remote.qk_path_notes(hosts)),
                                              *lane_coverage.skipping_notes(affected),
-                                             *plugin_notes,
+                                             *plugin_notes, *agent_notes,
                                              *([launcher_note] if launcher_note else []),
                                              *([newer] if newer else [])])),
                 "testLanes": test_lanes, **({"isolation": isolated} if isolated else {}),

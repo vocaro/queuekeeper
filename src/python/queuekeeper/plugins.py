@@ -78,6 +78,13 @@ DOCTOR_WITHOUT_REPAIRS = {}
 DOCTOR_CHECKS = []
 # Each (root, config) -> [note]: information `doctor` adds to its notes, never a warning or an error.
 DOCTOR_NOTES = []
+# Each (config) -> text `qk agents setup` adds to the end of the project's agent rule, or None (agent_setup.rule_for).
+# config here and in AGENT_GUARDS is the project's queuekeeper.json as read, unchecked. Both are asked only of the
+# plugins that own a key of config.PLUGIN_AGENT_KEYS the project sets, which load without the project's others.
+AGENT_RULES = []
+# Each (words, config) -> why the guard refuses an agent the simple command words, as sentences, or None. It runs before
+# the agent's command does, so it reads the words alone and starts nothing (agent_hooks.plugin_refusal).
+AGENT_GUARDS = []
 # Each (root, config) -> [warning]: what a landing warns of after its result, beside the gate's budget.
 LANDING_WARNINGS = []
 # Each (config) -> the commands doctor requires on this Mac for the project, beside its own.
