@@ -213,14 +213,23 @@ know the other's state or recovery order (vocaro/queuekeeper#626):
   rules, and the queue settles what either refuses. `HostedOperations` in `merge_queue.py` answers it on a
   `Worker`.
 - The outcome says what is left to do. `Idle`: nothing was. `Continued`: the entries are already moved.
-  `Requeue`: they go back to the queue. `Rejected`: the queue bisects them, or sends a lone one back.
+  `Requeue`: they go back to the queue. `Rejected`: the queue bisects them, or sends a lone one back, then
+  calls `discard`, which removes the journal.
   `Merged`: the merge is proved, and the journal still unsettled; the queue settles the remaining entries,
   then calls `retire`, which journals the batch settled and retires its branch and journal.
 
 Only `Worker.hosted_round` acts on an outcome, counting the bisect and moving or settling entries. A round
-returns `Requeue` and `Rejected` after it has retired its candidate, and writes nothing between proving a merge
+returns `Requeue` after it has retired its candidate, and writes nothing between proving a merge
 and returning `Merged`. So until a candidate is retired, a worker that dies leaves its journal for the next to
 go on from; after that, its entries are still waiting and are taken again.
+
+A failure, of the hosted checks or of the combined local gate, is journaled as `rejected` before anything is
+retired. The round then closes the batch pull request and deletes its branch, but keeps the journal until the
+queue has settled or split the entries. A worker that finds `rejected` finishes that without publishing or checking
+again, but only while the failure still fits: if `main` moved, or an entry left the queue or its original pull
+request no longer qualifies, the batch is retired and what still waits is requeued for a new candidate
+(vocaro/queuekeeper#594). The split itself is the worker's memory, as in a local queue: a worker that dies after
+`discard` and before the next batch is journaled starts again from the whole batch.
 `tests/integration/test_hosted_write_order.py` spells out each path's order of writes, and `tests/architecture/test_hosted_boundary.py` keeps the boundary.
 
 ## How it fits together

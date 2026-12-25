@@ -101,11 +101,12 @@ class Requeue:
 
 @dataclass(frozen=True)
 class Rejected:
-    """The candidate failed and is retired: the queue bisects entries, or sends a lone one back, saying why when
-    given."""
+    """The candidate failed, and its pull request and branch are retired: the queue bisects entries, or sends a lone
+    one back, saying why when given, then calls discard, which must be the next write. alone is the candidate's."""
     entries: list
     log: object
     why: str | None = None
+    alone: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,6 +252,7 @@ def read(place):
             or batch.get("branch") != PREFIX + batch["id"]
             or any(not re.fullmatch(r"[0-9a-f]{40}", str(batch.get(key))) for key in ("base", "head"))
             or batch.get("mode") not in ("hosted", "combined")
+            or ("rejected" in batch and (not isinstance(batch["rejected"], dict) or not batch["rejected"].get("log")))
             or not isinstance(batch.get("entries"), list) or not batch["entries"]
             or any(not isinstance(entry, dict) or not entry.get("id") or not entry.get("tip")
                    or not entry.get("pullRequest") for entry in batch["entries"])):
@@ -335,8 +337,9 @@ def publish(round, github, batch):
     return request
 
 
-def cleanup(round, operations, github, batch, request):
-    """Retire the exact batch PR and branch. An external edit or an unexpected merge holds the queue."""
+def withdraw(round, operations, github, batch, request):
+    """Retire the exact batch PR and branch, and keep the journal. An external edit or an unexpected merge holds the
+    queue. Doing it again changes nothing."""
     from .merge_queue import Hold, OWNER, CLEARS
     if not request and batch.get("creating"):
         raise Hold(CLEARS, f"creation of hosted batch {batch['id']} is unverified; wait for GitHub's pull request listing")
@@ -356,6 +359,26 @@ def cleanup(round, operations, github, batch, request):
         if status: raise Hold(CLEARS, f"hosted batch branch cleanup is unverified: {err}")
     if not batch.get("settled") and (batch.get("candidateChecks") or {}).get("verdict") != "failed":
         operations.forget_evidence(batch["entries"])
+
+
+def cleanup(round, operations, github, batch, request):
+    """Retire the batch: its PR and branch, then its journal."""
+    withdraw(round, operations, github, batch, request)
+    journal_path(round).unlink()
+
+
+def reject(round, operations, github, batch, request, entries):
+    """The Rejected outcome of a batch whose journal records its failure (rejected). The journal stands until the
+    queue has settled the entries, so that a worker that dies before then, or a retirement that must be tried again,
+    leaves the failure for the next round instead of a new batch to check (vocaro/queuekeeper#594)."""
+    withdraw(round, operations, github, batch, request)
+    failure = batch["rejected"]
+    return Rejected(entries, Path(failure["log"]), failure.get("why"), bool(batch.get("alone")))
+
+
+def discard(round):
+    """After the queue has settled or split a Rejected's entries: drop the journal of the failed batch. A worker that
+    dies before this finds a lone entry already settled, or splits the same entries again."""
     journal_path(round).unlink()
 
 
@@ -424,14 +447,23 @@ def original_lapse(github, entry, label):
     return f"original pull request {number} {reason}" if reason else None
 
 
+def checks_log(round, batch):
+    return round.logs / f"hosted-{batch['id']}.log"
+
+
 def record_evidence(round, operations, batch, result):
     batch["candidateChecks"] = result.record()
     save(round, batch)
-    log = round.logs / f"hosted-{batch['id']}.log"
+    tell_evidence(round, operations, batch)
+
+
+def tell_evidence(round, operations, batch):
+    """Put the journaled candidateChecks in the batch's log and on its entries."""
+    checks, log = batch["candidateChecks"], checks_log(round, batch)
     with log.open("a") as stream:
-        stream.write(json.dumps({"at": time.time(), **result.record()}) + "\n")
-    operations.record_evidence(batch["entries"], batch["candidateChecks"], batch.get("number"), log,
-                               {"passed": 0, "failed": 1, "waiting": 75}[result.verdict])
+        stream.write(json.dumps({"at": time.time(), **checks}) + "\n")
+    operations.record_evidence(batch["entries"], checks, batch.get("number"), log,
+                               {"passed": 0, "failed": 1, "waiting": 75}[checks["verdict"]])
 
 
 def run_round(round, operations):
@@ -453,9 +485,14 @@ def run_round(round, operations):
                    or any(not entry or entry["state"] not in WAITING for entry in entries))
         lapsed = not changed and (operations.withdraw_lapsed(github, entries)
                                   or operations.original_checks_failed(entries))
-        if changed or lapsed or (request and request.get("state") != "open"):
+        rejected = batch.get("rejected")  # its pull request may be closed already (reject)
+        if changed or lapsed or (request and request.get("state") != "open" and not rejected):
             cleanup(round, operations, github, batch, request)
             return Requeue([entry for entry in entries if entry])
+        if rejected:
+            # The worker that journaled the failure may have died before the entries had its evidence.
+            if rejected["log"] == str(checks_log(round, batch)): tell_evidence(round, operations, batch)
+            return reject(round, operations, github, batch, request, entries)
     else:
         if not selected: return Idle()
         if mode == "local": return Idle()
@@ -494,8 +531,9 @@ def run_round(round, operations):
             raise Hold(CLEARS, f"combined local pre-push hook gave no verdict. See {local.log}" if local.hook
                        else f"combined local validation gave no verdict; see {local.log}")
         if local.outcome == "failed":
-            cleanup(round, operations, github, batch, request)
-            return Rejected(entries, local.log)
+            batch["rejected"] = {"log": str(local.log)}
+            save(round, batch)
+            return reject(round, operations, github, batch, request, entries)
         if local.outcome != "passed":
             raise Hold(CLEARS, "combined local gate did not verify the exact hosted candidate and required isolation")
         batch.update(localPassed=True, gate=local.measured, gateExecution=local.executions)
@@ -507,16 +545,16 @@ def run_round(round, operations):
     if request.get("state") != "open" or remote_head(round, batch) != head:
         raise Hold(OWNER, f"hosted batch {batch['id']} is no longer an open, unchanged candidate")
     result = hosted_validation.validate(round.root, head, required)
+    if result.verdict == "failed":
+        details = ", ".join(f"{check.required.name}: {check.reason}" for check in result.checks
+                            if check.verdict == "failed")
+        # In the same write as the checks (record_evidence), so that no failure is journaled without it.
+        batch["rejected"] = {"log": str(checks_log(round, batch)), "why": f"hosted batch checks failed: {details}"}
     record_evidence(round, operations, batch, result)
     if result.verdict == "waiting":
         details = ", ".join(f"{check.required.name}: {check.reason}" for check in result.checks if check.verdict != "passed")
         raise Hold(CLEARS, f"waiting for hosted batch PR #{batch['number']} at {head[:12]}: {details}")
-    if result.verdict == "failed":
-        log = round.logs / f"hosted-{batch['id']}.log"
-        cleanup(round, operations, github, batch, request)
-        details = ", ".join(f"{check.required.name}: {check.reason}" for check in result.checks
-                            if check.verdict == "failed")
-        return Rejected(entries, log, f"hosted batch checks failed: {details}")
+    if result.verdict == "failed": return reject(round, operations, github, batch, request, entries)
 
     def left():
         return any(not (current := operations.entry(entry["id"])) or current["state"] not in WAITING

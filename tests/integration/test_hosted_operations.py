@@ -169,6 +169,12 @@ class FakeAlone(HostedProject):
                 self.assertEqual([entry["id"] for entry in rejected.entries], [f"e{number}" for number in numbers])
                 self.assertEqual(rejected.why, "hosted batch checks failed: Candidate CI: failure")
                 self.assertTrue(rejected.log.is_file())
+                # The journal stands until the queue has settled, and a restart before that returns the same failure.
+                created, checked = len(self.github.created), len(self.candidate_verdicts)
+                self.assertEqual(self.github.requests[99 + created]["state"], "closed")
+                self.assertEqual(self.drive(inputs), rejected)
+                self.assertEqual((len(self.github.created), len(self.candidate_verdicts)), (created, checked))
+                hosted_batches.discard(inputs)
                 self.assertFalse(hosted_batches.active(inputs))
 
     def test_drift_and_withdrawal_retire_the_candidate_and_requeue(self):
@@ -211,7 +217,9 @@ class FakeAlone(HostedProject):
                     with self.assertRaisesRegex(mq.Hold, expected): self.drive(inputs)
                     hosted_batches.journal_path(inputs).unlink()
                 else:
-                    self.assertIsInstance(self.drive(inputs), expected)
+                    outcome = self.drive(inputs)
+                    self.assertIsInstance(outcome, expected)
+                    if expected is hosted_batches.Rejected: hosted_batches.discard(inputs)
                     self.assertFalse(hosted_batches.active(inputs))
         self.assertEqual(self.github.created, [])
 

@@ -11,7 +11,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "src/python/queuekeeper"
 # What hosted_batches may take from merge_queue: words, constants and Git, nothing that holds or changes the queue.
 FROM_QUEUE = {"Hold", "OWNER", "CLEARS", "MAIN", "WAITING", "LANDED", "git", "text", "fetch_main", "github_repository"}
 # The calls of a round, which the worker never goes to. (active, which reads the journal, takes the queue.)
-ROUND_CALLS = {"Round", "run_round", "retire"}
+ROUND_CALLS = {"Round", "run_round", "retire", "discard"}
 INSTEAD = "add an operation to hosted_batches.Operations, or return an outcome that Worker.hosted_round acts on"
 
 
