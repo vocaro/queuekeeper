@@ -13,7 +13,8 @@ covers how it works inside and how to change it.
   foreground runs, kept app builds, Unity editors
 - [For agents](#for-agents): exit codes, structured results, logs and verification
 - [Watch the queue](#watch-the-queue): the terminal view, notifications and the dashboard
-- [Troubleshooting](#troubleshooting): holds, a stuck queue, checking a project's setup
+- [Troubleshooting](#troubleshooting): holds, a stuck queue, checking a project's setup, renaming a
+  project's folder
 - [Disk space and leftovers](#disk-space-and-leftovers): what `qk disk` finds and deletes
 
 ## Set up
@@ -7677,6 +7678,51 @@ no repair. It skips all of these:
 
 Publication and gate send-backs that include diagnostics keep this report as `setup-doctor-log` and the
 queue report as `queue-doctor-log` in `qk queue result --json`. Read either with `qk queue logs ID --artifact KIND`.
+
+### Renaming or moving a project's folder
+
+A project's linked worktrees, such as the sessions' and the queue's own checkout, each hold a `.git`
+file that names the project's folder. After that folder is renamed or moved, Git finds no repository
+in them: it says `not a git repository`, with `(null)` or the old path. `qk run` can still pass there,
+while `qk land` and `qk queue status` exit 2. To rename the folder:
+
+1. **Let the queue finish.** Run `qk queue close --why "renaming the folder" --for 2h`, then wait until
+   `qk queue status --idle` exits 0 and `qk queue status` shows no worker. A worker that runs during
+   the rename stops and its gate is lost. Its entries, and any others waiting, are kept in the
+   project's `.git` folder and are tested again by the next worker.
+2. **Remove the queue's LaunchAgent**, if it has one, as [Removing the launcher](#removing-the-launcher)
+   shows. It is made for the old path.
+3. **Rename the folder.** Do not run `git worktree prune`: it forgets the worktrees that were inside the
+   folder, and a forgotten one cannot be repaired.
+4. **Repair the links.** Run `qk doctor --check-only` in the renamed folder. It names each worktree with a
+   broken link and the old path it holds, and prints the command that repairs them:
+
+   ```sh
+   git -C ~/Development/new-name worktree repair PATH PATH
+   ```
+
+   Without paths, `git worktree repair` mends only the worktrees that stayed where they were. One that
+   moved too, as each under the project's `.claude/worktrees/` did, needs its present path. Doctor finds
+   those that moved in the same rename. One you moved separately is in its `notes`, as having no
+   folder: give its new path to the same command.
+5. **Run `qk doctor --check-only` again**, which now names none, and `qk queue reopen`. If you removed the LaunchAgent,
+   install it again from the new folder. If `isolation.json` names the project's
+   [isolation requirements](#requiring-a-clean-user-or-vm), change the path there: requirements under
+   the old path no longer apply. Doctor also warns of a `core.hooksPath` that names the old path.
+
+The queue then makes a new checkout under `queuekeeper-workers/NEW-NAME/`, so its next gate builds
+from nothing. The checkouts under `queuekeeper-workers/OLD-NAME/` are no longer used. Once they are
+repaired, and you have kept any results you need from them, remove each with
+`git -C REPOSITORY worktree remove --force --force PATH`, where REPOSITORY is the project, or
+`~/Development/queuekeeper` for the copy of Queuekeeper there. This deletes the ignored files in it too.
+
+- **Queuekeeper repairs its own checkouts.** When the queue's checkout moved along, as when you rename the
+  folder that holds both, its worker links it again and says so in its log. `qk app` does the same for
+  the source it keeps. Each does so only when Git's record of the worktree, its lock and its path prove
+  that it is that checkout, and changes no other worktree. Otherwise the queue holds and names the repair.
+- **A copied project is not a renamed one.** Do not run the repair in a copy while the original is in use: Git
+  would link the original's worktrees to the copy.
+- **A worktree on a volume that is not mounted, or that was deleted**, is only in doctor's `notes`.
 
 ### Disk space
 

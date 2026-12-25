@@ -166,6 +166,27 @@ class Fixture(unittest.TestCase):
 
 
 class Keeping(Fixture):
+    def test_a_renamed_project_links_its_source_again_and_builds_there(self):
+        """vocaro/queuekeeper#675: every later keep failed in the source worktree with "not a git repository"."""
+        self.assertEqual(self.keep(), 0, self.said)
+        old, self.root = self.root, self.root.rename(self.temp / "Renamed")
+        self.addCleanup(lambda: subprocess.run(["git", "-C", str(self.root), "worktree", "remove", "--force", "--force",
+                                                str(self.store.source)], capture_output=True))
+        head = self.commit("second")
+        self.assertEqual(self.keep(commit=head, after=True), 0, self.said)
+        self.assertEqual([kept["commit"] for kept in self.store.kept("mac")][0], head)
+        self.assertIn(f"linked {self.store.source} to {self.root} again: it named {old}/.git/worktrees/", "\n".join(self.said))
+
+    def test_a_source_not_proven_the_stores_fails_with_the_cause_and_the_repair(self):
+        self.assertEqual(self.keep(), 0, self.said)
+        git(self.root, "worktree", "unlock", str(self.store.source))
+        self.root = self.root.rename(self.temp / "Renamed")
+        self.addCleanup(lambda: subprocess.run(["git", "-C", str(self.root), "worktree", "remove", "--force", "--force",
+                                                str(self.store.source)], capture_output=True))
+        app_builds.ensure_source(self.root, self.store)
+        with self.assertRaisesRegex(app_builds.Failed, "which does not exist, as after the project's folder was renamed"):
+            app_builds.git(self.store.source, "rev-parse", "HEAD")
+
     def test_a_landed_commit_is_built_in_the_stores_own_locked_worktree_and_kept(self):
         head = git(self.root, "rev-parse", "HEAD")
         self.assertEqual(self.keep(commit=head, after=True), 0, self.said)

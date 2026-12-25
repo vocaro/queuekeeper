@@ -60,6 +60,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/agent_setup.py`, `agent_hooks.py` | `qk agents`, which tells a project's agents how their work reaches main, through the queue or a pull request, and the Claude Code hooks it installs (`qk hook`) |
 | `src/python/queuekeeper/pull_requests.py` | `qk pr check`, which runs lanes on a GitHub pull request merged with its base and posts each result as a `queuekeeper/LANE` commit status through `gh` |
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
+| `src/python/queuekeeper/worktree_links.py` | What a renamed or moved folder does to the links between worktrees and their repository: `qk doctor`'s findings, and the repair of Queuekeeper's own checkouts |
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac, and the commands that read its logs and print them |
 | `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions log` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
 | `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: surveys, offers and dispatch |
@@ -1764,6 +1765,13 @@ gate's log when the lane ends.
   once its HEAD is landed and, unless it is the path being placed, its administrative folder has
   stood unchanged for `SETTLED` seconds: `git worktree move` renames a folder before it rewrites
   the registration. `qk queue reclaim` runs the same for both reasons in its own repository.
+  A registration whose folder moved with its repository in one rename is kept, since forgetting it
+  would leave nothing to repair.
+- First of all, `Worker.place` links its checkout again when a renamed folder broke its link
+  (`worktree_links.relink`, vocaro/queuekeeper#675). The missing folder its `.git` file names must carry
+  the name of a registration locked with exactly the queue's reason, and that registration must name
+  the checkout's path, or one rename must account for both changes. It writes the two link files itself:
+  `git worktree repair PATH` also rewrites the link of every other worktree the repository lists.
 - `qk land --wait` and `qk queue reclaim` delete a landed entry's local branch only by
   `landed_cleanup`'s rule: the queue's newest entry from it landed and `origin/main` holds that
   landing, its tip is the one queued or every commit of it has an equal patch on `origin/main`,

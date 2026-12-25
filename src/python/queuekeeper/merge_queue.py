@@ -68,7 +68,7 @@ from .failure_evidence import Evidence
 from . import function_map, isolated_execution, isolation, isolation_receipts, lane_width
 from . import packaged, postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
-    stopped_lane, worktree_ownership
+    stopped_lane, worktree_links, worktree_ownership
 from . import config as configuration
 from .config import PULL_REQUEST_QUEUE
 from .config import DOCS, IMPLICIT_DOCS, NOT_PREFLIGHT, PREFLIGHT_LIMIT, QUICK_LIMIT, quick, quick_check, \
@@ -745,7 +745,14 @@ def worded(kind, cause):
 
 def failure(done, arguments, tries=1):
     return (f"`git {shlex.join(arguments)}` exited {done.returncode}{f' {tries} times' if tries > 1 else ''}: "
-            f"{done.stderr.strip() or 'no output'}")
+            f"{done.stderr.strip() or 'no output'}{unlinked(done)}")
+
+
+def unlinked(done):
+    """What to add to Git's failure in a checkout whose link to its repository is broken (worktree_links.hint), as
+    renaming the project's folder leaves it: Git's own words name neither cause nor repair."""
+    words = list(done.args) if isinstance(done.args, (list, tuple)) else []
+    return worktree_links.hint(words[words.index("-C") + 1], done.stderr) if "-C" in words[:-1] else ""
 
 
 def checked(done, arguments, tries=1):
@@ -5673,14 +5680,18 @@ class Worker:
         ignored inputs its lanes provisioned, when no process uses it: this worker holds the queue, so no gate
         of its own runs there, and a process that does, a lane an earlier worker left running among them, keeps
         it where it is. Then path is made afresh, and old stays, locked as retired, for `qk disk` to list.
-        First, each registration of repository locked with reason whose folder has gone is forgotten once its HEAD is
+        First, a checkout at path whose link a renamed folder broke is linked again, when it is proven to be this one
+        (relink). Then each registration of repository locked with reason whose folder has gone is forgotten once its HEAD is
         landed (forget_gone): another queue's, from a temporary folder since deleted, or this one's own, which was
         listed and so never made again (vocaro/queuekeeper#356)."""
+        self.relink(repository, path, reason)
         self.forget_gone(repository, path, reason)
         listed = text(repository, "worktree", "list", "--porcelain").splitlines()
         if f"worktree {path}" in listed: return
         if path.exists():
-            raise Hold(SESSION, f"{path} exists and is no worktree of {repository}: move it")
+            why = worktree_links.explain(path)
+            raise Hold(SESSION, f"{path} exists and is no worktree of {repository}: "
+                       + (f"{why}, or move it aside for the queue to make it again" if why else "move it"))
         path.parent.mkdir(parents=True, exist_ok=True)
         if f"worktree {old}" in listed:
             why = self.move(repository, old, path)
@@ -5691,6 +5702,19 @@ class Worker:
             git(repository, "worktree", "lock", "--reason", f"{disk.RETIRED}: replaced by {path}", str(old), hooks=False)
         git(repository, "worktree", "add", "--detach", "--lock", "--reason", reason, str(path), start, hooks=False,
             check=True)
+
+    def relink(self, repository, path, reason):
+        """Link the checkout at path to repository again when renaming a folder broke its link and it is proven to be
+        the one this queue keeps there (worktree_links.relink), saying so (vocaro/queuekeeper#675). Otherwise nothing
+        changes, and what uses the checkout next says what is wrong with it."""
+        if worktree_links.stale(path) is None: return
+        try:
+            common = text(repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            before = worktree_links.relink(common, path, reason)
+        except (OSError, ValueError) as error:
+            self.say(f"could not link {path} to {repository} again: {error}")
+            return
+        if before: self.say(f"linked {path} to {repository} again: it named {before}, which a renamed or moved folder left behind")
 
     def forget_gone(self, repository, path, reason):
         """Forget the registrations of repository locked with reason whose folders have gone (worktree_ownership.
