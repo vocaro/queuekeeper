@@ -2082,6 +2082,8 @@ run unmeasured with or without `-v`. Under another runner, such as a bare `pytho
 pytest, a printed line is read as that runner's own. For `cargo test`, each test binary's `test result:` line counts,
 documentation tests among them: its passed and failed tests are executed, its ignored tests are
 skipped, and tests a name filter left out count for neither. `cargo nextest` output is not read.
+A Swift Testing skip or cancellation is read from the first line of its reason, so a reason of several lines counts
+as one skip and leaves the run unmeasured when it begins `Unmeasured:`. That word on a later line alone does not.
 A test runner that writes [lane-result records](developer_guide.md#the-lane-result-record) is read
 from them instead for what it ran, whatever its log says of the same tests. Queuekeeper ships a
 reporter that writes them for [Node's own test runner](#a-node-test-lane). A record of the lane's
@@ -2175,6 +2177,24 @@ correction. Queuekeeper keeps both original receipts and writes a separate audit
 their snapshots, hashes and the reason. The next whole gate checks the corrected count for that
 member on that Mac. A further shortfall still fails. A newer eligible group receipt takes
 precedence through the normal history lookup.
+
+#### A count every pass had too high
+
+When Queuekeeper itself starts counting a skip it used to miss, every pass the lane has kept is too high by the
+same number, so the lane's next whole run can fall short though no test was removed. In the merge queue
+that sends back entries that did nothing wrong. A Mac whose own last pass is older than another Mac's is excused, as
+[above](#test-counts); the Mac with the newest pass, or the only one, is not. This happens to a lane with Swift Testing tests that are skipped
+with a reason of several lines, which used to count as executed (vocaro/queuekeeper#674). To settle it, first
+upgrade Queuekeeper on every Mac that runs the lane, since a pass by an older one keeps the higher count. Then:
+
+1. In the failed run's log, count the lines such as `➜ Test NAME skipped: "...` whose reason does not end on that
+   line. The run must fall short by exactly that many. If it falls short by more, find what else stopped running.
+2. Land a commit with a `Tests-Removed: LANE` trailer whose message says that the tests are skipped, not removed.
+   One such commit settles every Mac, and each Mac's next whole pass on `main` becomes its baseline. A lane
+   with `"exactTests": true` needs its `minimumTests` lowered instead.
+
+[Retiring the baseline](#retiring-an-inflated-baseline) fits only a lane with one or two kept passes: it uncovers
+the pass below, which is as much too high.
 
 #### Retiring an inflated baseline
 

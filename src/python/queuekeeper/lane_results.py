@@ -30,10 +30,13 @@ GROUP_TAIL = re.compile(r"^((?:FAIL|UNMEASURED|NOT RUN) [^\n]+ \(\d+s, status -?
 # Swift Testing's total counts a test it skipped or that canceled itself, and names neither: each
 # has a line of its own instead (Swift 6.4, October 2026). A case of a parameterized test that canceled
 # itself has none, and is printed as passed: qk xctest's Apple plugin writes its test such a line from the
-# event stream (xctest_shards.canceled_cases, vocaro/queuekeeper#312).
+# event stream (xctest_shards.canceled_cases, vocaro/queuekeeper#312). A reason is printed as written, its line
+# breaks and quotation marks among it, and other output can come between its lines, so nothing says where one ends.
+# Its first line alone is therefore read, which says that the test skipped and how its reason begins: no match runs
+# on over a result printed after it (Swift 6.4.4, 2026-12-24, vocaro/queuekeeper#674).
 SWIFT_TESTING_RUN = re.compile(r"Test run with (\d+) tests?(?: in \d+ suites?)? (?:passed|failed)")
 SWIFT_TESTING_SKIP = re.compile(r'^\S+ Test (?P<test>\S.*?) '
-                                r'(?:skipped(?:\.|: "(?P<reason>.*)")?|(?P<cancellation>was cancelled after [^\n]*))$',
+                                r'(?:skipped(?:\.|: "(?P<reason>.*?)"?)?|(?P<cancellation>was cancelled after [^\n]*))$',
                                 re.M)
 XCTEST_SKIP_DETAILS = re.compile(r"^\S.*?: (?P<test>-\[[^\]\n]+\]) : Test skipped(?: - (?P<reason>.*))?$", re.M)
 UNITTEST_SKIP_DETAILS = re.compile(r"^\S+ \((?P<test>[^)\n]+)\) \.\.\. skipped (?P<reason>['\"].*['\"])$", re.M)
@@ -287,21 +290,22 @@ OUT_OF_SPACE = "queuekeeper: out of disk space: "
 # its `not run on` line carries into the merge queue's hold (merge_queue.Worker.no_verdict_cause).
 SHORT_OF_SPACE = "is short of disk space"
 
-# A test the host left unmeasured skips (XCTest, unittest) or cancels itself (Swift Testing) with a
-# reason that begins "Unmeasured:", and swift test and xcodebuild still exit 0. unittest prints the
-# reason only when verbose. pytest prints it in its short summary under -rs (or -ra, -rA), folding
-# the skips that share a file, line and reason into one line that names no test,
+# A test the host left unmeasured skips, or cancels itself (Swift Testing), with a reason that begins
+# "Unmeasured:", and swift test and xcodebuild still exit 0. XCTest and Swift Testing print a reason of several
+# lines as it is, so only the line it begins on is read (SWIFT_TESTING_SKIP). unittest prints the reason only when
+# verbose, as Python's repr: on one line, in double quotes when it holds an apostrophe. pytest prints it in its
+# short summary under -rs (or -ra, -rA), folding the skips that share a file, line and reason into one line that names no test,
 # SKIPPED [2] tests/test_x.py:15: Unmeasured: ..., unless --no-fold-skipped gives each its own:
 # SKIPPED tests/test_x.py::test_y[1] - Skipped: Unmeasured: ... (pytest 8.4.2, with and without
 # pytest-xdist 3.8.0, November 2026). Its -v lines truncate the reason, and under xdist omit it.
-UNMEASURED_TEST = re.compile(r"^.*:\d+: -\[[^\]\n]+\] : Test skipped - Unmeasured: .*$"
+UNMEASURED_TEST = re.compile(r"^.*:\d+: -\[[^\]\n]+\] : Test skipped - Unmeasured:.*$"
                              # qk simulator-tests' line for one a result bundle records: DEVICE: -[TEST] : ...
-                             r"|^\S+: -\[[^\]\n]+\] : Test skipped - Unmeasured: .*$"
-                             r"|^\S+ Test .* was cancelled after [^:\n]*: \"Unmeasured: .*\"$"
-                             r"|^.* \.\.\. skipped 'Unmeasured: .*'$"
-                             r"|^[ \t]*SKIPPED \S+::.*? - (?:Skipped: )?Unmeasured: .*$"
+                             r"|^\S+: -\[[^\]\n]+\] : Test skipped - Unmeasured:.*$"
+                             r"|^\S+ Test .* (?:skipped|was cancelled after [^:\n]{0,200}): \"Unmeasured:.*$"
+                             r"|^.* \.\.\. skipped (?:'Unmeasured:.*'|\"Unmeasured:.*\")$"
+                             r"|^[ \t]*SKIPPED \S+::.*? - (?:Skipped: )?Unmeasured:.*$"
                              # A folded line still makes the run unmeasured, though it names no test.
-                             r"|^[ \t]*SKIPPED \[\d+\] [^\n]*?: Unmeasured: .*$", re.M)
+                             r"|^[ \t]*SKIPPED \[\d+\] [^\n]*?: Unmeasured:.*$", re.M)
 
 
 # A project's own account of what it could not measure, for a run that ends unmeasured with no test its log reports so,

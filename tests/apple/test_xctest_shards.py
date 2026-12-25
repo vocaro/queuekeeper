@@ -584,6 +584,51 @@ class CanceledCaseTests(unittest.TestCase):
                          {"Alpha.SuiteA/one()": "canceled", "Alpha.SuiteA/two()": "passed"})
 
 
+class ReasonOfSeveralLinesTests(unittest.TestCase):
+    """Skips and cancellations whose reasons span lines, as a real swift test run printed them
+    (vocaro/queuekeeper#674)."""
+    FIXTURE = Path(__file__).resolve().parent / "fixtures/SwiftTestingReasons"
+    run_eng, calls = RunnerTests.run_eng, RunnerTests.calls
+    setUp = SplitSwiftTestingTests.setUp
+    SUITES = SplitSwiftTestingTests.SUITES
+
+    def captured(self): return [(self.FIXTURE / name).read_text() for name in ("console.log", "events.jsonl")]
+
+    def test_the_captured_console_counts_each_once_and_reads_the_results_after_them(self):
+        console, _ = self.captured()
+        # Of eight tests one was canceled and three were skipped; the canceled case is in the stream alone.
+        self.assertEqual(lane_results.counted(console), (8, 4))
+        self.assertEqual(lane_results.unmeasured_tests(console), [
+            '➜ Test cancels() was cancelled after 0.001 seconds: "Unmeasured: the host was busy',
+            '➜ Test "a "shown" name" skipped: "Unmeasured: skipped by a trait'])
+
+    def test_a_canceled_cases_reason_is_put_on_one_line(self):
+        console, events = self.captured()
+        [line, case] = xctest_shards.canceled_cases(events)
+        self.assertRegex(line, r'^➜ Test cases\(n:\) was cancelled after \S+ seconds in 1 of its 2 test cases: '
+                               r'"Unmeasured: one case second line"$')
+        self.assertEqual(case, "    ➜ Test case passing 1 argument n → 2 to cases(n:) was cancelled: "
+                               '"Unmeasured: one case second line"')
+        log = f"{console}{line}\n{case}\n"
+        self.assertEqual(lane_results.counted(log), (8, 5))
+        self.assertEqual(len(lane_results.unmeasured_tests(log)), 3)
+
+    def test_a_canceled_case_whose_reason_spans_lines_leaves_the_run_unmeasured(self):
+        reason = "Unmeasured: the planted wait\n➜ Test ghost() skipped.\nsecond line"
+        status, output = self.run_eng("--skip-build", "--split-swift-testing", "--filter", "SuiteB",
+                                      FAKE_CANCEL_CASE="three", FAKE_CANCEL_REASON=reason)
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertEqual(lane_results.counted(output), (1, 1))
+        self.assertIn("UNMEASURED: 1 tests the host decided", output)
+
+    def test_a_line_lost_or_parted_by_other_output_is_put_back_only_when_its_first_is_missing(self):
+        console, events = self.captured()
+        self.assertEqual(xctest_shards.lost_lines(console, events), [])
+        self.assertEqual(xctest_shards.lost_lines(console.replace("planned\n", "planned\nother output\n"), events), [])
+        lost = '➜ Test skips() skipped: "planned\nsecond line"'
+        self.assertEqual(xctest_shards.lost_lines(console.replace(lost + "\n", ""), events), [lost])
+
+
 class LostLineTests(unittest.TestCase):
     """Lines that swift test dropped from its console output, put back from the event stream (vocaro/queuekeeper#643)."""
     run_eng, calls = RunnerTests.run_eng, RunnerTests.calls

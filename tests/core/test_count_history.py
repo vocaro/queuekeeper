@@ -315,6 +315,38 @@ class CountHistoryTests(unittest.TestCase):
         self.keep(acknowledged, 25)
         self.assertIsNotNone(self.run_at(self.commit(), 20)[0])
 
+    def test_one_trailer_settles_a_count_that_every_kept_pass_has_too_high(self):
+        # A skip whose reason spans lines counted as executed in every pass until it was read (vocaro/queuekeeper#674):
+        # retiring the newest leaves the one below it, which is as wrong, and one trailer covers them all.
+        first, second = self.commit(), self.commit()
+        for commit in (first, second): self.keep(commit, 30, skipped=1)
+        git(self.root, "update-ref", "refs/remotes/origin/main", second)
+        self.assertIn("1 fewer than the 30", self.run_at(self.commit(), 29, skipped=2)[0])
+        path, record = count_history.retirement_plan(self.root, self.store, "gate", second, "mac-a", HERE, "Reviewed")
+        self.assertEqual((record["following"]["revision"], record["following"]["executed"]), (first, 30))
+        count_history.record_retirement(path, record)
+        self.assertIn("1 fewer than the 30", self.run_at(self.commit(), 29, skipped=2)[0])
+        settled = self.commit("Count the skips\n\nTests-Removed: gate")
+        self.assertIsNone(self.run_at(settled, 29, skipped=2)[0])
+        # Once landed, that pass is the baseline, so a test lost after it is caught.
+        self.keep(settled, 29, skipped=2)
+        git(self.root, "update-ref", "refs/remotes/origin/main", settled)
+        self.assertIn("1 fewer than the 29", self.run_at(self.commit(), 28, skipped=2)[0])
+
+    def test_a_skip_no_longer_counted_as_executed_is_excused_by_another_macs_later_pass(self):
+        # The tests selected, executed plus skipped, stay the same, so such a pass explains the fall and no larger one.
+        first, second, third = self.commit(), self.commit(), self.commit()
+        self.keep(first, 30, mac="mac-b", skipped=1)
+        self.keep(second, 30, skipped=1)
+        self.keep(third, 30, mac="mac-b", skipped=1)
+        head = self.commit()
+        why, said = self.run_at(head, 29, skipped=2)
+        self.assertIsNone(why)
+        self.assertIn("which main's own count explains", said[0])
+        self.assertIn("2 fewer than the 30", self.run_at(head, 28, skipped=2)[0])
+        # The Mac with the newest pass has no later one to explain it.
+        self.assertIn("1 fewer than the 30", self.run_at(head, 29, mac="mac-b", skipped=2)[0])
+
     def test_a_tests_removed_line_outside_the_trailer_block_is_named_and_still_counts_for_nothing(self):
         """vocaro/queuekeeper#389: a blank line before Co-Authored-By left the line out of Git's trailers."""
         first = self.commit()

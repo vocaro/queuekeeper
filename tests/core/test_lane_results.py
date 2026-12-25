@@ -1,6 +1,7 @@
 """The lane-result vocabulary: the tests a log counts as run, skipped and unmeasured."""
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
@@ -143,6 +144,70 @@ class LaneResultTests(unittest.TestCase):
         log = "\n".join([*measured, xctest, swift_testing, python, xctest]) + "\n"
         self.assertEqual(lane_results.unmeasured_tests(log), [xctest, swift_testing, python])
         self.assertEqual(lane_results.unmeasured_tests("\n".join(measured)), [])
+
+    # Lines a real `swift test` printed for reasons of several lines (Swift 6.4.4, testing library 2503, 2026-12-24;
+    # vocaro/queuekeeper#674): the test, then what it printed. The reason is raw, with nothing to mark its end.
+    SEVERAL_LINES = {
+        "skipsOnTwoLines()": '➜ Test skipsOnTwoLines() skipped: "planned\nsecond line"\n',
+        "skipsWithQuotes()": '➜ Test skipsWithQuotes() skipped: "one "quoted" word\nand "another"\n\nafter an empty line"\n',
+        "skipsWithAQuoteAtALinesEnd()": '➜ Test skipsWithAQuoteAtALinesEnd() skipped: "ends a line with a quote "here"\n'
+                                        'and goes on"\n',
+        '"a "shown" name" (aka \'named()\')': '➜ Test "a "shown" name" (aka \'named()\') skipped: "named\nsecond line"\n',
+        "skipsWithTrailingBreak()": '➜ Test skipsWithTrailingBreak() skipped: "ends with a line break\n"\n',
+        "cancelsOnTwoLines()": '➜ Test cancelsOnTwoLines() was cancelled after 0.001 seconds: "the window closed\n'
+                               'second line"\n',
+        "cancelsUnmeasured()": '➜ Test cancelsUnmeasured() was cancelled after 0.001 seconds: "Unmeasured: the host was busy\n'
+                               'load 40\n"quoted" end"\n',
+        "cancelsUnmeasuredLater()": '➜ Test cancelsUnmeasuredLater() was cancelled after 0.001 seconds: "the host was busy\n'
+                                    'Unmeasured: load 40"\n'}
+
+    def test_a_swift_testing_reason_of_several_lines_is_one_skip_and_hides_nothing_after_it(self):
+        after = ("✔ Test passes() passed after 0.001 seconds.\n"
+                 "✘ Test fails() failed after 0.001 seconds with 1 issue.\n"
+                 '➜ Test skipsOnOneLine() skipped: "one line"\n'
+                 "✘ Test run with 4 tests in 1 suite failed after 0.003 seconds with 1 issue.\n")
+        for test, printed in self.SEVERAL_LINES.items():
+            # Other tests' output can come between a reason's lines, and the log can end within one.
+            opening, rest = printed.split("\n", 1)
+            for log in (printed + after, f"{opening}\nother output 3\n{rest}{after}", f"{after}{opening}\n"):
+                with self.subTest(log):
+                    self.assertEqual(lane_results.counted(log), (4, 2))
+                    self.assertEqual(len(lane_results.canceled_tests(log)), 2)
+                    self.assertEqual({entry["test"] for entry in lane_results.skip_evidence(log, 2)["skips"]},
+                                     {test, "skipsOnOneLine()"})
+                    # Only a reason that begins with the word says that the host decided the test.
+                    self.assertEqual(lane_results.unmeasured_tests(log),
+                                     [opening] if test == "cancelsUnmeasured()" else [])
+
+    def test_a_reasons_line_that_looks_like_a_result_never_hides_a_real_one(self):
+        # From the same run. Nothing tells such a line from another test's, so each is read as it looks.
+        log = ('➜ Test skipsWithResultLines() skipped: "looks like results\n✔ Test other() passed after 0.001 seconds.\n'
+               '➜ Test ghost() skipped: "not real"\n'
+               '➜ Test cancels() was cancelled after 0.001 seconds: "Unmeasured: together\nsecond line"\n'
+               "✔ Test run with 5 tests in 1 suite passed after 0.003 seconds.\n")
+        self.assertEqual(lane_results.counted(log), (5, 3))
+        self.assertEqual(len(lane_results.unmeasured_tests(log)), 1)
+
+    def test_a_reason_that_begins_unmeasured_is_read_however_it_goes_on(self):
+        lines = ['➜ Test a() was cancelled after 0.001 seconds: "Unmeasured:',
+                 '➜ Test a() skipped: "Unmeasured: skipped by a trait',
+                 '➜ Test a() skipped: "Unmeasured: skipped by a trait"',
+                 "/p/T.swift:6: -[M.C testA] : Test skipped - Unmeasured:",
+                 # Python 3.14's repr of a reason with a line break, and of one with an apostrophe.
+                 r"test_a (m.C.test_a) ... skipped 'Unmeasured:\nsecond'",
+                 """test_a (m.C.test_a) ... skipped "Unmeasured: the host wasn't ready" """.strip()]
+        for line in lines:
+            with self.subTest(line):
+                self.assertEqual(lane_results.unmeasured_tests(f"{line}\nsecond line\n"), [line])
+
+    def test_reading_reasons_stays_fast_on_a_large_log(self):
+        # Patterns that looked for a reason's end, or went back over a long line, would take minutes on these.
+        cancels = "➜ Test " + "a was cancelled after " * 20_000 + "\n"
+        unclosed = '➜ Test a() skipped: "opens\n' + 'a line of "output"\n' * 200_000
+        began = time.process_time()
+        lane_results.unmeasured_tests(cancels + unclosed)
+        self.assertEqual(lane_results.counted(f"{unclosed}✔ Test run with 2 tests in 1 suite passed after 1 seconds.\n"), (2, 1))
+        self.assertLess(time.process_time() - began, 10)
 
     def test_a_line_that_begins_unmeasured_is_the_projects_own_reason(self):
         # As example-project's gate said on 2026-11-12, had it begun its line so (vocaro/queuekeeper#30).
