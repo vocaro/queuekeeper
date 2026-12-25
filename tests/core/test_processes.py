@@ -876,7 +876,9 @@ class ProcessTests(unittest.TestCase):
                 progress["due"] = True
             return current
         def recorded(pid, number):
-            if pid in births:
+            # Signal 0 only asks whether the owner runs, as reading its birth does when it is first sampled
+            # (processes.Sightings.note): that is no stop.
+            if pid in births and number:
                 if number == signal.SIGTERM: moments.setdefault("term", time.monotonic())
                 sent.append(number)
             kill(pid, number)
