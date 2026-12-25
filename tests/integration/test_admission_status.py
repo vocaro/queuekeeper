@@ -825,7 +825,11 @@ class WaiterTests(Namespace):
         offered.attempt.side_effect = remote.Busy("remote slots busy")
         offered.declined.return_value = "remote slots busy"
         offered.unreached.return_value = set()
-        def withdraw_between_offers(_seconds):
+        real_sleep = time.sleep
+        def withdraw_between_offers(seconds):
+            # The patch reaches every sleep in the process. subprocess's own, as it waits for a command that the reading
+            # below runs, must not withdraw the request before that reading is taken (vocaro/queuekeeper#680).
+            if seconds != remote.OVERFLOW_WAIT: return real_sleep(seconds)
             waiter, = self.read()["waiters"]
             self.assertFalse(waiter["holdsBack"])
             self.assertTrue(waiter["withdrawable"])
