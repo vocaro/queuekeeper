@@ -790,6 +790,15 @@ class Panels(Fixture):
         self.assertEqual(found["error"], "no slot directory")
         self.assertEqual(len(found["hosts"]), 2)
 
+    def test_a_paused_macs_card_tells_an_offline_mac_from_a_lost_one(self):
+        for state, said, standing, badge, faded in (("offline", "Offline · paused", "offline", None, True),
+                                                    ("unknown", "Paused · not read", "bad", "bad", True),
+                                                    ("observed", "Paused", "good", "good", False)):
+            with self.subTest(state=state):
+                card = farm.host_words(farm.host({"name": "build", "role": "build", "state": state, "paused": True,
+                                                  "standing": standing, "reasons": ["build did not answer"]}), None)
+                self.assertEqual((card["stateSaid"], card["icon"]["badge"], card["icon"]["faded"]), (said, badge, faded))
+
     def test_the_farm_is_read_at_most_once_while_a_reading_is_fresh(self):
         count = []
         with patch.object(sources, "read_macs", lambda: views.macs(lambda: count.append(1) or HOSTS, lambda: dict(LOADS))):

@@ -1863,13 +1863,37 @@ class CommandTests(unittest.TestCase):
             self.assertTrue(any("Waiting lane: heavy" in line for line in lines))
             self.assertFalse(any("not configured" in line for line in lines))
 
-    def test_paused_mac_that_cannot_be_read_is_unknown_and_keeps_legacy_pause_reason(self):
+    def test_paused_mac_that_is_away_is_offline_and_one_in_service_is_a_loss(self):
+        """The same failure to reach a Mac, by its pause alone (remote.offline)."""
+        def unreachable(*_):
+            raise remote.Unreachable("worker did not answer", "wake it")
+        for state, status, read in (("paused", 0, "offline"), ("active", 1, "unknown")):
+            mac = {**farm_fixture.mac("worker", state=state), **({"pausedBecause": "moving it"} if state == "paused" else {})}
+            with self.subTest(state=state), patch("queuekeeper.farm.read", return_value=[mac]), \
+                    patch.object(offload_host, "admissions_now", side_effect=self.reading), \
+                    patch.object(remote, "admissions_there", side_effect=unreachable), \
+                    patch.object(remote, "connection", return_value={"unresolved": "no such name"}), \
+                    patch.object(remote, "local_network_lost", return_value=None), \
+                    patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
+                out, lines = [], []
+                self.assertEqual(resources.now_main(["--json"], out=out.append), status)
+                there = json.loads(out[0])["hosts"][1]
+                self.assertEqual((there["state"], there["holders"], there["waiters"]), (read, None, None))
+                self.assertEqual(resources.now_main([], out=lines.append), status)
+                said = next(line for line in lines if line.startswith("worker"))
+                if state == "paused":
+                    self.assertEqual(said, "worker (paused: moving it; who paused it and when were not recorded): offline: "
+                                           "worker did not answer; once it is back, `qk farm resume worker`")
+                else: self.assertEqual(said, "worker: unknown: worker did not answer; to fix it, wake it")
+
+    def test_paused_mac_that_is_there_but_cannot_be_read_is_unknown_and_keeps_legacy_pause_reason(self):
         mac = {**farm_fixture.mac("worker", state="paused"), "pausedBecause": "maintenance"}
         def unreachable(*_):
             raise remote.Unreachable("worker did not answer", "wake it")
         with patch("queuekeeper.farm.read", return_value=[mac]), \
                 patch.object(offload_host, "admissions_now", side_effect=self.reading), \
                 patch.object(remote, "admissions_there", side_effect=unreachable), \
+                patch.object(remote, "connection", return_value={"addresses": [{"outcome": "connected"}]}), \
                 patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
             out = []
             self.assertEqual(resources.now_main(["--json"], out=out.append), 1)
@@ -1879,7 +1903,8 @@ class CommandTests(unittest.TestCase):
             lines = []
             self.assertEqual(resources.now_main([], out=lines.append), 1)
             self.assertIn("worker (paused: maintenance; who paused it and when were not recorded): "
-                          "unknown: worker did not answer; to fix it, wake it", lines)
+                          "unknown: worker did not answer; to fix it, wake it; something there still answers on its "
+                          "ssh port, so it is not off", lines)
 
     def test_no_farm_mac_configured_is_no_failure_and_here_reads_this_mac_alone(self):
         asked = []

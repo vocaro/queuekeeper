@@ -51,7 +51,7 @@ def macs(read=None, read_conditions=None, *, previous=None, now=None):
     (merge_queue.admission_slug), and each waiter the brief of why it waits
     (resources.waiting_brief). condition is what admission judges it by
     (host_health.condition: CPU busy share and limit, load, memory, screen, health, shortage, hardware), or None when
-    not read; standing is good, warning or bad (host_health.standing); holdingBack lists what holds work back there,
+    not read; standing is good, warning, bad or offline (host_health.standing); holdingBack lists what holds work back there,
     each of cpu, memory, shortage and screen (host_health.holding_back); overLimit says whether its CPU is at or over
     the busy share at which admission opens no slot (host_health.over_limit). Beside them: error, why the admission
     reading failed; conditions, each Mac's condition by role, as the health signs read them (readings.for_health);
@@ -102,7 +102,7 @@ def macs(read=None, read_conditions=None, *, previous=None, now=None):
     if any(host.get("paused") for host in hosts):
         hosts = [host for host in hosts if host.get("state") != "notConfigured"]
     return {"schemaVersion": SCHEMA, "error": error, "read": reading is not None, "hosts": hosts, "conditions": conditions,
-            "unread": [found["name"] for found in hosts if found.get("state") not in ("observed", "notConfigured")],
+            "unread": [found["name"] for found in hosts if found.get("state") not in ("observed", "notConfigured", "offline")],
             "heldBack": {found["name"]: found["holdingBack"] for found in hosts if found["holdingBack"]}}
 
 

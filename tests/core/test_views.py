@@ -252,6 +252,15 @@ class Environments(unittest.TestCase):
         hostile["environmentInventory"]["registrations"][0]["profile"] = "<script>"
         self.assertEqual(self.answer([hostile], previous=[])["hosts"][0]["environmentView"]["state"], "unknown")
 
+    def test_an_offline_mac_is_neither_unread_nor_bad_and_a_lost_one_is_both(self):
+        host = {key: value for key, value in vm_host().items() if key != "environmentInventory"}
+        kept = views.environment_hosts(self.answer([vm_host()], previous=[]))
+        for state, unread, standing in (("offline", [], "offline"), ("unknown", [host["name"]], "bad")):
+            found = self.answer([{**host, "state": state, "paused": True}], previous=kept)
+            self.assertEqual((found["unread"], found["hosts"][0]["standing"]), (unread, standing))
+            # Its guests stay the last known ones, never released by its absence.
+            self.assertEqual(found["hosts"][0]["environmentView"]["state"], "stale")
+
     def test_paused_parent_and_environment_only_reading(self):
         mac = {"name": "worker", "ssh": "worker", "id": "Worker-UUID", "state": "paused"}
         def survey(remote):
