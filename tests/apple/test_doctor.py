@@ -1,6 +1,7 @@
 """What the Apple plugin warns of in `qk doctor` from a project's lanes alone."""
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
@@ -35,9 +36,33 @@ class UndeletedSimulators(unittest.TestCase):
                 for part in (udid, "deletion failed 3 times", "it occupies 2.0 GiB", f"--pool Example prune {udid}`"):
                     self.assertIn(part, text)
             self.assertEqual(doctor.undeleted_simulators({}), [])
-            calls.clear()
+            self.assertEqual(len(calls), 1)
             record = {"devices": {"Example Phone 2": {"device": member, "state": "released"}}}
-            self.assertEqual((doctor.undeleted_simulators({"simulatorPool": "Example"}), calls), ([], []))
+            self.assertEqual(doctor.undeleted_simulators({"simulatorPool": "Example"}), [])
+
+    def test_a_member_marked_deleted_with_no_failure_on_record_is_warned_of_once(self):
+        # vocaro/queuekeeper#669: two members that never booted again went unreported.
+        marked, recorded, sound = (f"{digit * 8}-2222-3333-4444-555555555555" for digit in "123")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        devices = []
+        for number, udid in enumerate((marked, recorded, sound), 1):
+            data = Path(directory.name) / udid / "data"
+            data.mkdir(parents=True)
+            (data.parent / "device.plist").write_bytes(plistlib.dumps({"UDID": udid, "isDeleted": udid != sound}))
+            devices.append({"udid": udid, "name": f"Example Phone {number}", "dataPath": str(data),
+                            "dataPathSize": 2 * 1024 ** 3})
+        listing = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": devices}}
+        record = {"devices": {"Example Phone 2": {"device": recorded, "state": "released", "deletionFailed": {
+            "at": "2026-12-24T10:21:47+00:00", "count": 1, "error": "Operation not permitted", "refused": True}}}}
+        with mock.patch.object(doctor.simulator_pool, "simctl", lambda *arguments, timeout=600:
+                               subprocess.CompletedProcess(arguments, 0, json.dumps(listing), "")), \
+                mock.patch.object(doctor.device_record.Record, "load", lambda _record: record):
+            found = doctor.undeleted_simulators({"simulatorPool": "Example"})
+        self.assertEqual(len(found), 2, found)
+        self.assertIn(recorded, found[0])
+        for part in (marked, "is broken", "cannot boot", "it occupies 2.0 GiB", f"--pool Example prune {marked}`"):
+            self.assertIn(part, found[1])
 
 
 class TwoIdiomLanes(unittest.TestCase):

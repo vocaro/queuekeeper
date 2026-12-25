@@ -144,21 +144,23 @@ def default_simulators(config):
 
 
 def undeleted_simulators(config):
-    """A warning of each member and template of the project's pool on this Mac whose deletion failed, with what it
-    occupies and the command that tries again (vocaro/queuekeeper#669). It deletes nothing."""
+    """A warning of each member and template of the project's pool on this Mac whose deletion failed, and of each
+    member that simctl marked deleted with no failure on record, with what it occupies and the command that deletes
+    it (vocaro/queuekeeper#669). It deletes nothing."""
     pool = config.get("simulatorPool")
     if not pool: return []
     try:
         record = device_record.Record().load()
-        # Without a failure on record there is nothing to look up in simctl.
-        if not any(isinstance(entry, dict) and entry.get(simulator_pool.DELETION_FAILED)
-                   for entry in record.get("devices", {}).values()): return []
         result = simulator_pool.simctl("list", "devices", "-j", timeout=120)
-        found = simulator_pool.undeleted(pool, json.loads(result.stdout), record) if result.returncode == 0 else []
+        if result.returncode != 0: return []
+        listing = json.loads(result.stdout)
+        found, broken = (read(pool, listing, record) for read in (simulator_pool.undeleted, simulator_pool.broken))
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, AttributeError):
         return []
     return [f"the {pool} pool's {device.name} ({device.udid}) could not be deleted and stays on this Mac: "
-            f"{simulator_pool.deletion_said(pool, device, failed)}" for device, failed in found]
+            f"{simulator_pool.deletion_said(pool, device, failed)}" for device, failed in found] + [
+            f"the {pool} pool's {member.name} ({member.udid}) is broken and stays on this Mac: "
+            f"{simulator_pool.broken_said(pool, member)}" for member in broken]
 
 
 def idioms(command):
