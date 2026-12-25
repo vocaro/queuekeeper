@@ -6166,6 +6166,13 @@ Mac, and `qk disk` as an owner decision when permission was refused, show the er
 failures and the command that tries at once, `qk simulator-pool prune UDID`. The record clears when the
 deletion succeeds, or when a take resets or erases a member whose deletion failed otherwise.
 
+A simulator in which an app registered a File Provider domain cannot be deleted or erased as it stands: macOS
+refuses to move the folders above the domain's, and a refused deletion leaves the simulator marked
+deleted, so it no longer boots. Before pruning deletes a member it has reserved and found shut down, it
+therefore removes the domain folders under the member's `data/Library/CloudStorage`, and says so. Do not have
+the app remove its domain first (`NSFileProviderManager.remove`): that moves the folder to where Queuekeeper
+does not remove it, and the member then stays, shown as above. Uninstalling the app does not help either.
+
 **Renaming a pool.** Changing `simulatorPool` in `queuekeeper.json` leaves the old pool's members and
 warmed templates on each Mac. The project owner can remove them once the rename has landed, no
 project or script still selects the old pool, and all runs that used it have finished.

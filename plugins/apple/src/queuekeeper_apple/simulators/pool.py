@@ -72,6 +72,10 @@ DELETION_RETRY, DELETION_RETRY_LONGEST = timedelta(hours=1), timedelta(hours=24)
 # simctl's error for a refused move or removal: NSFileWriteNoPermissionError, over EPERM or EACCES.
 DELETION_REFUSED = re.compile(r"NSCocoaErrorDomain, code=513\b|NSPOSIXErrorDomain, code=(?:1|13)\b"
                               r"|Operation not permitted|Permission denied")
+# Where a simulator's data holds the folder of each file provider's domain an app registered. macOS refuses to move
+# any folder above one (EPERM), and simctl deletes a device by moving its data folder; the domain's own folder can be
+# removed where it is (vocaro/queuekeeper#669, measured on macOS 27.3.1 with iOS 27.2 simulators).
+PROVIDER_DOMAINS = Path("Library/CloudStorage")
 # How much of simctl's error the record keeps.
 DELETION_ERROR_KEPT = 600
 # How long a whole kind must be unused before a requested prune (`qk simulator-pool prune`, `qk disk`) deletes its
@@ -248,6 +252,25 @@ def running(project=None):
 
 def instant(value):
     return device_record.moment(value)
+
+
+def clear_domains(data, udid):
+    """Remove the file providers' domain folders from the data of a shut-down device that is about to be deleted,
+    since simctl cannot delete a device that has one; how many were removed. data is the path simctl lists for the
+    device udid: any other is left alone, and so is a link. What cannot be removed stays for simctl to report."""
+    removed = 0
+    if not data or Path(data).name != "data" or Path(data).parent.name.upper() != udid: return removed
+    holder = Path(data) / PROVIDER_DOMAINS
+    if holder.resolve() != Path(data).resolve() / PROVIDER_DOMAINS: return removed
+    try: domains = [path for path in holder.iterdir() if path.is_dir() and not path.is_symlink()]
+    except OSError: return removed
+    for domain in domains:
+        # Not shutil.rmtree: it opens each folder, and a domain's .Trash holds no data here to list, so that
+        # times out (ETIMEDOUT). /bin/rm removes it.
+        try: subprocess.run(["/bin/rm", "-rf", "--", str(domain)], capture_output=True, timeout=300)
+        except (OSError, subprocess.SubprocessError): continue
+        if not os.path.lexists(domain): removed += 1
+    return removed
 
 
 def listed_size(entry):
@@ -1443,6 +1466,10 @@ class Pool(Holds):
         """Delete a device lease holds with simctl: None once simctl no longer lists it, else (what to say, the
         outcome to release its reservation with) (device_record.prune_reserved), the failure recorded on its
         entry, so that takes pass it over (deletion_retry) and `list`, `qk doctor` and `qk disk` show it."""
+        # The caller holds the reservation and saw the device shut down under it.
+        if cleared := clear_domains(device.data, device.udid):
+            self.log(f"{device.name} ({device.udid}): removed {cleared} file provider domain folder(s), which simctl "
+                     "cannot delete a device with")
         deleted = self.run("delete", device.udid, timeout=300)
         # A deletion that reached its time limit may still have finished.
         if self.state(device.udid) is None: return None
