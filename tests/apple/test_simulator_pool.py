@@ -408,6 +408,37 @@ class PoolTests(unittest.TestCase):
         self.assertNotIn(slow, self.simctl.devices)
         self.assertIsNone(self.deletion_record("Project Duo 2"))
 
+    def test_a_prune_removes_a_file_providers_folders_from_a_member_it_deletes_and_from_no_other(self):
+        # simctl cannot move the data of a device that holds one, which is how it deletes it.
+        kept, gone = self.simctl.add("Project Duo 1"), self.simctl.add("Project Duo 2", days=1)
+        outside = self.simctl.root / "outside"
+        outside.mkdir()
+        def domains(udid):
+            return [path for path in (self.simctl.data(udid) / simulator_pool.PROVIDER_DOMAINS).glob("*")
+                    if not path.is_symlink()]
+        for udid in (kept, gone):
+            for domain in ("ONE", "TWO"):
+                (self.simctl.data(udid) / simulator_pool.PROVIDER_DOMAINS / domain / ".Trash").mkdir(parents=True)
+                (self.simctl.data(udid) / simulator_pool.PROVIDER_DOMAINS / domain / "Book.txt").write_text("synthetic")
+        os.symlink(outside, self.simctl.data(gone) / simulator_pool.PROVIDER_DOMAINS / "link")
+        self.simctl.fail["delete"] = lambda rest: (1, "", self.REFUSED) if domains(rest[0]) else \
+            (self.simctl.devices.pop(rest[0]), (0, "", ""))[1]
+        self.assertEqual(self.pool.prune(DUO, RUNTIME), ["Project Duo 2"])
+        self.assertIn("removed 2 file provider domain folder(s)", "\n".join(self.log))
+        self.assertEqual((len(domains(kept)), outside.is_dir()), (2, True))
+
+    def test_provider_folders_are_removed_only_from_the_data_folder_simctl_lists_for_the_device(self):
+        udid = self.simctl.add("Project Duo 1")
+        data = self.simctl.data(udid)
+        elsewhere = self.simctl.root / "elsewhere"
+        (elsewhere / "DOMAIN").mkdir(parents=True)
+        (data / "Library").mkdir()
+        os.symlink(elsewhere, data / simulator_pool.PROVIDER_DOMAINS)
+        self.assertEqual(simulator_pool.clear_domains(str(data), udid), 0)
+        self.assertEqual(simulator_pool.clear_domains(str(data), "0" * 36), 0)
+        self.assertEqual(simulator_pool.clear_domains(None, udid), 0)
+        self.assertTrue((elsewhere / "DOMAIN").is_dir())
+
     def test_a_deletion_that_reached_its_limit_and_finished_is_a_deletion(self):
         self.simctl.add("Project Duo 1")
         gone = self.simctl.add("Project Duo 2", days=1)
