@@ -9,6 +9,7 @@ import plistlib
 from pathlib import Path
 import shutil
 import stat
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -59,7 +60,7 @@ class Baseline(PrivateMac):
         self.enterContext(patch.object(host, "environment_supervisor", return_value={"pid": 1, "token": "f" * 32,
                                                                                      "boot": "fixture-boot", "start": "1"}))
         self.enterContext(patch.object(remote, "here_unfit", return_value=None))
-        self.admitted = False
+        self.admitted, self.deletable = False, None
         self.enterContext(patch.object(resources, "Admission", side_effect=self.admit))
         self.calls = []
         self.enterContext(patch.object(self.baselines, "cli", side_effect=self.cli))
@@ -95,10 +96,11 @@ class Baseline(PrivateMac):
         if command == "get":
             self.assertTrue(self.baselines.vm(name).is_dir())
             return json.dumps({"OS": "darwin", "State": "stopped", "Running": False, "Memory": 2048})
-        self.assertTrue(self.admitted)
+        # A deletion takes no slot: the tool lock alone keeps setups away.
+        self.assertTrue(self.admitted or name == self.deletable)
         if command == "clone": shutil.copytree(self.baselines.vm(name), self.baselines.vm(args[0]))
         elif command == "delete":
-            self.assertTrue(name.startswith("qk-probe-"))
+            self.assertTrue(name.startswith("qk-probe-") or name == self.deletable)
             shutil.rmtree(self.baselines.vm(name))
         elif command == "create": self.vm(name)
         else: self.fail("unexpected synthetic operation")
@@ -1126,58 +1128,143 @@ class Baseline(PrivateMac):
         self.assertTrue(host.maintenance_pending())
         self.assertEqual(host.environment_reservations(4), (set(), False))
 
-    def test_recovery_on_the_same_boot_needs_proof_that_the_setup_ended(self):
+    @contextlib.contextmanager
+    def interrupted_first_boot(self):
+        """A first boot that lost its supervisor on this boot. Only the search of this Mac's command lines is synthetic:
+        it finds the PIDs in named. Open files, starts and signals are real."""
         candidate, _ = self.provisioned_candidate()
         with patch.object(self.baselines, "operator_console", return_value=True), \
                 patch.object(self.baselines, "native_first_boot", side_effect=baseline.GuestStopUncertain("no stop marker")):
             with self.assertRaises(baseline.GuestStopUncertain):
                 self.apply(template=candidate, bootstrap=True)
-        request = {"profile": VM[1], "planId": None}
-        entry = {"identity": "b" * 32, "pid": 1, "kind": "exclusive", "label": "Tart baseline " + VM[1]}
-        ended = dict(entry, event="reclaimed", process="ended", signaled=[], survived=[], replaced=[], uncertain=True)
-        # The naming half of the use check would read this Mac's processes; the open files are read for real.
+        named, actual = [], baseline.subprocess.run
         def run(command, **options):
-            if command[0] == "pgrep": return SimpleNamespace(returncode=named, stdout="", stderr="")
+            if command[0] == "pgrep":
+                return SimpleNamespace(returncode=0 if named else 1, stdout="\n".join(map(str, named)), stderr="")
             return actual(command, **options)
-        actual, named = baseline.subprocess.run, 1
-
-        def pending(reason, restart=False):
-            plan = self.baselines.recover(request)
-            self.assertEqual(plan["action"], "pending")
-            self.assertIn(reason, plan["reason"])
-            self.assertEqual("qk farm restart" in plan["reason"], restart)
-            self.assertIn("plan again", plan["reason"])
-            self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan))), plan)
-            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
-
         with patch.object(host, "output", return_value="fixture-boot"), \
                 patch.object(baseline.subprocess, "run", side_effect=run), \
                 patch.object(host, "supervisor_alive", return_value=False) as alive:
-            resources.append_log(dict(entry, event="admitted", waited=0))
-            pending("qk admissions recover 1 ", restart=True)
-            resources.append_log(dict(ended, survived=[7]))
-            pending("no matching confirmed admission recovery", restart=True)
-            resources.append_log(ended)
+            yield candidate, named, alive
+
+    @contextlib.contextmanager
+    def holding(self, path):
+        """A process that has path open. It is reaped as it ends, as launchd reaps a killed setup's."""
+        with path.open("rb") as stream: holder = baseline.subprocess.Popen(["/bin/sleep", "120"], stdin=stream)
+        reaper = threading.Thread(target=holder.wait)
+        reaper.start()
+        try: yield holder
+        finally:
+            holder.kill()
+            reaper.join()
+
+    def test_recovery_on_the_same_boot_stops_only_what_the_setup_left(self):
+        request = {"profile": VM[1], "planId": None}
+        with self.interrupted_first_boot() as (candidate, named, alive):
+            def pending(reason):
+                plan = self.baselines.recover(request)
+                self.assertEqual(plan["action"], "pending")
+                self.assertIn(reason, plan["reason"])
+                self.assertIn("plan again", plan["reason"])
+                self.assertNotIn("restart", plan["reason"])
+                self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan))), plan)
+                self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
             for state, reason in ((True, "PID 1, still runs; let it finish"), (None, "cannot be read")):
                 alive.return_value = state
                 pending(reason)
             alive.return_value = False
-            named = 0
-            pending("a process names this item")
-            named = 1
-            for held in (self.baselines.vm(candidate) / "disk.img", next(self.baselines.bootstrap_path(candidate).iterdir())):
-                with self.subTest(held=held.name), held.open("rb") as stream:
-                    holder = baseline.subprocess.Popen(["/bin/sleep", "60"], stdin=stream)
-                    try: pending("open file")
-                    finally:
-                        holder.kill()
-                        holder.wait()
-            plan = self.baselines.recover(request)
-            self.assertEqual((plan["action"], plan["disposition"], plan["boot"]), ("recover", "keep-candidate", "fixture-boot"))
-            self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan)))["action"], "ready")
+            disk = self.baselines.vm(candidate) / "disk.img"
+            staged = next(self.baselines.bootstrap_path(candidate).iterdir())
+            for held in (disk, staged):
+                with self.subTest(held=held.name), self.holding(held) as other:
+                    pending(f"PID {other.pid} (/bin/sleep) uses its VM and is not part of the setup")
+                    self.assertIsNone(other.poll())
+            with self.holding(self.recipe_file) as other:
+                named.append(other.pid)
+                pending(f"PID {other.pid} (/bin/sleep)")
+                named.clear()
+            with patch.object(baseline, "GUEST_SERVICES", "/bin/sleep"), self.holding(disk) as guest:
+                plan = self.baselines.recover(request)
+                self.assertEqual((plan["action"], [entry["pid"] for entry in plan["stop"]]), ("recover", [guest.pid]))
+                self.assertIsNone(guest.poll(), "a plan stops nothing")
+                with patch.object(self.baselines, "users", return_value={}), self.assertRaisesRegex(ValueError, "plan changed"):
+                    self.baselines.recover(dict(request, planId=tart.plan_id(plan)))
+                self.assertIsNone(guest.poll())
+                settled = self.baselines.recover(dict(request, planId=tart.plan_id(plan)))
+                self.assertIsNotNone(guest.poll())
+        self.assertEqual(settled["action"], "ready")
+        self.assertIn("--delete-candidate " + candidate, settled["reason"])
         self.assertEqual(host.environment_reservations(4), (set(), False))
         self.assertTrue(self.baselines.vm(candidate).is_dir())
         self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+
+    def test_recovery_asks_for_a_restart_only_when_a_leftover_cannot_be_stopped(self):
+        request = {"profile": VM[1], "planId": None}
+        with self.interrupted_first_boot() as (candidate, _, _), \
+                patch.object(baseline, "GUEST_SERVICES", "/bin/sleep"), patch.object(baseline, "LEFTOVER_WAIT", 0.1), \
+                self.holding(self.baselines.vm(candidate) / "disk.img") as guest:
+            plan = self.baselines.recover(request)
+            with patch.object(baseline.os, "kill") as kill, self.assertRaisesRegex(ValueError, f"PID {guest.pid} could not be stopped.*restart that Mac"):
+                self.baselines.recover(dict(request, planId=tart.plan_id(plan)))
+            self.assertEqual([call.args[1] for call in kill.call_args_list if call.args[1]], [baseline.signal.SIGTERM, baseline.signal.SIGKILL])
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
+    def test_a_process_that_took_a_leftovers_pid_is_not_signaled(self):
+        with self.holding(self.recipe_file) as other:
+            self.baselines.stop_leftovers([{"pid": other.pid, "start": "an earlier start", "program": "/bin/sleep"}])
+            self.assertIsNone(other.poll())
+
+    def test_a_setup_program_is_the_guests_service_tart_or_the_first_boot_window(self):
+        for program, expected in ((baseline.GUEST_SERVICES + "Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/x", True),
+                                  ("/private/var/folders/x/T/qk-first-boot-abc/first-boot", True), (self.installation["executable"], True),
+                                  ("/usr/bin/hdiutil", False), ("/tmp/first-boot", False)):
+            with self.subTest(program=program): self.assertEqual(self.baselines.setup_program(program), expected)
+
+    def deletion(self, candidate, plan=None):
+        return self.baselines.delete_candidate({"profile": VM[1], "template": candidate, "planId": plan and tart.plan_id(plan)})
+
+    def test_deleting_a_candidate_takes_its_reviewed_files_and_nothing_else(self):
+        request = {"profile": VM[1], "planId": None}
+        with self.interrupted_first_boot() as (candidate, _, _):
+            self.assertIn("unresolved", self.deletion(candidate)["reason"])
+            self.baselines.recover(dict(request, planId=tart.plan_id(self.baselines.recover(request))))
+            passwords = [tart_bootstrap.desktop_password_path(self.here, candidate, admin=admin) for admin in (False, True)]
+            for file in passwords: file.write_text("synthetic")
+            with self.holding(self.baselines.vm(candidate) / "disk.img") as other:
+                self.assertIn(f"PID {other.pid}", self.deletion(candidate)["reason"])
+            plan = self.deletion(candidate)
+            self.assertEqual((plan["action"], plan["resource"]), ("delete", candidate))
+            self.assertTrue(self.baselines.vm(candidate).is_dir(), "a plan deletes nothing")
+            (self.baselines.vm(candidate) / "disk.img").write_text("changed since the review")
+            with self.assertRaisesRegex(ValueError, "plan changed"): self.deletion(candidate, plan)
+            self.assertTrue(self.baselines.vm(candidate).is_dir())
+            plan = self.deletion(candidate)
+            self.deletable = candidate
+            # An interruption after the VM went leaves the record, so the rest can be planned again.
+            with patch.object(self.baselines, "remove_bootstrap"), patch.object(Path, "unlink", side_effect=OSError("cut off")):
+                with self.assertRaises(OSError): self.deletion(candidate, plan)
+            self.assertFalse(self.baselines.vm(candidate).exists())
+            rest = self.deletion(candidate)
+            self.assertEqual((rest["action"], "generation" in rest), ("delete", False))
+            self.assertEqual(self.deletion(candidate, rest)["action"], "ready")
+        for file in (*passwords, self.baselines.origin_path(candidate)): self.assertFalse(file.exists())
+        self.assertTrue(self.template.is_dir())
+        self.assertTrue(self.recipe_file.is_file())
+
+    def test_a_vm_in_use_or_not_made_here_is_never_deleted(self):
+        self.assertIn("named qk-base-", self.deletion(self.template.name)["reason"])
+        stranger = self.vm("qk-base-stranger").name
+        self.assertIn("no private record", self.deletion(stranger)["reason"])
+        candidate, _ = self.provisioned_candidate()
+        data = self.registry.read()
+        for change, reason in (({"baselineQuarantines": {candidate: {}}}, "quarantined as evidence"),
+                               ({"registrations": [{"provider": "tart", "source": candidate, "verifiedAt": 1, "leases": {}}]}, "runs tests from this VM"),
+                               ({"attempts": {"a": {"state": "running"}}}, "is unfinished")):
+            with self.subTest(reason=reason), patch.object(self.registry, "read", return_value={**data, **change}):
+                plan = self.deletion(candidate)
+                self.assertEqual(plan["action"], "pending")
+                self.assertIn(reason, plan["reason"])
+        for name in (self.template.name, stranger, candidate): self.assertTrue(self.baselines.vm(name).is_dir())
 
     def test_an_interrupted_stage_is_recorded_unapproved_and_an_interrupted_first_boot_is_not(self):
         candidate, _ = self.provisioned_candidate()
@@ -1455,19 +1542,20 @@ class Baseline(PrivateMac):
                          {**origin, "volume": VOLUME["uuid"], "device": origin["directory"][0]})
         self.assertEqual(self.plan(template=candidate, bootstrap=True)["action"], "bootstrap")
 
-    def test_identity_confirmation_reaches_the_receiving_mac_as_its_own_request(self):
-        words = ["vm", "setup", VM[1], "--host", "here", "--confirm-identity", "qk-base-candidate", "--plan"]
-        for ssh in (None, "worker"):
-            mac = {"name": "here", "id": self.registry.parent, "ssh": ssh}
-            with patch.object(farm, "environment_parent", return_value=mac), \
-                    patch.object(remote, "toolkit_qk", return_value=0) as sent, \
-                    patch.object(farm_vm.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as launch:
-                self.assertEqual(farm.main(words), 0)
-            if ssh: self.assertEqual(sent.call_args.args[1][-3:], ["--confirm-identity", "qk-base-candidate", "--plan"])
-            else:
-                request = json.loads(launch.call_args.args[0][-1])
-                self.assertTrue(request["confirm"])
-                self.assertEqual(request["template"], "qk-base-candidate")
+    def test_a_request_about_one_candidate_reaches_the_receiving_mac_as_its_own(self):
+        for option, key in (("--confirm-identity", "confirm"), ("--delete-candidate", "delete")):
+            words = ["vm", "setup", VM[1], "--host", "here", option, "qk-base-candidate", "--plan"]
+            for ssh in (None, "worker"):
+                mac = {"name": "here", "id": self.registry.parent, "ssh": ssh}
+                with self.subTest(option=option, ssh=ssh), patch.object(farm, "environment_parent", return_value=mac), \
+                        patch.object(remote, "toolkit_qk", return_value=0) as sent, \
+                        patch.object(farm_vm.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as launch:
+                    self.assertEqual(farm.main(words), 0)
+                    if ssh: self.assertEqual(sent.call_args.args[1][-3:], [option, "qk-base-candidate", "--plan"])
+                    else:
+                        request = json.loads(launch.call_args.args[0][-1])
+                        self.assertEqual((request["template"], {name for name in ("confirm", "delete") if request.get(name)}),
+                                         ("qk-base-candidate", {key}))
 
     def test_local_attended_apply_supervises_provider_instead_of_killing_it_on_interrupt(self):
         mac = {"name": "here", "id": self.registry.parent, "ssh": None}
@@ -1572,7 +1660,7 @@ class Baseline(PrivateMac):
         self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
         self.assertIn("interrupted", self.plan()["reason"])
 
-    def test_recover_known_probe_after_new_boot_without_touching_original(self):
+    def test_recover_known_probe_without_touching_original(self):
         def interrupted(installation, *words, **kwargs):
             if words[0] == "delete": raise ValueError("interrupted cleanup")
             return self.cli(installation, *words, **kwargs)
@@ -1582,8 +1670,12 @@ class Baseline(PrivateMac):
         [name] = journal
         self.assertIsNotNone(journal[name]["identity"])
         request = {"profile": VM[1], "planId": None}
-        with patch.object(host, "output", return_value="fixture-boot"):
+        with patch.object(host, "output", return_value="fixture-boot"), \
+                patch.object(host, "supervisor_alive", return_value=True) as alive:
             self.assertEqual(self.baselines.recover(request)["action"], "pending")
+            alive.return_value = False
+            plan = self.baselines.recover(request)
+            self.assertEqual((plan["action"], plan["disposition"], plan.get("stop")), ("recover", "delete-probe", None))
         def cleanup(installation, *words, **kwargs):
             if words[0] == "delete":
                 self.assertEqual(words[1], name)

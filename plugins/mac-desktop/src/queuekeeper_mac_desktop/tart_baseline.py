@@ -1,4 +1,5 @@
 """Operator-approved Tart baseline preparation and disposable qualification."""
+import contextlib
 from contextlib import contextmanager
 import hashlib
 import json
@@ -8,6 +9,7 @@ import pwd
 import plistlib
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -16,7 +18,7 @@ import time
 import uuid
 import sys
 
-from queuekeeper import disk, farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
+from queuekeeper import farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
 from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot, tart_probe
 
 
@@ -26,6 +28,10 @@ DESKTOP_LOGIN_WAIT = 900
 # The service starts with the guest, before anyone signs in, so a longer silence is a fault in the guest.
 SERVICE_ANSWER_WAIT = 180
 SHA = re.compile(r"[0-9a-f]{64}")
+# What a killed setup can leave running (Baselines.setup_program), and how long each signal gets to end it, in seconds.
+GUEST_SERVICES = "/System/Library/Frameworks/Virtualization.framework/"
+FIRST_BOOT_PROGRAM = re.compile(r"/qk-first-boot-[^/]+/first-boot$")
+LEFTOVER_WAIT = 15
 RESTORE_READER = '''import Foundation
 import Virtualization
 let semaphore = DispatchSemaphore(value: 0)
@@ -840,30 +846,81 @@ class Baselines:
         return dict(plan, action="recover", disposition="quarantine-candidate", preserved=evidence,
                     registryEvidence=registry, reason="legacy boot has no stable pre-boot volume UUID; preserve both objects unqualified")
 
-    def unfenced(self, name, item):
-        """Why the interrupted setup may still be working on this boot, or None once it is proved to have ended: its
-        supervisor is gone, admission's log says that nothing it started survived, and no process names or has open
-        the VM or its staging. The guest runs in a macOS service that is no child of the setup, and holds the disk open.
-        Each answer names the least that settles it: only a missing record of the setup's end can need a restart."""
+    def users(self, name):
+        """The processes that name the VM, or have it or its staging folder open: {PID: (start, owner, program)}, without
+        this command and what started it. ValueError when that cannot be read whole."""
+        try:
+            named = subprocess.run(["pgrep", "-f", re.escape(name)], capture_output=True, text=True, timeout=60)
+            if named.returncode not in (0, 1) or named.stderr: raise ValueError("the running processes cannot be read")
+            pids = set(named.stdout.split())
+            for path in (self.vm(name), self.bootstrap_path(name)):
+                if path.is_symlink(): raise ValueError(f"{path} became a symlink")
+                if not path.exists(): continue
+                # Our own open folder has to be listed too, or the listing says nothing.
+                descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try: opened = subprocess.run(["lsof", "-nP", "-t", "+w", "+D", str(path)], capture_output=True, text=True, timeout=60)
+                finally: os.close(descriptor)
+                listed = set(opened.stdout.split())
+                if opened.returncode not in (0, 1) or opened.stderr or str(os.getpid()) not in listed:
+                    raise ValueError(f"what has {path} open cannot be read")
+                pids |= listed
+            found = {}
+            for pid in sorted(map(int, pids - {str(os.getpid())})):
+                try: start = host.kernel_start(pid, precise=True)
+                except LookupError: continue
+                shown = subprocess.run(["ps", "-p", str(pid), "-o", "uid=,comm="], capture_output=True, text=True, timeout=30)
+                if shown.returncode: continue
+                owner, program = shown.stdout.strip().split(None, 1)
+                found[pid] = start, int(owner), program
+            return found
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("the running processes cannot be read") from error
+
+    def setup_program(self, program):
+        """Whether a program is one that a killed setup can leave running for its VM: the macOS service that runs the
+        guest, which is no child of the setup, Tart itself, or the first boot's window."""
+        if program.startswith(GUEST_SERVICES) or FIRST_BOOT_PROGRAM.search(program): return True
+        installation = self.tool.plan({"parentId": self.registry.parent, "profile": None, "network": None,
+                                       "install": False}).get("installation")
+        return bool(installation) and os.path.realpath(program) == os.path.realpath(installation["executable"])
+
+    def leftovers(self, name, item):
+        """What an interrupted setup left running on this boot, for a recovery to stop, and why it cannot recover, or
+        None. What the plan lists is all that would be stopped, so anything else that uses the VM has to go first."""
         pid = item["owner"]["pid"]
         alive = host.supervisor_alive(item["owner"])
-        if alive: return f"its process, PID {pid}, still runs; let it finish or stop it, then plan again"
-        if alive is None: return f"whether its process, PID {pid}, still runs cannot be read; plan again"
-        try: farm_restart.recovered_setup(item)
-        except (OSError, ValueError) as error:
-            return (f"{error}; run qk admissions recover {pid} on that Mac, then plan again. Only if that cannot prove it, "
-                    "review qk farm restart NAME --recover-setup PROFILE --plan")
-        paths = [self.vm(name)]
-        if "bootstrapDirectory" in item: paths.append(self.bootstrap_path(name))
-        for path in paths:
-            if path.is_symlink() or not path.is_dir(): return path.name + " is missing or not a folder"
-            if why := disk.scoped_use(subprocess.run, path, re.escape(name)):
-                return f"{path}: {why}; quit what uses it, such as a VM window, then plan again"
-        return None
+        if alive: return [], f"its process, PID {pid}, still runs; let it finish or stop it, then plan again"
+        if alive is None: return [], f"whether its process, PID {pid}, still runs cannot be read; plan again"
+        try: users = self.users(name)
+        except ValueError as error: return [], f"{error}; plan again"
+        stop = []
+        for pid, (start, owner, program) in users.items():
+            if owner != os.getuid() or not self.setup_program(program):
+                return [], f"PID {pid} ({program}) uses its VM and is not part of the setup; quit it, then plan again"
+            stop.append({"pid": pid, "start": start, "program": program})
+        return stop, None
+
+    def stop_leftovers(self, stop):
+        """End exactly the reviewed processes. Each is signaled only while its PID is still that process."""
+        def left():
+            found = []
+            for entry in stop:
+                try:
+                    if host.kernel_start(entry["pid"], precise=True) == entry["start"]: found.append(entry["pid"])
+                except LookupError: pass
+            return found
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            for pid in left():
+                with contextlib.suppress(ProcessLookupError): os.kill(pid, number)
+            deadline = time.monotonic() + LEFTOVER_WAIT
+            while left() and time.monotonic() < deadline: time.sleep(0.1)
+        if pids := left():
+            raise ValueError("the interrupted setup's PID " + ", ".join(map(str, pids)) + " could not be stopped, so the Mac "
+                             "stays reserved; restart that Mac, then plan again")
 
     def recovery_plan(self, request, *, before_restart=False):
         """A lost supervisor's child may still be working. A new boot fences old processes; on the same boot,
-        only proof that they ended does (unfenced)."""
+        only stopping what is left of them does (leftovers)."""
         profile = request["profile"]
         plan = {"parentId": self.registry.parent, "profile": profile, "operation": "recover"}
         data = self.registry.read()
@@ -878,8 +935,9 @@ class Baselines:
             if not boot or boot != item["owner"]["boot"] or host.supervisor_alive(item["owner"]) is not False:
                 return dict(plan, action="pending", reason="the setup's original supervisor is not proved gone on this boot")
         elif not boot or boot == item["owner"]["boot"]:
-            why = self.unfenced(name, item) if boot else "this Mac's boot cannot be read; plan again"
+            stop, why = self.leftovers(name, item) if boot else ([], "this Mac's boot cannot be read; plan again")
             if why: return dict(plan, action="pending", reason="the interrupted setup is not proved to have ended: " + why)
+            if stop: plan["stop"] = stop
         plan["boot"] = boot
         recorded = None if before_restart else self.restart_record(item, plan)
         if request.get("quarantine"):
@@ -919,7 +977,8 @@ class Baselines:
         if tool["action"] != "use-existing":
             return dict(plan, action="pending", reason=tool["reason"])
         installation = tool["installation"]
-        self.info(installation, name)
+        # A VM that is still to be stopped is read again once it was.
+        if "stop" not in plan: self.info(installation, name)
         disposition = "delete-probe" if name.startswith("qk-probe-") else "keep-candidate"
         if disposition == "keep-candidate" and not stable and not self.managed_origin(name, profile):
             return dict(plan, action="pending", reason="the stopped candidate lacks confirmed setup provenance")
@@ -953,6 +1012,11 @@ class Baselines:
             plan = self.recovery_plan(request)
             if tart.plan_id(plan) != request["planId"]: raise ValueError("baseline recovery plan changed")
             name = plan["resource"]
+            if stop := plan.get("stop"):
+                self.stop_leftovers(stop)
+                reviewed = {key: value for key, value in plan.items() if key != "stop"}
+                plan = self.recovery_plan(request)
+                if plan != reviewed: raise ValueError("the interrupted setup's VM changed while it was stopped; plan again")
             if plan["disposition"] == "delete-probe":
                 self.cli(plan["installation"], "delete", name)
                 if self.vm(name).exists() or self.vm(name).is_symlink():
@@ -973,7 +1037,73 @@ class Baselines:
                 if self.managed_origin(name, plan["profile"]) != origin:
                     raise ValueError("managed candidate ownership changed; its interrupted stage was not recorded")
                 self.write_origin(name, updated)
-        return self.recovery_plan(request)
+        settled = self.recovery_plan(request)
+        if plan["disposition"] == "keep-candidate" and settled["action"] == "ready":
+            settled["reason"] = f"the Mac is released and {name} is kept; to delete it, review --delete-candidate {name} --plan"
+        return settled
+
+    def deletion_plan(self, request):
+        """Delete one managed candidate that nothing needs: its VM, private record, passwords and staging folder."""
+        name, profile = request["template"], request["profile"]
+        plan = {"parentId": self.registry.parent, "profile": profile, "operation": "delete-candidate", "resource": name}
+        def pending(reason): return dict(plan, action="pending", reason=reason)
+        if not name.startswith("qk-base-"): return pending("only a VM that Queuekeeper made, named qk-base-, can be deleted")
+        data = self.registry.read()
+        if data.get("baselineSetups"): return pending("a baseline setup is unresolved; review --recover-setup --plan first")
+        if name in data.get("baselineQuarantines", {}): return pending("the candidate is quarantined as evidence")
+        if any(item["provider"] == "tart" and item["source"] == name
+               and (item.get("verifiedAt") or item.get("baselineId") or item["leases"] or item.get("doctorReplacement"))
+               for item in data["registrations"]):
+            return pending("a profile runs tests from this VM; remove its registration first")
+        if any(attempt["state"] != "released" for attempt in data.get("attempts", {}).values()):
+            return pending("a test in a VM is unfinished; plan again once it has ended")
+        path, record = self.vm(name), self.origin_path(name)
+        # Without its VM, the record is what an interrupted deletion left.
+        if path.exists() or path.is_symlink():
+            if not self.managed_origin(name, profile): return pending("no private record proves that Queuekeeper made this VM for this profile")
+        elif record.is_symlink() or (self.read_origin(name) or {}).get("profile") != profile:
+            return dict(plan, action="ready", reason="no such candidate of this profile is here")
+        try: users = self.users(name)
+        except ValueError as error: return pending(f"{error}; plan again")
+        for pid, (_, _, program) in users.items(): return pending(f"PID {pid} ({program}) uses it; quit it, then plan again")
+        tool = self.tool.plan({"parentId": self.registry.parent, "profile": profile, "network": None, "install": False})
+        if tool["action"] != "use-existing": return pending(tool["reason"])
+        if path.exists():
+            self.info(tool["installation"], name)
+            plan["generation"] = [[entry.name, entry.stat().st_ino, entry.stat().st_size, entry.stat().st_mtime_ns]
+                                  for entry in sorted(path.iterdir())]
+            plan["allocatedGiB"] = round(sum(entry.stat().st_blocks for entry in path.iterdir()) * 512 / (1 << 30), 1)
+        staging = self.bootstrap_path(name)
+        if staging.exists() or staging.is_symlink():
+            info = staging.lstat()
+            if not self.bootstrap_owned(name, [info.st_dev, info.st_ino]):
+                return pending("the candidate's staging folder is not this account's private folder")
+            plan["staging"] = [info.st_dev, info.st_ino]
+        directory = self.registry.path.parent
+        plan["files"] = [str(file) for file in (tart_bootstrap.desktop_password_path(directory, name),
+                                               tart_bootstrap.desktop_password_path(directory, name, admin=True), record)
+                         if file.exists() or file.is_symlink()]
+        try: named = recipe_at(directory, profile).get("template") == name
+        except (OSError, ValueError): named = False
+        return dict(plan, action="delete", installation=tool["installation"], reason="this cannot be undone"
+                    + ("; the profile's private recipe names this VM, so set its template to null before you restore another" if named else ""))
+
+    def delete_candidate(self, request):
+        plan = self.deletion_plan(request)
+        if not request["planId"]: return plan
+        if tart.plan_id(plan) != request["planId"]: raise ValueError("the deletion plan changed; review a fresh --plan")
+        if plan["action"] != "delete": return plan
+        with self.tool.locked():
+            plan = self.deletion_plan(request)
+            if tart.plan_id(plan) != request["planId"]: raise ValueError("the deletion plan changed; review a fresh --plan")
+            name = plan["resource"]
+            if "generation" in plan:
+                self.cli(plan["installation"], "delete", name)
+                if self.vm(name).exists() or self.vm(name).is_symlink(): raise ValueError("the VM's deletion could not be confirmed")
+            if "staging" in plan: self.remove_bootstrap(name, plan["staging"])
+            # The record goes last: with it, an interrupted deletion can be planned again.
+            for file in plan["files"]: Path(file).unlink(missing_ok=True)
+        return self.deletion_plan(request)
 
     def create(self, plan, admission):
         name = plan["candidate"]
@@ -1649,12 +1779,13 @@ else:
 def setup(request):
     host.environment_operator()
     fields = {"parentId", "profile", "ipsw", "template", "network", "recover", "planId"}
-    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap", "quarantine", "confirm"} or
+    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap", "quarantine", "confirm", "delete"} or
             type(request.get("quarantine", False)) is not bool or (request.get("quarantine") and not request["recover"]) or
             type(request.get("prepare", False)) is not bool or type(request.get("stage", False)) is not bool or
             type(request.get("bootstrap", False)) is not bool or type(request.get("confirm", False)) is not bool or
-            sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap", "confirm")) > 1 or
-            (any(request.get(key) for key in ("prepare", "stage", "bootstrap", "confirm")) and
+            type(request.get("delete", False)) is not bool or
+            sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap", "confirm", "delete")) > 1 or
+            (any(request.get(key) for key in ("prepare", "stage", "bootstrap", "confirm", "delete")) and
              (request["recover"] or request["ipsw"] is not None)) or
             not request["parentId"] or request["network"] not in (None, "none", "outbound") or
             type(request["recover"]) is not bool or
@@ -1669,6 +1800,7 @@ def setup(request):
     base = Baselines(registry, home)
     if request["recover"]: result = base.recover(request)
     elif request.get("confirm"): result = base.confirm_identity(request)
+    elif request.get("delete"): result = base.delete_candidate(request)
     else: result = base.apply(request, request["planId"]) if request["planId"] else base.plan(request)
     return dict(result, planId=tart.plan_id(result))
 

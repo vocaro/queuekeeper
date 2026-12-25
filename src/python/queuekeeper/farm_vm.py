@@ -31,7 +31,8 @@ def arguments(actions):
     source.add_argument("--prepare-bootstrap", metavar="BASE", help="attended disconnected boot with approved offline tools")
     source.add_argument("--prepare-runner", metavar="BASE", help="stage the pinned CLI runner into a managed candidate")
     source.add_argument("--confirm-identity", metavar="BASE", help="record the volume of a managed candidate whose files match its older record")
-    source.add_argument("--recover-setup", action="store_true", help="reconcile a provably stopped interrupted setup")
+    source.add_argument("--delete-candidate", metavar="BASE", help="delete a managed candidate that nothing uses, with its record, passwords and staging")
+    source.add_argument("--recover-setup", action="store_true", help="stop what an interrupted setup left running and release its Mac")
     setup.add_argument("--quarantine-interrupted", action="store_true", help="preserve an interrupted legacy candidate and staging unqualified after a proved restart")
     setup.add_argument("--parent-id", help=argparse.SUPPRESS)
     setup.add_argument("--on-desktop", action="store_true", help=argparse.SUPPRESS)
@@ -57,7 +58,7 @@ def setup(mac, args):
         raise ValueError("--quarantine-interrupted requires --recover-setup")
     if (args.from_ipsw is not None or args.from_template is not None or args.prepare_template is not None
             or args.prepare_runner is not None or args.prepare_bootstrap is not None or args.recover_setup
-            or getattr(args, "confirm_identity", None) is not None):
+            or getattr(args, "confirm_identity", None) is not None or getattr(args, "delete_candidate", None) is not None):
         if args.install_tart: raise ValueError("prepare Tart separately before guest setup")
         return baseline_setup(mac, args)
     args.network = args.network or "none"
@@ -152,8 +153,9 @@ def license(mac, args):
 def baseline_setup(mac, args):
     """Guest setup runs with the target's own admission and registry, never the sender's."""
     confirm = getattr(args, "confirm_identity", None)
+    delete = getattr(args, "delete_candidate", None)
     template = next((name for name in (args.prepare_bootstrap, args.prepare_runner, args.prepare_template,
-                                       args.from_template, confirm) if name is not None), None)
+                                       args.from_template, confirm, delete) if name is not None), None)
     if template is not None and not offload_host.environment_label(template):
         raise ValueError("give a local Tart template name")
     attended = bool(args.apply) and (args.prepare_bootstrap is not None or args.prepare_runner is not None)
@@ -172,6 +174,8 @@ def baseline_setup(mac, args):
             source = ["--prepare-runner", template]
         elif confirm:
             source = ["--confirm-identity", template]
+        elif delete:
+            source = ["--delete-candidate", template]
         elif args.prepare_template:
             source = ["--prepare-template", template]
         else:
@@ -194,6 +198,7 @@ def baseline_setup(mac, args):
                "network": args.network, "recover": args.recover_setup,
                **({"quarantine": True} if getattr(args, "quarantine_interrupted", False) else {}),
                **({"confirm": True} if confirm else {}),
+               **({"delete": True} if delete else {}),
                "planId": args.apply}
     # Use the toolkit's provider as a separate process, before any project plugins load.
     command = providers.tart_baseline_command(request)
