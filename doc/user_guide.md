@@ -6178,7 +6178,7 @@ for two hours that nothing accounts for; it also runs before work goes to anothe
 `qk doctor`. It also releases a reservation whose process is gone, by PID and start, and whose release
 time has passed, once its simulator is shut down, or once simctl lists other devices but not it and its
 CoreSimulator folder is gone. Anything it cannot prove, it leaves held and names with a `qk devices recover`
-command. A member unused for an hour may be deleted, except each kind's lowest-numbered one, which
+command. A member unused for an hour may be deleted, except each kind's lowest-numbered one that can boot, which
 goes only when you ask (`qk simulator-pool prune` or `qk disk`) and every member of the kind has been
 unused for 7 days, or for as little as a day when `qk disk` finds the volume
 [short of space](#when-space-is-short) (`prune --kind-idle-hours HOURS`). `qk simulator-pool list` shows each member and template and whether it may be pruned.
@@ -6198,8 +6198,8 @@ refuses to move the folders above the domain's, and a refused deletion leaves th
 deleted, so it never boots again. Before pruning deletes a member it has reserved and found shut down, or a
 take resets or erases one, Queuekeeper therefore removes the domain folders under the member's
 `data/Library/CloudStorage`, and says so. A take never hands out a member marked deleted. It leaves it to
-pruning, and `qk simulator-pool list` says so; a kind's lowest-numbered one stays until you prune it as
-above. A take that could not erase a member does not count as a use of it, so its hour runs on. Do not have
+pruning, which deletes it after an hour unused even when it is its kind's lowest-numbered one, and
+`qk simulator-pool list` and `qk doctor` name it until then. A take that could not erase a member does not count as a use of it, so its hour runs on. Do not have
 the app remove its domain first (`NSFileProviderManager.remove`): that moves the folder to where Queuekeeper
 does not remove it, and the member then stays, shown as above. Uninstalling the app does not help either.
 

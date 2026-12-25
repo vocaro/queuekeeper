@@ -4449,7 +4449,8 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   just before a prune's deletion and a take's erase, on a member reserved and seen shut down. A refused
   deletion leaves `isDeleted` set in `device.plist`. The device can still be deleted, but an erase leaves the mark
   and `simctl boot` answers "Unable to boot deleted device", so a take passes over a marked member
-  (`marked_deleted`) without reserving it. `clear_domains` cannot free a device whose app called
+  (`marked_deleted`) without reserving it, and `prunable` never lets it keep its kind: the lowest-numbered member
+  that is not marked does. `broken` gives `qk doctor` those with no failure on record. `clear_domains` cannot free a device whose app called
   `NSFileProviderManager.remove`: that moves the root, dataless, into
   `Library/Application Support/FileProvider/Purgatory`, where it blocks the same way and `rm` fails too
   (measured on macOS 27.3.1 with iOS 27.2 simulators, vocaro/queuekeeper#669).

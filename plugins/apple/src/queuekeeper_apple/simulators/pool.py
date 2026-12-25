@@ -16,8 +16,8 @@ builds, then once each REMAKE_PAUSE, and members are erased or created meanwhile
 with erase erases the member as before, and one with keep_state reserves and boots it without resetting
 or erasing it. Pruning deletes a member
 unused and released for an hour, the lowest-numbered of its kind only on request and once the whole kind
-is unused for 7 days, and a template whose runtime is no longer installed or whose kind has no member left
-and is as long unused, and records each deletion. Nothing
+is unused for 7 days unless simctl marked it deleted, and a template whose runtime is no longer
+installed or whose kind has no member left and is as long unused, and records each deletion. Nothing
 else here deletes or renames a simulator, except a template whose runtime moved or whose warm-up failed,
 which is replaced.
 Reaping shuts down a member, or a template, left booted past its time, such as by a killed warm-up
@@ -587,10 +587,13 @@ def prunable(member, pool_members, entries, now, idle_kinds=False, kind_after=KI
     """(True, reason) when the pruning rule lets a session delete the member, else (False, reason). The
     lowest-numbered member of its kind goes only with idle_kinds, which a requested prune passes and a take's
     never does, and only once every member of the kind is unused for kind_after: KIND_PRUNE_AFTER, or the
-    shorter limit `qk disk` gives when the volume is short of space."""
-    kind = [other for other in pool_members if other.kind == member.kind]
+    shorter limit `qk disk` gives when the volume is short of space. A member marked deleted never boots again, so
+    it keeps no kind: it goes like any other, and the lowest-numbered of the rest keeps the kind."""
+    broken = marked_deleted(member.data, member.udid)
+    kind = [other for other in pool_members if other.kind == member.kind
+            and (other.udid == member.udid or not marked_deleted(other.data, other.udid))]
     after = PRUNE_AFTER
-    if member.number == min(other.number for other in kind):
+    if not broken and member.number == min(other.number for other in kind):
         keeps = "the lowest-numbered member of its kind, which keeps the kind and its approval"
         if not idle_kinds: return False, keeps
         after = max(kind_after, PRUNE_AFTER)
@@ -678,6 +681,20 @@ def undeleted(pool, listing, record):
     """Each listed member or template whose deletion failed, with what the record says of it."""
     return [(device, failed) for device in [*members(pool, listing), *templates(pool, listing)]
             if (failed := deletion_failed(device, record)) is not None]
+
+
+def broken(pool, listing, record):
+    """Each listed member that simctl marked deleted and whose deletion has no failure on record, which undeleted
+    gives: a deletion by hand or by an older Queuekeeper left it so."""
+    return [member for member in members(pool, listing)
+            if marked_deleted(member.data, member.udid) and deletion_failed(member, record) is None]
+
+
+def broken_said(pool, member):
+    """A broken member in words, for `qk doctor`."""
+    size = f"it occupies {disk.human(member.size)}; " if member.size else ""
+    return (f"{MARKED}; {size}a take of its kind deletes it once it is unused for {span(PRUNE_AFTER)}, as does "
+            f"`{qk_said(retry_words(pool, member.udid))}`")
 
 
 def span(delta):
@@ -1491,7 +1508,7 @@ class Pool(Holds):
 
     def eligible(self, device_type=None, runtime=None, listing=None, kind_after=KIND_PRUNE_AFTER):
         """Each member with whether pruning may delete it, and why. Naming a kind is a take's check, which
-        keeps the kind's lowest-numbered member however long the kind is unused."""
+        keeps the kind's lowest-numbered member that can boot however long the kind is unused."""
         found, record, now = self.members(listing), self.record.load(), self.clock()
         return [(member, *prunable(member, found, entries_for(member, record), now, idle_kinds=device_type is None,
                                    kind_after=kind_after))

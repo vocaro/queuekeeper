@@ -491,12 +491,28 @@ class PoolTests(unittest.TestCase):
                 self.assertFalse([call for call in self.simctl.calls
                                   if call[0] == "erase" and call[1] in (first, second)])
                 self.pool.release(lease, outcome="done")
-                # Its hour passes though takes go on. The kind's lowest stays, as any other would.
+                # Their hour passes though takes go on. Neither keeps the kind, though one is its lowest.
                 self.pool.clock = lambda: NOW + timedelta(hours=1)
-                self.assertIn("Project Duo 2", self.pool.prune(DUO, RUNTIME))
-                self.assertIn(first, self.simctl.devices)
+                self.assertEqual(self.pool.prune(DUO, RUNTIME), ["Project Duo 2", "Project Duo 1"])
+                self.assertEqual(list(self.simctl.devices), [lease.udid])
                 self.pool.clock = lambda: NOW
                 self.simctl.devices.clear()
+
+    def test_the_lowest_member_that_can_boot_keeps_the_kind_in_place_of_one_marked_deleted(self):
+        # vocaro/queuekeeper#669: a marked member 1 stayed for good in a pool in daily use.
+        broken, keeper, spare = (self.simctl.add(f"Project Duo {number}", days=1) for number in (1, 2, 3))
+        self.mark_deleted(broken)
+        allowed = {member.name: allowed for member, allowed, _ in self.pool.eligible(DUO, RUNTIME)}
+        self.assertEqual(allowed, {"Project Duo 1": True, "Project Duo 2": False, "Project Duo 3": True})
+        self.assertIn("lowest-numbered", self.reasons()["Project Duo 2"][1])
+        self.assertEqual(self.pool.prune(DUO, RUNTIME), ["Project Duo 3", "Project Duo 1"])
+        self.assertEqual(list(self.simctl.devices), [keeper])
+        # Every other condition still holds for a marked one, here its use within the hour and a reservation.
+        recent = self.simctl.add("Project Duo 1", days=1 / 48)
+        held = self.simctl.add("Project Duo 4", days=1)
+        for udid in (recent, held): self.mark_deleted(udid)
+        self.hold("Project Duo 4", held)
+        self.assertEqual(self.pool.prune(DUO, RUNTIME), [])
 
     def test_a_member_marked_deleted_after_the_listing_is_released_and_not_handed_out(self):
         udid = self.simctl.add("Project Duo 1")
