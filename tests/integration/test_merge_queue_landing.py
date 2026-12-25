@@ -703,8 +703,12 @@ class Landing(Fixture):
     def kept_after_landing(self, branch):
         """branch with two commits to one file, A then B rewriting A's lines, landed through the queue onto a main
         that moved meanwhile, so that they land under new IDs, and kept as a worktree keeps it. Returns (A, B)."""
-        first = self.commit("notes", branch, "a")
-        second = self.commit("notes", branch, "b", start=branch)
+        # Made before they land, not in the same second: commits landed with their old dates and messages would read as
+        # copies from before a rewrite of main (mq.old_copies).
+        earlier = "2026-01-01T00:00:00Z"
+        with patch.dict(os.environ, {"GIT_AUTHOR_DATE": earlier, "GIT_COMMITTER_DATE": earlier}):
+            first = self.commit("notes", branch, "a")
+            second = self.commit("notes", branch, "b", start=branch)
         self.commit("elsewhere", "main-work", start="origin/main")
         run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
         run(self.repo, "git", "checkout", "-q", branch)

@@ -24,7 +24,7 @@ from queuekeeper_apple import device_notifications
 from queuekeeper_mobile import devices
 from queuekeeper import waiting
 import host_isolation
-from test_support import apple_host
+from test_support import apple_host, native_git
 from host_isolation import stretched
 from test_support import farm as farm_fixture
 
@@ -101,27 +101,6 @@ exec /bin/sh "$@"
 
 # How long an --if-free admission waits in the toolkit RemoteTests sends (free_wait).
 FARM_FREE_WAIT = 1
-
-def fixture_git_path(tools):
-    """Keep real Git, but select Apple's underlying binary once rather than starting its /usr/bin launcher for
-    every fixture command (#493). Leave custom Git alone, and fall back if Xcode cannot name the same version.
-    Only Git is added: putting Xcode's entire bin directory on PATH would change the tests' other tools too."""
-    path = os.environ["PATH"]
-    if shutil.which("git") != "/usr/bin/git": return path
-    try:
-        found = subprocess.run(["/usr/bin/xcrun", "--find", "git"], capture_output=True, text=True, timeout=stretched(10))
-        native = Path(found.stdout.strip())
-        if found.returncode or not native.is_file() or native == Path("/usr/bin/git"): return path
-        versions = [subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=stretched(10))
-                    for binary in ("/usr/bin/git", str(native))]
-    except (OSError, subprocess.SubprocessError): return path
-    if any(item.returncode for item in versions) or not versions[0].stdout.strip() \
-            or versions[0].stdout.strip() != versions[1].stdout.strip(): return path
-    directory = tools / "native-git"
-    directory.mkdir()
-    # This is the actual executable, like the fixture's python3 symlink, not a stand-in.
-    (directory / "git").symlink_to(native)
-    return f"{directory}{os.pathsep}{path}"
 
 def free_wait(toolkit, seconds, now=remote.FREE_WAIT):
     """Give a toolkit copy's resources an --if-free wait (FREE_WAIT) of seconds in place of now, as the Macs that run
@@ -344,7 +323,7 @@ class RemoteCase(unittest.TestCase):
         # Another Mac's Python is this one: Queuekeeper needs 3.14 or newer on every Mac.
         (tools / "python3").symlink_to(sys.executable)
         fake_census(tools)
-        git_path = fixture_git_path(tools)
+        git_path = native_git.path()
         git_environment = patch.dict(os.environ, {"PATH": git_path})
         git_environment.start()
         self.addCleanup(git_environment.stop)
@@ -567,14 +546,14 @@ class RemoteCase(unittest.TestCase):
         shutil.copyfile(config.TOOLKIT_ROOT / ".gitignore", root / ".gitignore")
         (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "example-project", "plugins": ["queuekeeper_apple"]}))
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
-        # The fixture can be removed as soon as its first commit returns. A detached repack can race that cleanup.
-        git(root, "config", "maintenance.auto", "false")
-        # These fresh fixture blobs are short-lived. Skip loose-object compression while staging them.
-        git(root, "-c", "core.looseCompression=0", "add", "-A")
+        # What git config and git remote add would write, in one step: no detached repack, which could race the fixture's
+        # removal, and the upstream URL read as this copy, here in the copy's own configuration and there in another
+        # Mac's home's.
+        with (root / ".git/config").open("a") as settings:
+            settings.write(f'[maintenance]\n\tauto = false\n[url "{root}"]\n\tinsteadOf = {remote.UPSTREAM}\n'
+                           f'[remote "origin"]\n\turl = {remote.UPSTREAM}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
+        git(root, *native_git.QUICK_ADD, "-A")
         commit_staged(root)
-        git(root, "remote", "add", "origin", remote.UPSTREAM)
-        # Here in the copy's own configuration, and there in another Mac's home's.
-        git(root, "config", f"url.{root}.insteadOf", remote.UPSTREAM)
         (self.home / ".gitconfig").write_text(f'[url "{root}"]\n\tinsteadOf = {remote.UPSTREAM}\n')
         return root
 
