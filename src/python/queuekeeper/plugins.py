@@ -4,6 +4,7 @@ The core never imports a plugin. Each name here is a hook point: a plugin's `reg
 `load` imports the plugins it is given and calls each one's `register`."""
 import contextlib
 import importlib
+import inspect
 from pathlib import Path
 import sys
 
@@ -602,6 +603,15 @@ AFTER_LANDING = []
 def policy(root, stream=None):
     """What the registered policy reader read, or None when none is registered."""
     return POLICY[-1](root, stream) if POLICY else None
+
+
+def policy_reader_in(root):
+    """Whether the registered policy reader's code is in the checkout at root, so that on another Mac it runs from,
+    and may fetch in, the checkout made there from that one."""
+    if not POLICY: return False
+    try: source = inspect.getsourcefile(inspect.unwrap(POLICY[-1]))
+    except TypeError: return False  # A callable with no source file of its own.
+    return source is not None and Path(source).resolve().is_relative_to(Path(root).resolve())
 
 
 def command_environment():
