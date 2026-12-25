@@ -3487,13 +3487,16 @@ request ID to withdraw the active dispatch once it exists. If the offer is still
 settled, repeat the command once its state changes. A merge-queue gate uses its own lifecycle.
 
 A run this session sent to another Mac, whether explicitly with `qk remote admit` or `qk remote run`
-or as a farm offer, is withdrawn while it still waits in that Mac's queue by the dispatch id the dispatcher prints (`remote: while it waits in
-HOST's queue, qk admissions withdraw ID withdraws it`), also run from the same agent or shell
+or as a farm offer, is withdrawn until that Mac admits it by the dispatch id the dispatcher prints (`remote: until
+HOST admits it, qk admissions withdraw ID withdraws it`), also run from the same agent or shell
 session. This Mac asks the other Mac over ssh, using the dispatch's own journal or live control there, and the run
 there withdraws its request under its admission lock: if the request was waiting it ends, nothing
 runs, and the dispatch finishes with exit 75; if it was admitted first, the command says so, exits 1
 and leaves the run alone. A run that still waits for that Mac's screen, with no request in the queue yet, is
-withdrawn the same way. It exits 1 and changes nothing when the id is unknown, belongs to another
+withdrawn the same way. So is one that waits for a checkout there, or whose checkout is being prepared: a step
+already under way, such as placing a commit, is finished, nothing after it starts, and the checkout is free again.
+A run sent by an older Queuekeeper cannot be withdrawn before it reaches the queue, and an offer sent by one may
+not be withdrawable at all; the command then says so. It exits 1 and changes nothing when the id is unknown, belongs to another
 session, or when the other Mac cannot be reached
 or runs an older Queuekeeper that does not take the dispatch-bound request; the request may then still
 be admitted there. For a declining farm offer, acceptance ends the whole request with exit 75, without another offer or
@@ -3506,8 +3509,10 @@ and prevents a notification-triggered rerun. The session keeps its reservation u
 A lost reply leaves the withdrawal outcome unknown. Repeat the withdrawal by dispatch ID in
 its original session to recover the receiving admission’s durable receipt, even after the dispatcher
 and its journal have ended, when the receiving toolkit supports durable withdrawal receipts. Receipts
-are kept for at least seven days. If no receipt is found, the
-outcome remains unknown; follow the dispatcher to its result.
+are kept for at least seven days. If the run has ended there and no receipt is found, no withdrawal
+was accepted, or the Queuekeeper it ran with keeps no receipts: follow the dispatcher to its result,
+since repeating the command cannot help. A run that ends while its withdrawal is being asked is
+reported as ended at once.
 
 When the wait times out, the request fails with nothing run and no lock reclaimed, naming the
 reason, the Mac and what held it. When no Mac admits the work, the message gives another Mac's
@@ -3762,7 +3767,8 @@ with no Mac that takes work runs every lane on this Mac.
   [Taking a farm Mac offline](#taking-a-farm-mac-offline).
 - Work that already waits for a Mac when it is paused does not start there. It moves to another Mac that can
   run it, this one included, or keeps waiting for one that is busy. A lane sent to wait in the paused Mac's own
-  queue is taken out of it within about 10 seconds of the Mac's answer, unless that Mac has admitted it by then.
+  queue, or for a checkout there, is taken back within about 10 seconds of the Mac's answer, unless that Mac has
+  admitted it by then.
   Foreground work that still waits for the paused Mac's screen leaves that line within about half a minute. It goes
   only to another Mac that takes foreground work, never to this one, and joins the end of the line there.
   When no other Mac can run the work, it ends without running and says which Mac is paused: exit 75, or exit 78
