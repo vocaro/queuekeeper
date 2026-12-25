@@ -75,8 +75,9 @@ def run(executable, candidate, materials):
         return found[0] if len(found) == 1 else None
 
     try:
+        # Less than the 7200 seconds admission allows, so that the stopped guest can also be recorded.
         status = processes.run([str(executable), str(candidate), str(materials), str(status_folder)], cwd="/", log_path=log,
-                               timeout=7200, kill_after=60)
+                               timeout=6900, kill_after=60)
     except (processes.Interrupted, processes.TimedOut) as error:
         # Supervision confirmed process termination. Only the helper can
         # confirm that the VM never started or completed a guest shutdown.

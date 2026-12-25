@@ -599,6 +599,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var launcherAnswered = false
     private var waitingForConsent: TimeInterval?
     private var refusalExpires: TimeInterval?
+    private var stopTask: Task<Void, Never>?
     private var speech: Process?
     private var configurationLock: ConfigurationLock?
     private var networkPeer: FileHandle?
@@ -806,17 +807,18 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             if let due = refusalExpires, ProcessInfo.processInfo.systemUptime >= due {
                 announce("Queuekeeper: the V M setup stopped and nobody continued it, so the V M is shutting down.")
                 interruption()
-                await stopUnansweredGuest()
                 return
             }
             try? await Task.sleep(for: .seconds(1))
         }
     }
 
-    // The guest asks for a minute before it shuts down, and may never do so. An
-    // interrupted candidate is not used again, so then it is stopped outright.
+    // A signed-in guest asks for a minute before it shuts down, and may never do so.
+    // An interrupted candidate is not used again, so it is then stopped outright, within
+    // the minute that tart_first_boot.run leaves this helper to say that the guest stopped.
+    // Without that word, the setup keeps the whole Mac reserved until it restarts.
     private func stopUnansweredGuest() async {
-        try? await Task.sleep(for: .seconds(120))
+        try? await Task.sleep(for: .seconds(40))
         guard let machine, machine.canStop else { return }
         do {
             try await machine.stop()
@@ -1046,6 +1048,8 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         deactivateControls()
         if !startRequested { finish(2); return }
         if let machine, machine.canRequestStop { try? machine.requestStop() }
+        guard stopTask == nil else { return }
+        stopTask = Task { @MainActor [weak self] in await self?.stopUnansweredGuest() }
     }
 
     nonisolated func guestDidStop(_ virtualMachine: VZVirtualMachine) {
