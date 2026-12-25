@@ -179,6 +179,46 @@ class BothHalves(Fixture):
         self.assertIn(f"{ids[1]}, {ids[3]} fail only by tests that pass alone, which is no proof, so none of them is "
                       "dropped", log)
 
+    def test_a_flake_in_either_halfs_first_lane_does_not_land_it_past_a_later_lane_that_fails(self):
+        """[good broken], then [broken good], fail in the second lane. Alone, broken's half also fails the first lane by
+        a test that passes alone, which must not land it: the second lane, which had not run, still has to pass."""
+        step = ("import os, pathlib, sys\n"
+                "name, alone = sys.argv[1], len(sys.argv) > 2\n"
+                "broken, good = pathlib.Path('broken').exists(), list(pathlib.Path('.').glob('good'))\n"
+                "failed = broken if name == 'second' else broken and not good and not alone\n"
+                "folder = pathlib.Path(os.environ.get('QUEUEKEEPER_RESULTS_DIR', '.'))\n"
+                "if not alone:\n"
+                "    folder.mkdir(parents=True, exist_ok=True)\n"
+                "    (folder / 'junit.xml').write_text(\"<testsuite><testcase classname='step' name='\" + name + \"'>\"\n"
+                "        + ('<failure/>' if failed else '') + '</testcase></testsuite>')\n"
+                "sys.exit(failed)\n")
+        (self.repo / "step.py").write_text(step)
+        run(self.repo, "git", "add", "step.py")
+        config = self.config()
+        for name in ("first", "second"):
+            config["lanes"][name] = {"command": ["python3", "step.py", name], "timeout": 600, "failedTests": {
+                "results": "junit.xml", "rerun": ["python3", "step.py", name, "{test}"], "paths": ["step.py"]}}
+        config["queue"]["lanes"] = ["first", "second"]
+        self.publish(config, "Gate on two lanes")
+        self.enterContext(patch.object(mq, "RERUNS", 1))
+        for order in (("good", "broken"), ("broken", "good")):
+            with self.subTest(order=order):
+                # The flake needs a main without good: each order starts from this one.
+                run(self.repo, "git", "push", "-qf", "origin", f"{self.start_of_main()}:main")
+                for name in order: self.commit(name, "-".join((*order, name)))
+                ids = self.add(*("-".join((*order, name)) for name in order))
+                log = self.worked()
+                states = {name: self.state(i)["state"] for name, i in zip(order, ids)}
+                self.assertEqual(states, {"good": "landed", "broken": "failed"}, log)
+                self.assertIn("every failed test passed alone", log)
+                self.assertNotIn("broken", self.main_files())
+
+    def start_of_main(self):
+        """origin/main as it was when first asked."""
+        run(self.repo, "git", "fetch", "-q", "origin")
+        self.first_main = getattr(self, "first_main", None) or run(self.repo, "git", "rev-parse", "origin/main")
+        return self.first_main
+
     def test_a_half_that_passes_by_its_flakes_still_starts_the_search(self):
         """The newer half [right] fails a test that passes alone on rerun, and the older [left] passes: both count as
         passed, so the two come back naming each other, the flake named apart, rather than left landing and right

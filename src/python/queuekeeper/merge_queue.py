@@ -5509,6 +5509,8 @@ class Worker:
         self.tooling = None  # why Queuekeeper itself could not start for that lane, or None (tool_unstarted)
         self.pin_fetch_unavailable = False  # the gate could not establish whether its exact pin was available
         self.probed = ""  # what starting Queuekeeper with and without the batch found (batch_stops_start)
+        # The lanes the last gate had not reached when it stopped, and the options it chose them by (gate, finish_gate).
+        self.unrun, self.rest_options = [], {}
         self.group_failed = []  # the lanes of the last group lane that did not pass (read_group)
         self.group_cut = []  # the lanes its first failed lane cut short, under the group's failFast (read_group)
         # Whether flakes a batch would land by wait for the round to say what became of it (hold_flakes), as a bisect's
@@ -6546,7 +6548,10 @@ class Worker:
         naming it (vocaro/queuekeeper#26). lane_now is (the lane running, when it began, where), by which a gate
         stacked on this one goes to another Mac (Worker.admitted_mac). quick names the lanes run unadmitted first
         (quick_lanes, Worker.quick): self.checks, which the round sets for its batch, unless given. Reuse holds the
-        main policy and submitted entries of an ordinary batch whose candidates may satisfy a whole lane."""
+        main policy and submitted entries of an ordinary batch whose candidates may satisfy a whole lane. unrun names
+        the lanes after the one it stopped at, which finish_gate runs once that one's failed tests pass alone."""
+        self.unrun, self.rest_options = [], {name: value for name, value in (
+            ("members", members), ("narrowed", narrowed), ("quick", quick)) if value is not None}
         log, self.ran_on, self.measured, self.timed_out, self.ran_where = None, None, None, None, ""
         self.gate_executions = {}
         self.void_cause = None
@@ -6590,6 +6595,7 @@ class Worker:
         whole = set()  # the lanes that ran whole and passed in this checkout, which alone clear its stops
         while pending:
             lane = pending.popleft()
+            self.unrun = list(pending)
             if removal.look() and removal.gone:
                 self.withdrawn = removal.gone
                 self.say(f"{lane} not started, as {', '.join(removal.gone)} left the queue")
@@ -6997,7 +7003,7 @@ class Worker:
         kept = {name: getattr(self, name, None) for name in (
             "ran_on", "measured", "timed_out", "ran_where", "failed_lane", "failed_load", "withdrawn", "ahead",
             "failed_results", "failed_dispatch", "failed_toolkit", "gate_executions", "tooling", "altered_files",
-            "altered_paths", "lane_now", "stopped_note")}
+            "altered_paths", "lane_now", "stopped_note", "unrun", "rest_options")}
         self.say(f"{lane} changed the tree it tested: running it on origin/main at {base[:12]}, without the batch")
         try:
             self.reset(base)
@@ -7902,6 +7908,91 @@ class Worker:
         try: return self.weigh_failure(config, applied, base, head, log, round_name)
         finally: self.queue.note(lambda state: state.pop("failure", None))
 
+    def landing_said(self):
+        """What a batch whose failed tests all passed alone does next, for the log."""
+        if not self.unrun: return "landing the batch"
+        return f"the batch can land once {', '.join(self.unrun)}, which the gate had not reached, passed too"
+
+    def weigh_gate(self, config, applied, base, head, result, log, round_name):
+        """(result, log, the Evidence) that a failed gate, which exited result, comes to: rerun's, and when that says
+        LAND, only once the lanes the gate had not reached ran and passed too, or failed by flakes of their own. A gate
+        stops at its first failed lane, so tests of that lane that pass alone say nothing of the lanes after it. A lane
+        among those that does not pass gives its own result and log, to be judged as any gate's, with its Evidence if
+        its failed tests were looked at, else None. A batch that lands keeps result and log, and its Evidence holds
+        every flake on the way. The flakes are recorded once what became of the batch is known (hold_flakes). A batch
+        that no flake can land, as a lane of it was reused or is isolated (whole_again), gates again at once."""
+        cleared, held, name, why = [], [], round_name, ""
+        now, said, landing = result, log, False
+        withholding, withheld = self.withholding, self.withheld
+        self.withholding, self.withheld = True, []
+        try:
+            while True:
+                found = self.rerun(config, applied, base, head, said, name)
+                if found.outcome != failure_evidence.LAND: break
+                rest = [str(lane) for lane in self.unrun]
+                cleared += found.flakes or []
+                held += [(*kept, rest) for kept in self.withheld]
+                self.withheld = []
+                if rest and self.whole_again(rest):
+                    # The same pass must not be reused again, or the next gate meets the same end.
+                    for entry in applied: self.queue.record(entry, gateCandidates={})
+                    self.say("a reused or isolated lane's pass cannot land beside a flake: gating the batch again")
+                    found = Evidence(failure_evidence.REGATE, passed_alone=True)
+                    why = "which the gate had not reached, did not run, and the batch gated again"
+                    break
+                if rest: now, said = self.finish_gate(head, round_name)
+                if not rest or not now:
+                    landing, found = True, Evidence(failure_evidence.LAND, flakes=cleared, passed_alone=True)
+                    break
+                why = (f"which the gate had not reached, did not all pass ({self.failed_lane} exited {now}), and that "
+                       "failure decided what became of the batch")
+                if now == WITHDRAWN: why = "which the gate had not reached, were stopped, so the batch gated again"
+                elif now in NO_VERDICT or self.unstarted(now):
+                    why = "which the gate had not reached, gave no verdict, so the batch did not land by this gate"
+                if now in NO_VERDICT or now == WITHDRAWN or self.unstarted(now):
+                    found = None
+                    break
+                name = f"{round_name}-{self.failed_lane}"
+        except BaseException:
+            # What the reruns proved outlives a stop of the lanes after them.
+            with contextlib.suppress(Exception):
+                self.flakes_that_did_not_land(held, "which the gate had not reached, were interrupted, so the batch did "
+                                                    "not land by this gate")
+            raise
+        finally: self.withholding, self.withheld = withholding, withheld
+        if not landing: self.flakes_that_did_not_land(held, why)
+        else:
+            for flakes, entries, outcome, rest in held:
+                self.hold_flakes(flakes, entries, {}, outcome + (f" The lanes after it, {', '.join(rest)}, ran before "
+                                                                 "that, and none kept it back." if rest else ""))
+        return (result, log, found) if landing else (now, said, found)
+
+    def flakes_that_did_not_land(self, held, why):
+        """Record the flakes weigh_gate held for a batch that did not land by them, why saying what the lanes after each did."""
+        for flakes, entries, _, rest in held:
+            self.keep_flakes(flakes, entries, {flake["test"]: "the later lanes did not pass" for flake in flakes},
+                             f"The lanes after it, {', '.join(rest)}, {why}.")
+
+    def whole_again(self, rest):
+        """Whether a flake cannot land this gate whatever rest, the lanes it had not reached, do: recording one amends
+        the commit, for which a reused pass or an isolated lane's receipt does not stand (older, isolated_pass)."""
+        return bool(self.reused_gates or any(record.get("isolation") for record in self.gate_executions.values())
+                    or self.isolation_for(isolation.working_tree(self.checkout), rest))
+
+    def finish_gate(self, head, round_name):
+        """Run the lanes the last gate had not reached when it stopped at a lane whose failed tests all passed alone,
+        on head, the commit it tested, and by the same choice of lanes: gate's (status, log). What the lanes before
+        them measured stands, so that the landing's record covers the whole gate. They are placed as any lane, not as
+        a half that ran beside another, whose gate has ended."""
+        lanes, options, measured, executions = self.unrun, self.rest_options, self.measured, self.gate_executions
+        self.round_account = None  # a round with a failure leaves the next no passes (leave_passes)
+        # The failed lane, whose tree no check reads, may have left tracked files changed, which are no later lane's.
+        self.reset(head)
+        result, log = self.gate(lanes, round_name, **options)
+        self.gate_executions = {**executions, **self.gate_executions}
+        if self.measured is None: self.measured = measured
+        return result, log
+
     def failure_note(self, **fields):
         """Set fields of the round's failure record (rerun), while it has one."""
         def change(state):
@@ -8036,7 +8127,7 @@ class Worker:
         if short:
             return Evidence(self.cut_short_again(lane, head), **seen)
         self.say(f"every failed test passed alone {RERUNS} times and no commit of the batch changes its module or a file "
-                 "it imports: landing the batch")
+                 f"it imports: {self.landing_said()}")
         return Evidence(failure_evidence.LAND, flakes=flakes, **seen)
 
     def settle_rerun(self):
@@ -8224,7 +8315,7 @@ class Worker:
         if self.group_cut:
             return Evidence(self.cut_short_again(self.failed_lane, head), **seen)
         self.say(f"every failed test passed alone {RERUNS} times and no commit of the batch changes a path {lane}'s tests "
-                 "depend on: landing the batch")
+                 f"depend on: {self.landing_said()}")
         return Evidence(failure_evidence.LAND, flakes=flakes, **seen)
 
     def owned_tests(self, flakes, applied, top, base):
@@ -9104,7 +9195,7 @@ class Worker:
         self.withholding = beside.withholding = True
         try:
             if result and result not in NO_VERDICT and result != WITHDRAWN:
-                found = self.rerun(config, applied, base, head, log, round_name)
+                result, log, found = self.weigh_gate(config, applied, base, head, result, log, round_name)
             flakes = found.flakes if found else None
             older_passes = not result or bool(flakes)
             # The newer half's failed tests are rerun before either half lands, so that a half that passed only by its
@@ -9721,7 +9812,12 @@ class Worker:
                 queue.hold(worded(SESSION, held))
                 return QUEUED
             # A failure that a rerun alone does not repeat lands, when the batch cannot reach the test (#231).
-            if found is None: found = runner.rerun(config, applied, base, head, log, round_name)
+            if found is None:
+                now, said, found = runner.weigh_gate(config, applied, base, head, result, log, round_name)
+                if (now, said) != (result, log):
+                    # Its failed tests passed alone, but a lane it had not reached did not pass: that lane is judged.
+                    self.refusals = before
+                    return self.older(config, applied, base, head, docs, ungated, now, said, round_name, found, runner)
             if found.outcome == failure_evidence.WITHDRAWN:
                 queue.mark(applied, QUEUED)
                 return QUEUED
@@ -10914,10 +11010,12 @@ class Joint:
         if result and (result in NO_VERDICT or result == WITHDRAWN or (
                 runner.unstarted(result) and not (runner.tooling and runner.batch_stops_start(self.base, head, log)))):
             raise Unsettled(members, result, log, head, runner)
+        failed = False
+        if result: failed, log = runner.confirm(self.config, members, self.base, head, log, name, result)
+        # Read after confirm, whose verdict may be a later lane's than the one the gate stopped at.
         account = {"failed_load": runner.failed_load, "failed_lane": runner.failed_lane,
                    "failed_dispatch": runner.failed_dispatch, "failed_toolkit": runner.failed_toolkit,
                    "altered_files": runner.altered_files, "stopped_note": runner.stopped_note}
-        failed = runner.confirm(self.config, members, self.base, head, log, name) if result else False
         self.known[self.key(members)] = (failed, log, account, runner)
         runner.say(f"probe {self.probes}: {ids} "
                    + ("fail" if failed else "pass" if failed is False else "fail only by tests that pass alone, which is "
@@ -11134,6 +11232,9 @@ class Beside(Worker):
         flakes = None
         if result:
             flakes = self.counted(config, base)
+            if self.result != (result, log):
+                # Its failed tests passed alone, but a lane it had not reached did not pass: that lane is judged.
+                return self.weigh(config, base, older_landed, older)
             if self.found.outcome == failure_evidence.WITHDRAWN:
                 self.queue.mark(self.newer, QUEUED)
                 self.outcome = QUEUED
@@ -11185,7 +11286,8 @@ class Beside(Worker):
             result, log = self.result
             self.found = Evidence()  # what stands unless its failed tests are rerun, however later asks would answer
             if result and result not in NO_VERDICT and result != WITHDRAWN and not self.unstarted(result):
-                self.found = self.rerun(config, self.newer, base, self.tip, log, self.round_name)
+                now, said, found = self.weigh_gate(config, self.newer, base, self.tip, result, log, self.round_name)
+                self.result, self.found = (now, said), found or Evidence()
         return self.found.flakes
 
     def repeats(self, log, unblamed, older):
@@ -11268,27 +11370,29 @@ class Probe(Beside):
         super().__init__(worker, checkout, label=TOGETHER, settles=False)
         self.checks = worker.checks
 
-    def confirm(self, config, members, base, head, log, round_name):
-        """Whether members, whose probe at head failed, fail together, by a rerun of the failed tests alone
-        (Worker.rerun, vocaro/queuekeeper#260): True when a rerun fails again, or when no failed test can be rerun, as
+    def confirm(self, config, members, base, head, log, round_name, result=1):
+        """(whether members, whose probe at head exited result, fail together, the log that says so), by a rerun of the
+        failed tests alone, and by the lanes the probe had not reached when they all pass (Worker.weigh_gate,
+        vocaro/queuekeeper#260): True when a rerun fails again, or when no failed test can be rerun, as
         a round's bisect counts a failure; None, no proof, when every failed test passed alone, so that a flaky test
         drops no entry the failure needs."""
         if self.failed_lane in self.required_isolation:
             status, repeated_log = self.gate([self.failed_lane], f"{round_name}-whole-rerun", quick=[])
             if status in NO_VERDICT or status == WITHDRAWN:
                 raise Unsettled(members, status, repeated_log, head, self)
-            return True if status else None
-        found = self.rerun(config, members, base, head, log, round_name)
+            return (True if status else None), log
+        result, log, found = self.weigh_gate(config, members, base, head, result, log, round_name)
+        if found is None: raise Unsettled(members, result, log, head, self)
         if found.outcome == failure_evidence.WITHDRAWN: raise Unsettled(members, WITHDRAWN, log, head, self)
-        if found.repeated: return True
+        if found.repeated: return True, log
         if found.passed_alone:
             self.say(f"every failed test of {', '.join(entry['id'] for entry in members)} passed alone on rerun")
-            return None
-        return True
+            return None, log
+        return True, log
 
     def keep_flakes(self, flakes, applied, touching, outcome):
         super().keep_flakes(flakes, applied, touching, "It failed a probe of the search for the entries that fail "
-                                                       "together, which counted that probe as no proof.")
+                                                       "together, which counted this failure as no proof.")
 
 
 class Stack:

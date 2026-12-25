@@ -1062,10 +1062,12 @@ Gates are never quick checks, however short. The rule and its cost are in the de
 The worker tries the cheap explanations before the expensive one:
 
 1. **A flaky test.** Each failed test is rerun alone, up to three times. If every rerun passes
-   and no commit in the batch touches the test's module or a file it imports, the batch lands. The
-   flake is recorded in the queue's status, in a `Flaky-test:` trailer on the landed commit, and on
-   the issue tracker. A test the batch itself adds is never treated as a flake: the entry that adds
-   it is sent back.
+   and no commit in the batch touches the test's module or a file it imports, the batch lands, once
+   the lanes the gate had not reached have run and passed, or failed by flaky tests alone: a gate
+   stops at its first failed lane, and lanes that already passed do not run again. If one of those
+   later lanes fails, the batch is judged by that failure. The flake is recorded in the queue's
+   status, in a `Flaky-test:` trailer on the landed commit, and on the issue tracker. A test the
+   batch itself adds is never treated as a flake: the entry that adds it is sent back.
    Filing uses `gh` on the Mac where the worker runs. When `gh auth status` fails there (for example
    over SSH, where the login keychain is locked), the worker gives `gh` the github.com token that
    `git credential fill` yields, as `GH_TOKEN` in `gh`'s own environment only; the token is never logged

@@ -215,11 +215,30 @@ class Attempts(unittest.TestCase):
         self.assertEqual(beside.outcome, mq.BISECT)
 
     def test_a_probe_whose_rerun_sees_an_entry_leave_is_unsettled(self):
-        probe = mq.Probe.__new__(mq.Probe)
-        probe.failed_lane, probe.required_isolation = None, {}
+        probe = mq.Probe(self.worker)
         with mock.patch.object(mq.Probe, "rerun", lambda *arguments: mq.Evidence(mq.failure_evidence.WITHDRAWN)):
             with self.assertRaises(mq.Unsettled):
                 probe.confirm({}, self.entries(2), "base", "head", self.home / "gate.log", "round")
+
+    def test_a_probe_whose_first_lane_flakes_is_judged_by_the_lanes_after_it(self):
+        landing = mq.Evidence(mq.failure_evidence.LAND, flakes=[], passed_alone=True)
+        for status, second, verdict in ((0, None, None), (1, mq.Evidence(repeated=True), True),
+                                        (mq.lane_results.UNMEASURED, None, mq.Unsettled)):
+            with self.subTest(status=status):
+                probe = mq.Probe(self.worker)
+                probe.failed_lane, probe.unrun, looks = "first", ["second"], iter([landing, second])
+                def gate(lanes, round_name, **options):
+                    probe.unrun, probe.failed_lane = [], "second"
+                    return status, self.home / "second.log"
+                with mock.patch.object(probe, "gate", gate), \
+                        mock.patch.object(probe, "rerun", lambda *arguments: next(looks)):
+                    arguments = {}, self.entries(2), "base", "head", self.home / "first.log", "round"
+                    if verdict is mq.Unsettled:
+                        with self.assertRaises(mq.Unsettled) as raised: probe.confirm(*arguments)
+                        self.assertEqual(raised.exception.result, status)
+                    else:
+                        log = self.home / ("second.log" if status else "first.log")
+                        self.assertEqual(probe.confirm(*arguments), (verdict, log))
 
     def test_a_declared_lane_cut_short_regates_once_and_then_bisects(self):
         (self.home / "junit.xml").write_text(
