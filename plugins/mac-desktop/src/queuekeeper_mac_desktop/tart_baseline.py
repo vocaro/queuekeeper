@@ -16,7 +16,7 @@ import time
 import uuid
 import sys
 
-from queuekeeper import farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
+from queuekeeper import disk, farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
 from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot, tart_probe
 
 
@@ -840,8 +840,30 @@ class Baselines:
         return dict(plan, action="recover", disposition="quarantine-candidate", preserved=evidence,
                     registryEvidence=registry, reason="legacy boot has no stable pre-boot volume UUID; preserve both objects unqualified")
 
+    def unfenced(self, name, item):
+        """Why the interrupted setup may still be working on this boot, or None once it is proved to have ended: its
+        supervisor is gone, admission's log says that nothing it started survived, and no process names or has open
+        the VM or its staging. The guest runs in a macOS service that is no child of the setup, and holds the disk open.
+        Each answer names the least that settles it: only a missing record of the setup's end can need a restart."""
+        pid = item["owner"]["pid"]
+        alive = host.supervisor_alive(item["owner"])
+        if alive: return f"its process, PID {pid}, still runs; let it finish or stop it, then plan again"
+        if alive is None: return f"whether its process, PID {pid}, still runs cannot be read; plan again"
+        try: farm_restart.recovered_setup(item)
+        except (OSError, ValueError) as error:
+            return (f"{error}; run qk admissions recover {pid} on that Mac, then plan again. Only if that cannot prove it, "
+                    "review qk farm restart NAME --recover-setup PROFILE --plan")
+        paths = [self.vm(name)]
+        if "bootstrapDirectory" in item: paths.append(self.bootstrap_path(name))
+        for path in paths:
+            if path.is_symlink() or not path.is_dir(): return path.name + " is missing or not a folder"
+            if why := disk.scoped_use(subprocess.run, path, re.escape(name)):
+                return f"{path}: {why}; quit what uses it, such as a VM window, then plan again"
+        return None
+
     def recovery_plan(self, request, *, before_restart=False):
-        """A lost supervisor's child may still be working. A new boot fences old processes."""
+        """A lost supervisor's child may still be working. A new boot fences old processes; on the same boot,
+        only proof that they ended does (unfenced)."""
         profile = request["profile"]
         plan = {"parentId": self.registry.parent, "profile": profile, "operation": "recover"}
         data = self.registry.read()
@@ -856,7 +878,8 @@ class Baselines:
             if not boot or boot != item["owner"]["boot"] or host.supervisor_alive(item["owner"]) is not False:
                 return dict(plan, action="pending", reason="the setup's original supervisor is not proved gone on this boot")
         elif not boot or boot == item["owner"]["boot"]:
-            return dict(plan, action="pending", reason="the interrupted setup's outstanding operations cannot be fenced")
+            why = self.unfenced(name, item) if boot else "this Mac's boot cannot be read; plan again"
+            if why: return dict(plan, action="pending", reason="the interrupted setup is not proved to have ended: " + why)
         plan["boot"] = boot
         recorded = None if before_restart else self.restart_record(item, plan)
         if request.get("quarantine"):

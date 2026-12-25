@@ -196,8 +196,10 @@ name to replace it, and qualify that candidate first. If a create or cleanup is
 interrupted and the host cannot establish the generated resource's absence, the
 `baselineSetups` journal in `environments.json` retains its admission charge. The next
 plan reports recovery is required. Keep the journal and `baseline-setups` indicator
-intact. After the Mac has restarted, the operator can review a recovery plan and
-apply it if the recorded resource is provably absent or still has its exact identity:
+intact. The operator can review a recovery plan and apply it. Without a restart, it needs proof
+that the setup ended: its process is gone, admission's log says that nothing it started survived,
+and no process has the VM or its staging folder open. If one is missing, the plan names what to stop or run
+before you plan again. Restart the Mac only if nothing can show that the setup ended. After a restart, the recorded resource must be provably absent or still have its exact identity:
 
 ```sh
 qk farm vm setup cli-v1 --host worker --recover-setup --plan
@@ -607,7 +609,8 @@ Shut down the candidate and close its Tart window. A normal stop removes the
 read-only staging share and records the offered artifact identities as preparation
 evidence. It does not claim the tools are installed. If an interrupted stop cannot
 be verified, use `--recover-setup`; recovery retains the setup charge and the
-private staging directory until the old boot and concrete ownership are fenced.
+private staging directory until the setup is proved to have ended, or the Mac has restarted,
+and the concrete ownership is confirmed.
 
 #### Verify the bootstrap and stage the runner
 
