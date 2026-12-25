@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -564,6 +565,27 @@ class FlakyReruns(Fixture):
         self.assertIn("so the batch gated again", tracked["outcome"])
         # Landed by a gate that ran whole, so with no flaky trailer.
         self.assertNotIn(f"{mq.FLAKY}:", self.tip_message())
+
+    def test_a_flake_in_an_early_unittest_lane_does_not_land_a_batch_whose_later_lane_fails(self):
+        """The gate stops at its first failed lane, so a flake there says nothing of the lanes after it."""
+        config = json.loads((self.repo / "queuekeeper.json").read_text())
+        config["lanes"]["later"] = {"timeout": 600, "command": [
+            "python3", "-c", "import pathlib, sys; sys.exit(pathlib.Path('breaks').exists())"]}
+        config["queue"]["lanes"] = ["gate", "later"]
+        self.publish(config, "Gate on two lanes")
+        self.plan.write_text("F")
+        self.commit("breaks", "breaks")
+        [identifier] = self.add("breaks")
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        log, entry = said.getvalue(), self.state(identifier)
+        self.assertEqual(entry["state"], "failed", log)
+        self.assertIn("later exited 1", log)
+        # The suite ran once whole and once alone: only what had not run was run.
+        self.assertEqual(self.runs_of_the_test(), 1 + mq.RERUNS, log)
+        [flake] = entry["flakes"]
+        self.assertEqual(flake["test"], self.TEST)
+        self.assertNotIn("landed", flake["outcome"])
+        self.assertNotIn("breaks", self.main_files())
 
     def test_the_rounds_account_names_the_failure_and_each_rerun_until_the_verdict(self):
         # A wait read the round's empty gates during reruns as a gate that had not started (vocaro/queuekeeper#41).
@@ -1927,6 +1949,205 @@ class DeclaredFlakyReruns(Fixture):
         log = self.worked()
         self.assertNotIn("rerunning each alone", log)
         self.assertEqual(self.tracked, [])
+
+
+# A lane of LanesAfterAFlake, NAME, whose one test `rerun` runs alone. RAN gets NAME for each whole run. The test fails
+# always when the tree has breaks-NAME, and only in a whole run, as a flake does, when BASE has flake-NAME, which one
+# run uses up and which also names a tracked file for that run to change.
+STEP = """import os, pathlib, sys
+
+BASE, name, alone = pathlib.Path({base!r}), sys.argv[1], len(sys.argv) > 2
+broken = pathlib.Path(f"breaks-{{name}}").exists()
+if not alone:
+    with (BASE / "ran").open("a") as ran: ran.write(name + "\\n")
+    once = BASE / f"flake-{{name}}"
+    if once.exists():
+        changes = once.read_text()
+        if changes: pathlib.Path(changes).write_text("left by the flake")
+        once.unlink()
+        broken = True
+    folder = pathlib.Path(os.environ["QUEUEKEEPER_RESULTS_DIR"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "junit.xml").write_text(f"<testsuite><testcase classname='step' name='{{name}}'>"
+                                      + ("<failure/>" if broken else "") + "</testcase></testsuite>")
+sys.exit(1 if broken else 0)
+"""
+
+
+class LanesAfterAFlake(Fixture):
+    """A gate stops at its first failed lane. When that lane's failed tests all pass alone, the lanes after it still
+    have to run and pass before the batch lands."""
+    LANES = ("first", "second", "third")
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(mq, "RERUNS", 1))
+        (self.repo / "step.py").write_text(STEP.format(base=str(self.base)))
+        run(self.repo, "git", "add", "step.py")
+        config = self.config()
+        for name in self.LANES:
+            config["lanes"][name] = {"command": ["python3", "step.py", name], "timeout": 600, "failedTests": {
+                "results": "junit.xml", "rerun": ["python3", "step.py", name, "{test}"], "paths": ["step.py"]}}
+        config["queue"].update(lanes=list(self.LANES), hookCoveredBy={"third": "all the hook runs"})
+        self.publish(config, "Gate on three lanes")
+
+    def flake(self, *lanes, changes=""):
+        for name in lanes: (self.base / f"flake-{name}").write_text(changes)
+
+    def ran(self):
+        path = self.base / "ran"
+        return path.read_text().split() if path.exists() else []
+
+    def landing(self, *files):
+        """The settled entries of one branch for each of files, and the worker's log."""
+        for name in files: self.commit(name, name)
+        ids = self.add(*files)
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        return [self.state(identifier) for identifier in ids], said.getvalue()
+
+    def test_the_lanes_that_had_not_run_run_once_before_the_batch_lands(self):
+        self.flake("first")
+        entries, log = self.landing("a", "b")
+        self.assertEqual([entry["state"] for entry in entries], ["landed", "landed"], log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+        for entry in entries:
+            self.assertEqual([flake["test"] for flake in entry["flakes"]], ["step.first"])
+            self.assertNotIn("partialGate", entry)
+        [tracked] = self.tracked
+        self.assertIn("the batch landed", tracked["outcome"])
+        self.assertIn("second, third", tracked["outcome"])
+
+    def test_a_real_failure_in_a_later_lane_blocks_the_landing_and_is_the_reason_given(self):
+        self.flake("first")
+        before = run(self.repo, "git", "rev-parse", "origin/main")
+        [entry], log = self.landing("breaks-third")
+        self.assertEqual(entry["state"], "failed", log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+        self.assertTrue(entry["log"].endswith("-third.log"), entry["log"])
+        [tracked] = self.tracked
+        self.assertEqual(tracked["test"], "step.first")
+        self.assertNotIn("the batch landed", tracked["outcome"])
+        self.assertIn("third", tracked["outcome"])
+        [event] = events.read(mq.Queue(self.repo).directory, kinds=["test.flaky"])
+        self.assertFalse(event["landed"])
+        run(self.repo, "git", "fetch", "-q", "origin")
+        self.assertEqual(run(self.repo, "git", "rev-parse", "origin/main"), before)
+
+    def test_each_flake_on_the_way_is_cleared_and_the_lanes_after_the_last_still_run(self):
+        self.flake("first", "second")
+        [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], "landed", log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+        self.assertEqual([flake["test"] for flake in entry["flakes"]], ["step.first", "step.second"])
+        self.assertEqual([tracked["test"] for tracked in self.tracked], ["step.first", "step.second"])
+        self.assertTrue(all("the batch landed" in tracked["outcome"] for tracked in self.tracked))
+        # Each rerun keeps a log of its own.
+        self.assertEqual(len({path for flake in entry["flakes"] for path in flake["rerunLogs"]}), 2)
+
+    def test_a_flake_and_then_a_real_failure_after_another_flake_blocks_the_landing(self):
+        self.flake("first", "second")
+        [entry], log = self.landing("breaks-third")
+        self.assertEqual(entry["state"], "failed", log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+
+    def test_a_flake_in_the_last_lane_lands_without_running_any_lane_again(self):
+        self.flake("third")
+        [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], "landed", log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+        self.assertEqual([flake["test"] for flake in entry["flakes"]], ["step.third"])
+
+    def test_a_gate_that_passes_runs_each_lane_once(self):
+        [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], "landed", log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+        self.assertNotIn("flakes", entry)
+
+    def test_a_later_lane_with_no_verdict_lands_nothing_by_itself(self):
+        """The rest of the gate gives no verdict, so the batch gates again whole, as after any gate without one."""
+        self.flake("first")
+        gate, seen = mq.Worker.gate, []
+        def unmeasured_once(worker, lanes, round_name, **options):
+            seen.append([str(lane) for lane in lanes])
+            if len(seen) == 2:
+                log = self.base / "unmeasured.log"
+                log.write_text("nothing measured\n")
+                worker.failed_lane = lanes[0]
+                return mq.lane_results.UNMEASURED, log
+            return gate(worker, lanes, round_name, **options)
+        with patch.object(mq.Worker, "gate", unmeasured_once): [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], "landed", log)
+        self.assertEqual(seen, [list(self.LANES), ["second", "third"], list(self.LANES)], log)
+        self.assertEqual(self.ran(), ["first", *self.LANES], log)
+        [tracked] = self.tracked
+        self.assertNotIn("the batch landed", tracked["outcome"])
+
+    def test_a_removed_entry_stops_the_lanes_that_remain(self):
+        self.flake("first")
+        gate, seen = mq.Worker.gate, []
+        def removing(worker, lanes, round_name, **options):
+            seen.append([str(lane) for lane in lanes])
+            if len(seen) == 2: mq.remove(worker.queue, worker.gating[0], quiet=True)
+            return gate(worker, lanes, round_name, **options)
+        with patch.object(mq.Worker, "gate", removing): [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], mq.REMOVED, log)
+        self.assertEqual(self.ran(), ["first"], log)
+        self.assertNotIn("a", self.main_files())
+        self.assertIn("were stopped", self.tracked[0]["outcome"])
+
+    def test_a_tracked_file_the_flaky_lane_left_changed_is_not_blamed_on_a_later_lane(self):
+        self.flake("first", changes="lane.py")
+        [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], "landed", log)
+        self.assertEqual(self.ran(), list(self.LANES), log)
+
+    def test_an_interrupt_of_the_lanes_that_remain_keeps_the_flakes_record(self):
+        self.flake("first")
+        gate, seen = mq.Worker.gate, []
+        def interrupted(worker, lanes, round_name, **options):
+            seen.append(lanes)
+            if len(seen) == 2: raise mq.processes.Interrupted(signal.SIGTERM, "stand-in")
+            return gate(worker, lanes, round_name, **options)
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with patch.object(mq.Worker, "gate", interrupted), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(mq.processes.Interrupted): self.work()
+        self.assertNotIn("a", self.main_files())
+        self.assertIn("were interrupted", self.tracked[0]["outcome"])
+        self.assertEqual([flake["test"] for flake in self.state(identifier)["flakes"]], ["step.first"])
+
+    def test_a_batch_no_flake_can_land_gates_again_before_the_lanes_that_remain(self):
+        """As when a lane before the flake was reused: the landing could not keep that pass."""
+        self.flake("first")
+        with patch.object(mq.Worker, "whole_again", lambda worker, rest: True): [entry], log = self.landing("a")
+        self.assertEqual(entry["state"], "landed", log)
+        self.assertEqual(self.ran(), ["first", *self.LANES], log)
+        self.assertIn("the batch gated again", self.tracked[0]["outcome"])
+
+    def test_a_reused_or_isolated_lane_keeps_a_flake_from_landing_the_gate(self):
+        worker = mq.Worker(mq.Queue(self.repo))
+        self.assertFalse(worker.whole_again(["third"]))
+        worker.reused_gates = {"first": {}}
+        self.assertTrue(worker.whole_again(["third"]))
+        worker.reused_gates, worker.gate_executions = {}, {"first": {"isolation": {"state": "x"}}}
+        self.assertTrue(worker.whole_again(["third"]))
+        worker.gate_executions = {}
+        with patch.object(worker, "isolation_for", lambda candidate, lanes: {lane: "vm" for lane in lanes}):
+            self.assertTrue(worker.whole_again(["third"]))
+
+    def test_what_the_first_lanes_measured_and_their_choice_outlive_the_rest_of_the_gate(self):
+        worker, seen = mq.Worker(mq.Queue(self.repo)), []
+        worker.unrun, worker.rest_options = ["third"], {"members": {"third": ["x"]}}
+        worker.measured, worker.gate_executions = {"seconds": 1}, {"first": {"testedRevision": "c"}}
+        def gate(lanes, round_name, **options):
+            seen.append((lanes, options))
+            worker.measured, worker.gate_executions = None, {"third": {"testedRevision": "c"}}
+            return 0, None
+        with patch.object(worker, "gate", gate), patch.object(worker, "reset") as reset:
+            self.assertEqual(worker.finish_gate("c", "round"), (0, None))
+        reset.assert_called_once_with("c")
+        self.assertEqual(seen, [(["third"], {"members": {"third": ["x"]}})])
+        self.assertEqual((worker.measured, sorted(worker.gate_executions)), ({"seconds": 1}, ["first", "third"]))
 
 
 class DeclaredFailures(unittest.TestCase):

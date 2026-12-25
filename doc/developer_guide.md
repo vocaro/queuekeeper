@@ -1554,6 +1554,15 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   cancels the other members' runs and gives each a receipt whose outcome is `parallel.CUT_SHORT`,
   which `Worker.read_group` puts in `group_cut` rather than among the failed members, so that the
   failed member's tests are still rerun and blamed.
+- **The lanes after a flake still run.** A gate stops at its first failed lane, so failed tests that
+  all pass alone say nothing of the lanes after it (`unrun`). `Worker.weigh_gate`, which every caller that
+  may land a batch uses in place of `Worker.rerun`, then has `finish_gate` run those lanes, and only
+  those, on the same commit, and looks again at one that fails. The batch lands only once each lane
+  passed or failed by flakes alone. Otherwise the later lane's status and log replace the gate's, and
+  the batch is judged by them as by any gate's. The flakes are recorded once that is known.
+  When a lane was reused or is isolated, a flake cannot land the batch at all, so it gates again
+  without running the rest first (`whole_again`). A probe of the search for entries that fail together
+  finishes its lanes in the same way, so one with an isolated lane is no proof after a flake.
 - **A flake lands only if untouched.** When every rerun passes, the batch lands only if no commit
   changes the test's module or a project file it imports, followed through the module's own import
   statements at any depth. The flake is recorded in the entry's `flakes`, the worker log, a
