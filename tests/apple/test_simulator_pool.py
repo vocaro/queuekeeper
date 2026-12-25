@@ -439,6 +439,115 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(simulator_pool.clear_domains(None, udid), 0)
         self.assertTrue((elsewhere / "DOMAIN").is_dir())
 
+    def add_domain(self, udid):
+        """A file provider's domain in the device's data, which simctl then may neither delete nor erase."""
+        (self.simctl.data(udid) / simulator_pool.PROVIDER_DOMAINS / "ONE" / ".Trash").mkdir(parents=True, exist_ok=True)
+
+    def mark_deleted(self, udid):
+        """What a refused deletion leaves in the device's device.plist."""
+        (self.simctl.data(udid).parent / "device.plist").write_bytes(plistlib.dumps({"UDID": udid, "isDeleted": True}))
+
+    def refuse_with_domains(self):
+        """Make the fake refuse, as simctl does, to erase a device that holds a domain."""
+        real = self.simctl.__call__
+        def run(*arguments, timeout=600):
+            if arguments[0] == "erase" and any(
+                    (self.simctl.data(arguments[1]) / simulator_pool.PROVIDER_DOMAINS).glob("*")):
+                self.simctl.calls.append(arguments)
+                return subprocess.CompletedProcess(arguments, 1, "", self.REFUSED)
+            return real(*arguments, timeout=timeout)
+        self.pool.run = run
+
+    def test_a_take_removes_a_file_providers_folders_before_it_erases_the_member(self):
+        # vocaro/queuekeeper#669: the erase was refused, so each take passed over the member and made another.
+        for asked in (False, True):
+            with self.subTest(erase=asked):
+                udid = next(iter(self.simctl.devices), None) or self.simctl.add("Project Duo 1")
+                self.add_domain(udid)
+                self.refuse_with_domains()
+                lease = self.pool.take(DUO, RUNTIME, purpose="Tests", erase=asked)
+                self.assertEqual((lease.udid, self.simctl.origin(udid)), (udid, "erased"))
+                self.assertIn("removed 1 file provider domain folder(s)", "\n".join(self.log))
+                self.pool.release(lease, outcome="done")
+
+    def test_a_take_that_keeps_a_members_state_keeps_its_file_providers_folders(self):
+        udid = self.simctl.add("Project Duo 1")
+        self.add_domain(udid)
+        self.assertEqual(self.pool.take(DUO, RUNTIME, purpose="Tests", keep_state=True).udid, udid)
+        self.assertTrue((self.simctl.data(udid) / simulator_pool.PROVIDER_DOMAINS / "ONE").is_dir())
+
+    def test_a_take_never_hands_out_a_member_marked_deleted_and_leaves_its_release_alone(self):
+        # An erase does not clear the mark, and the device never boots again.
+        for options in ({}, {"erase": True}, {"keep_state": True}):
+            with self.subTest(**options):
+                first, second = (self.simctl.add(f"Project Duo {number}", days=1) for number in (1, 2))
+                for name, udid in (("Project Duo 1", first), ("Project Duo 2", second)):
+                    self.mark_deleted(udid)
+                    self.release_entry(name, udid, days=1 / 48)
+                before = {name: devices.Record(self.path).entry(name) for name in ("Project Duo 1", "Project Duo 2")}
+                lease = self.pool.take(DUO, RUNTIME, purpose="Tests", **options)
+                self.assertEqual(lease.key, "Project Duo 3")
+                self.assertEqual({name: devices.Record(self.path).entry(name) for name in before}, before)
+                self.assertFalse([call for call in self.simctl.calls
+                                  if call[0] == "erase" and call[1] in (first, second)])
+                self.pool.release(lease, outcome="done")
+                # Its hour passes though takes go on. The kind's lowest stays, as any other would.
+                self.pool.clock = lambda: NOW + timedelta(hours=1)
+                self.assertIn("Project Duo 2", self.pool.prune(DUO, RUNTIME))
+                self.assertIn(first, self.simctl.devices)
+                self.pool.clock = lambda: NOW
+                self.simctl.devices.clear()
+
+    def test_a_member_marked_deleted_after_the_listing_is_released_and_not_handed_out(self):
+        udid = self.simctl.add("Project Duo 1")
+        self.release_entry("Project Duo 1", udid, days=2)
+        reserve = self.pool._reserve
+        def marked_meanwhile(key, *arguments, **options):
+            if key == "Project Duo 1": self.mark_deleted(udid)
+            return reserve(key, *arguments, **options)
+        self.pool._reserve = marked_meanwhile
+        self.assertEqual(self.pool.take(DUO, RUNTIME, purpose="Tests").key, "Project Duo 2")
+        entry = devices.Record(self.path).entry("Project Duo 1")
+        self.assertEqual(entry["state"], "released")
+        self.assertIn("marked it deleted", entry["run"])
+        self.assertEqual(simulator_pool.last_release(entry), {"releasedAt": (NOW - timedelta(days=2)).isoformat()})
+
+    def test_a_take_whose_erase_fails_does_not_keep_the_member_from_being_pruned(self):
+        # Each failed take released the member anew, so with takes each half hour its hour never ended.
+        self.simctl.add("Project Duo 1", state="Booted")
+        stuck = self.simctl.add("Project Duo 2", days=1)
+        used = NOW - timedelta(minutes=30)
+        self.release_entry("Project Duo 2", stuck, days=1 / 48)
+        self.simctl.fail["erase"] = lambda rest: (1, "", "no space left")
+        for _ in range(3):
+            lease = self.pool.take(DUO, RUNTIME, purpose="Tests", prune=False)
+            self.pool.release(lease, outcome="done")
+            entry = devices.Record(self.path).entry("Project Duo 2")
+            self.assertTrue(entry["run"].startswith("Erase failed before Tests"), entry["run"])
+            # The real use before the failures still counts.
+            self.assertEqual(simulator_pool.last_release(entry), {"releasedAt": used.isoformat()})
+        self.assertEqual(self.reasons()["Project Duo 2"][0], False)
+        self.pool.clock = lambda: NOW + timedelta(minutes=31)
+        self.assertEqual(self.reasons()["Project Duo 2"][0], True)
+        # A use after them counts again.
+        del self.simctl.fail["erase"]
+        lease = self.pool.take(DUO, RUNTIME, purpose="Tests", prune=False)
+        self.assertEqual(lease.udid, stuck)
+        self.pool.release(lease, outcome="done")
+        entry = devices.Record(self.path).entry("Project Duo 2")
+        self.assertEqual(simulator_pool.last_release(entry), {"releasedAt": entry["releasedAt"]})
+
+    def test_a_failed_prune_keeps_the_release_before_it(self):
+        self.simctl.add("Project Duo 1")
+        stuck = self.simctl.add("Project Duo 2", days=1)
+        self.release_entry("Project Duo 2", stuck, days=1)
+        self.simctl.fail["delete"] = lambda rest: (124, "", "timed out")
+        self.assertEqual(self.pool.prune(udids={stuck}), [])
+        entry = devices.Record(self.path).entry("Project Duo 2")
+        self.assertEqual(simulator_pool.last_release(entry), {"releasedAt": (NOW - timedelta(days=1)).isoformat()})
+        self.assertEqual(simulator_pool.last_release({"run": "Pruning failed: simctl delete exited 1", "releasedAt": "x",
+                                                      simulator_pool.DELETION_FAILED: {"count": 1}}), {})
+
     def test_a_deletion_that_reached_its_limit_and_finished_is_a_deletion(self):
         self.simctl.add("Project Duo 1")
         gone = self.simctl.add("Project Duo 2", days=1)
@@ -461,7 +570,7 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(self.pool.release(lease, outcome="done"))
 
     def test_a_take_passes_over_a_member_simctl_may_not_delete(self):
-        # simctl marks such a device deleted: it refuses to erase it and to boot it.
+        # simctl marks such a device deleted, and it never boots again.
         stuck = self.simctl.add("Project Duo 1")
         self.release_entry("Project Duo 1", stuck, days=1)
         value = json.loads(self.path.read_text())

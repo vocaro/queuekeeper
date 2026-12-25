@@ -66,6 +66,9 @@ PRUNE_AFTER = timedelta(hours=1)
 DELETION_FAILED = "deletionFailed"
 # How the outcome of a prune that could not delete its device starts.
 PRUNING_FAILED = "Pruning failed"
+# The entry field of a reservation that ended without the device being handed out, as when its erase or deletion
+# failed: the release before it that counts as the end of a use (`releasedAt`), or nothing when none does.
+NOT_HANDED_OUT = "notHandedOut"
 # How long takes wait to try a deletion again that failed for another reason, such as its time limit: the first
 # after one failure, twice as long after each more in a row, up to the second.
 DELETION_RETRY, DELETION_RETRY_LONGEST = timedelta(hours=1), timedelta(hours=24)
@@ -255,9 +258,10 @@ def instant(value):
 
 
 def clear_domains(data, udid):
-    """Remove the file providers' domain folders from the data of a shut-down device that is about to be deleted,
-    since simctl cannot delete a device that has one; how many were removed. data is the path simctl lists for the
-    device udid: any other is left alone, and so is a link. What cannot be removed stays for simctl to report."""
+    """Remove the file providers' domain folders from the data of a shut-down device that is about to be deleted or
+    erased, since simctl can do neither to a device that has one; how many were removed. data is the path simctl lists
+    for the device udid: any other is left alone, and so is a link. What cannot be removed stays for simctl to
+    report."""
     removed = 0
     if not data or Path(data).name != "data" or Path(data).parent.name.upper() != udid: return removed
     holder = Path(data) / PROVIDER_DOMAINS
@@ -271,6 +275,23 @@ def clear_domains(data, udid):
         except (OSError, subprocess.SubprocessError): continue
         if not os.path.lexists(domain): removed += 1
     return removed
+
+
+def marked_deleted(data, udid):
+    """Whether CoreSimulator marked a device deleted, as it does before a deletion that it is then refused. Such a
+    device stays listed and can be erased once clear_domains ran, but the mark stays and it never boots again
+    ("Unable to boot deleted device"), so only its deletion is left (vocaro/queuekeeper#669, measured with Xcode
+    27.3). False when its device.plist cannot be read."""
+    if not data or Path(data).parent.name.upper() != udid: return False
+    try:
+        with (Path(data).parent / "device.plist").open("rb") as stream: device = plistlib.load(stream)
+        return device.get("isDeleted") is True
+    except (OSError, ValueError, AttributeError, ExpatError):
+        return False
+
+
+MARKED = ("simctl marked it deleted when a deletion failed, so it cannot boot; takes pass it over until pruning "
+          "deletes it")
 
 
 def listed_size(entry):
@@ -554,6 +575,14 @@ def prune_failed(entry):
     return bool(entry.get(DELETION_FAILED)) and str(entry.get("run")).startswith(PRUNING_FAILED)
 
 
+def last_release(entry):
+    """The release that ended the last use a released entry knows of, as {"releasedAt": stamp}, or {} when it knows
+    of none. A try that never handed the device out is no use; the release before it counts on."""
+    if isinstance(entry.get(NOT_HANDED_OUT), dict): return entry[NOT_HANDED_OUT]
+    # What the first version of a recorded failed prune wrote.
+    return {} if prune_failed(entry) else {"releasedAt": entry.get("releasedAt")}
+
+
 def prunable(member, pool_members, entries, now, idle_kinds=False, kind_after=KIND_PRUNE_AFTER):
     """(True, reason) when the pruning rule lets a session delete the member, else (False, reason). The
     lowest-numbered member of its kind goes only with idle_kinds, which a requested prune passes and a take's
@@ -580,10 +609,10 @@ def prunable(member, pool_members, entries, now, idle_kinds=False, kind_after=KI
     for key, entry in entries.items():
         if device_record.condition(entry) != "released":
             return False, f"its record entry {key} is {device_record.condition(entry)}"
-        if prune_failed(entry): continue
-        released = instant(entry.get("releasedAt"))
+        if not (last := last_release(entry)): continue
+        released = instant(last.get("releasedAt"))
         if released is None or now - released <= after:
-            return False, f"its record entry {key} was released {entry.get('releasedAt') or 'at an unrecorded time'}"
+            return False, f"its record entry {key} was released {last.get('releasedAt') or 'at an unrecorded time'}"
     gone = "" if member.available else "; its runtime is no longer installed"
     last = "" if after is PRUNE_AFTER else ", the last member of a kind unused as long"
     return True, f"unused since {member.last_used:%Y-%m-%d %H:%M}, more than {span(after)}{last}{gone}"
@@ -606,10 +635,10 @@ def template_prunable(template, pool_members, entries, now, after=KIND_PRUNE_AFT
     for key, entry in entries.items():
         if device_record.condition(entry) != "released":
             return False, f"its record entry {key} is {device_record.condition(entry)}"
-        if prune_failed(entry): continue
-        released = instant(entry.get("releasedAt"))
+        if not (last := last_release(entry)): continue
+        released = instant(last.get("releasedAt"))
         if released is None or now - released <= after:
-            return False, f"its record entry {key} was released {entry.get('releasedAt') or 'at an unrecorded time'}"
+            return False, f"its record entry {key} was released {last.get('releasedAt') or 'at an unrecorded time'}"
     return True, (f"its kind has no member left and it is unused since {template.last_used:%Y-%m-%d %H:%M}, "
                   f"more than {span(after)}")
 
@@ -1028,7 +1057,7 @@ class Pool(Holds):
         # rather than counting files. Other work on that volume can move the reading either way.
         before = disk.free_space(target)
         started = time.monotonic()
-        erased = self.run("erase", lease.udid)
+        erased = self._erase(lease)
         if erased.returncode != 0:
             return False, f"simctl erase {lease.key} exited {erased.returncode}: {erased.stderr.strip()}"
         try:
@@ -1122,9 +1151,10 @@ class Pool(Holds):
         record = self.record.load()
         candidates = (member for member in self.members(listing)
                       if member.kind == (device_type, runtime) and member.state == "Shutdown" and member.available
-                      # simctl neither erases nor boots a device it was refused the deletion of: it stays marked
-                      # deleted (vocaro/queuekeeper#669).
+                      # A device whose deletion was refused stays marked deleted and cannot boot, even once erased
+                      # (vocaro/queuekeeper#669). It is not reserved either, so that its hour before pruning runs on.
                       and not (deletion_failed(member, record) or {}).get("refused")
+                      and not marked_deleted(member.data, member.udid)
                       and member.udid not in exclude and all(device_record.condition(entry) == "released"
                                                             for entry in entries_for(member, record).values()))
         details = {"preservation": preservation or (KEPT_STATE if keep_state else PRESERVATION)}
@@ -1136,15 +1166,17 @@ class Pool(Holds):
             return Lease(member.name, member.udid, revision, kept=keep_state)
 
         def reset(lease):
-            """(erased, why) once the member is reset, erased or kept as asked, or None when it was booted since
-            the listing, its reservation kept for recovery."""
+            """(erased, why) once the member is reset, erased or kept as asked, None when it was booted since the
+            listing, its reservation kept for recovery, or why it cannot be used, as a string."""
             erased, why = None, None
             # The listing predates the reservation. Never reset, erase or boot a device booted since then.
             if self.state(lease.udid) != "Shutdown":
                 self.log(f"{lease.key} is no longer shut down; its reservation is kept for recovery")
                 return None
+            # Nor hand out one that another session's prune failed to delete since then.
+            if marked_deleted(reserved[lease.udid].data, lease.udid): return MARKED
             if erase:
-                erased, why = self.run("erase", lease.udid), ERASE_ASKED
+                erased, why = self._erase(lease), ERASE_ASKED
             elif not keep_state:
                 source, why = self.template(device_type, runtime, reserved[lease.udid].label, purpose, use="copy")
                 done = False
@@ -1156,7 +1188,7 @@ class Pool(Holds):
                         self.release(source, outcome=f"{'Copied' if done else 'Not copied'} into {lease.key} "
                                                      f"for {purpose}", shutdown=False)
                 if not done:
-                    erased = self.run("erase", lease.udid)
+                    erased = self._erase(lease)
             return erased, why
 
         for lease, result in device_record.reset_candidates(
@@ -1166,9 +1198,12 @@ class Pool(Holds):
             abandon=lambda lease: self.release(lease, outcome=f"Stopped before {purpose}", shutdown=False),
         ):
             if result is None: continue
+            if isinstance(result, str):
+                self._pass_over(lease, f"Not taken for {purpose}: {result}")
+                continue
             member, (erased, why) = reserved[lease.udid], result
             if erased is not None and erased.returncode != 0:
-                self.release(lease, outcome=f"Erase failed before {purpose}: {erased.stderr.strip()}", shutdown=False)
+                self._pass_over(lease, f"Erase failed before {purpose}: {erased.stderr.strip()}")
                 continue
             if not keep_state: self._forget_failure(lease)
             if keep_state:
@@ -1462,14 +1497,37 @@ class Pool(Holds):
                                    kind_after=kind_after))
                 for member in found if device_type is None or member.kind == (device_type, runtime)]
 
+    def _clear_domains(self, name, udid, data):
+        """clear_domains, said."""
+        if cleared := clear_domains(data, udid):
+            self.log(f"{name} ({udid}): removed {cleared} file provider domain folder(s), with which simctl can "
+                     "neither erase nor delete it")
+
+    def _erase(self, lease):
+        """simctl erase of a member lease holds, its file providers' domains removed first when it is still seen
+        shut down."""
+        found = self.entries().get(lease.udid) or {}
+        if found.get("state") == "Shutdown": self._clear_domains(lease.key, lease.udid, found.get("dataPath"))
+        return self.run("erase", lease.udid)
+
+    def _not_handed_out(self, lease):
+        """The NOT_HANDED_OUT field of a reservation that ends without handing its device out."""
+        previous = (self.record.entry(lease.key) or {}).get("previousLease")
+        return {NOT_HANDED_OUT: last_release(previous) if isinstance(previous, dict) else {}}
+
+    def _pass_over(self, lease, outcome):
+        """Release a member that a take reserved and could not use. The try counts as no use of it, so that takes
+        that keep failing on a member do not keep it from being pruned."""
+        lease.revision = self.record.update(lease.key, owner=self.owner, revision=lease.revision,
+                                            **self._not_handed_out(lease))["revision"]
+        self.release(lease, outcome=outcome, shutdown=False)
+
     def _delete_device(self, lease, device):
         """Delete a device lease holds with simctl: None once simctl no longer lists it, else (what to say, the
         outcome to release its reservation with) (device_record.prune_reserved), the failure recorded on its
         entry, so that takes pass it over (deletion_retry) and `list`, `qk doctor` and `qk disk` show it."""
         # The caller holds the reservation and saw the device shut down under it.
-        if cleared := clear_domains(device.data, device.udid):
-            self.log(f"{device.name} ({device.udid}): removed {cleared} file provider domain folder(s), which simctl "
-                     "cannot delete a device with")
+        self._clear_domains(device.name, device.udid, device.data)
         deleted = self.run("delete", device.udid, timeout=300)
         # A deletion that reached its time limit may still have finished.
         if self.state(device.udid) is None: return None
@@ -1480,7 +1538,7 @@ class Pool(Holds):
                   "count": earlier.get("count", 0) + 1, "error": error[:DELETION_ERROR_KEPT],
                   "refused": rejected(deleted) and DELETION_REFUSED.search(error) is not None}
         lease.revision = self.record.update(lease.key, owner=self.owner, revision=lease.revision,
-                                            **{DELETION_FAILED: failed})["revision"]
+                                            **{DELETION_FAILED: failed}, **self._not_handed_out(lease))["revision"]
         return (f"{device.name} ({device.udid}): simctl delete failed: {deletion_said(self.name, device, failed)}",
                 f"{PRUNING_FAILED}: simctl delete exited {deleted.returncode}")
 
@@ -1973,6 +2031,7 @@ def main(argv, project=None):
             stuck = {device.udid: f"; {deletion_said(name, device, failed)}"
                      for device, failed in undeleted(name, listing, loaded)}
             for member, allowed, reason in pool.eligible(listing=listing):
+                if marked_deleted(member.data, member.udid): reason += f"; {MARKED}"
                 print(f"{member.name}  {member.udid}  {member.runtime.rsplit('.', 1)[-1]}  {member.state}  "
                       f"{'prunable' if allowed else 'kept'}: {reason}; {origin(record.get(member.name))}"
                       + stuck.get(member.udid, ""))
