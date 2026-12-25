@@ -45,7 +45,7 @@ import subprocess
 import tempfile
 import time
 
-from . import disk, git_state, offload_host, resources
+from . import disk, git_state, offload_host, resources, worktree_links
 
 SCHEMA = 1
 # Under the repository's common Git directory, beside the queue's entries.
@@ -164,6 +164,8 @@ def registrations(common):
         except OSError: reason = ""
         try: head = (admin / "HEAD").read_text().strip()
         except OSError: head = ""
+        # A relative one, as Git writes with worktree.useRelativePaths, is relative to the administrative folder.
+        gitdir = os.path.normpath(os.path.join(os.path.realpath(admin), gitdir))
         found.append({"path": os.path.dirname(gitdir), "admin": admin, "reason": reason, "head": head})
     return found
 
@@ -405,6 +407,12 @@ def forget_gone(root, reasons, *, mine=None, settled=SETTLED, dry_run=False, git
             try: changed = max(entry.stat().st_mtime for entry in (admin, *admin.iterdir()))
             except OSError: continue
             if time.time() - changed < settled: continue
+        # Renamed with its repository, not gone: forgetting it would leave nothing to repair (vocaro/queuekeeper#675).
+        if moved := worktree_links.moved_to(common, each):
+            results.append({"path": path, "reason": each["reason"], "outcome": KEPT,
+                            "why": f"its folder is now {moved}: mend it with "
+                                   f"`{worktree_links.repair(worktree_links.main_of(common), moved)}`"})
+            continue
         why = forget_missing(root, path, reasons, git, dry_run)
         results.append({"path": path, "reason": each["reason"], "outcome": KEPT if why else FORGOTTEN,
                         "why": why or "its folder had gone and its HEAD is landed; its registration is forgotten"})

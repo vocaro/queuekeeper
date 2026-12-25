@@ -65,7 +65,7 @@ import time
 
 from queuekeeper_mobile import device_pass, devices
 from . import apple_platform  # noqa: F401 -- switches the Apple platform on
-from queuekeeper import processes, worktree_ownership
+from queuekeeper import processes, worktree_links, worktree_ownership
 from .settings import APP_PLATFORMS
 from queuekeeper.checkout import python_path
 from queuekeeper.config import TOOLKIT_ROOT, load
@@ -132,7 +132,8 @@ def git(directory, *arguments, check=True, timeout=GIT_TIMEOUT):
     done = subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, env=git_environment(), timeout=timeout)
     if check and done.returncode:
-        raise Failed(f"git {' '.join(arguments)} in {directory} failed: {done.stderr.strip() or done.stdout.strip()}")
+        raise Failed(f"git {' '.join(arguments)} in {directory} failed: {done.stderr.strip() or done.stdout.strip()}"
+                     f"{worktree_links.hint(directory, done.stderr)}")
     return done
 
 
@@ -229,8 +230,14 @@ def repository(root):
 
 
 def ensure_source(root, store):
-    """The store's source worktree, made from root's repository the first time and locked."""
-    if (store.source / ".git").exists(): return store.source
+    """The store's source worktree, made from root's repository the first time and locked. One whose link a renamed
+    project folder broke is linked again when it is proven to be this one (vocaro/queuekeeper#675)."""
+    if (store.source / ".git").exists():
+        if worktree_links.stale(store.source) and (before := worktree_links.relink(
+                worktree_ownership.common_dir(repository(root)), store.source, SOURCE_REASON)):
+            say(f"linked {store.source} to {repository(root)} again: it named {before}, which a renamed or moved "
+                "folder left behind")
+        return store.source
     if store.source.exists():
         raise Failed(f"{store.source} exists but is no worktree; move it aside to let qk app make its own there")
     store.source.parent.mkdir(parents=True, exist_ok=True)

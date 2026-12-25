@@ -96,6 +96,7 @@
     "queuekeeper.wait_history",
     "queuekeeper.waiting",
     "queuekeeper.window_placement",
+    "queuekeeper.worktree_links",
     "queuekeeper.worktree_ownership",
     "queuekeeper_android",
     "queuekeeper_android.adb",

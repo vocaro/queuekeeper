@@ -73,7 +73,7 @@ import uuid
 import zlib
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
-from . import count_history, window_placement, toolchains, toolchain_plan, toolchain_safety
+from . import count_history, window_placement, toolchains, toolchain_plan, toolchain_safety, worktree_links
 from . import placement
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
@@ -677,7 +677,8 @@ def git(root, *arguments, variables=None):
     result = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True,
                             env=variables or environment(), timeout=120)
     if result.returncode:
-        raise RuntimeError(f"git {' '.join(arguments)} in {root} failed: {result.stderr.strip()}")
+        raise RuntimeError(f"git {' '.join(arguments)} in {root} failed: {result.stderr.strip()}"
+                           f"{worktree_links.hint(root, result.stderr)}")
     return result.stdout.strip()
 
 

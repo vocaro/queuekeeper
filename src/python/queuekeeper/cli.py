@@ -25,7 +25,7 @@ from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJEC
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import isolated_execution, isolation, packaged, views, visibility, toolchains
+from . import isolated_execution, isolation, packaged, views, visibility, toolchains, worktree_links
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -2535,6 +2535,9 @@ def perform(argv, report, *, start_project=None):
             pull_request_errors = pull_requests.doctor_errors(root, config)
             # What a push by hand from this checkout runs, put right where it can be (git_hooks).
             warnings += git_hooks.check(root, config.get("gitHooks"), repair=not check_only)
+            # Each worktree whose link to its repository a renamed folder broke (vocaro/queuekeeper#675).
+            broken_links, link_notes = worktree_links.doctor(root, TOOLKIT_ROOT)
+            warnings += broken_links
             # Each of the farm's Macs that take work now is compared with this Mac, in the farm's order: a difference
             # is an error, and a Mac that cannot be reached is unchecked. A farm with none compares this Mac with none.
             timing_histories = []
@@ -2606,7 +2609,7 @@ def perform(argv, report, *, start_project=None):
                 "notes": list(dict.fromkeys([*(note for hosts in compared for note in remote.python_crash_notes(hosts)),
                                              *(note for hosts in compared for note in remote.qk_path_notes(hosts)),
                                              *lane_coverage.skipping_notes(affected),
-                                             *plugin_notes, *agent_notes,
+                                             *plugin_notes, *agent_notes, *link_notes,
                                              *([launcher_note] if launcher_note else []),
                                              *([newer] if newer else [])])),
                 "testLanes": test_lanes, **({"isolation": isolated} if isolated else {}),
