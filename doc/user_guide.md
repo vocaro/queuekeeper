@@ -107,12 +107,15 @@ The Apple plugin has [requirements of its own](../plugins/apple/src/queuekeeper_
 
 ### Install
 
-Queuekeeper supports installation from a Git checkout. A release tag selects the core and all
-plugins together. There is no supported `pip install` of a Queuekeeper release. Projects sharing
-the checkout can declare [the oldest release they need](#the-release-a-project-needs).
+Install Queuekeeper from a Git checkout or, from the first release after v2.0.0,
+[with Homebrew](#install-with-homebrew). Either installs the core and all plugins of one release
+together, for every project on the Mac. Use a checkout on a Mac you add to the
+[build farm](#the-build-farm), to follow unreleased changes, or if project scripts import
+Queuekeeper as an installed package. There is no supported `pip install` of a Queuekeeper release.
+Projects can declare [the oldest release they need](#the-release-a-project-needs).
 
-Clone the repository, check out the latest release, and run its setup script with the Python that
-will run Queuekeeper.
+To install from a checkout, clone the repository, check out the latest release, and run its setup
+script with the Python that will run Queuekeeper.
 
 ```sh
 git clone https://github.com/vocaro/queuekeeper.git ~/Development/queuekeeper
@@ -184,6 +187,53 @@ asks nothing: `git pull --ff-only` already brings it every release.
 Use the Python that installed `qk` to run `python3 tools/install-checkout.py --check`. It checks
 the command and that Python's import paths. With `--remove` it removes both, leaving the CPU limit
 alone.
+
+#### Install with Homebrew
+
+Homebrew can install any release after v2.0.0, once that release is in the tap:
+
+```sh
+brew install vocaro/tap/queuekeeper
+qk --version
+```
+
+Homebrew installs Python 3.14 with it, and there is no setup script to run. The first `qk` command
+takes a few seconds: it prepares the release for your account and gives this Mac the CPU limit of
+70% described above, unless its limits file already sets one.
+
+To update, run:
+
+```sh
+brew upgrade queuekeeper
+```
+
+You can upgrade while a queue is running. Queuekeeper never runs from Homebrew's own folder, which
+an upgrade deletes. It keeps each release in `~/Library/Application Support/queuekeeper/installed`
+and runs a read-only copy under `~/Development/queuekeeper-pins/queuekeeper`:
+
+- A command, gate or worker already running finishes with the release it started with.
+- Each queue moves to the new release before its next round, with nothing to restart.
+- The next `qk` command you type uses the new release. If that release cannot start, the one before
+  stays in use and the command says why.
+
+`qk doctor` notes when a newer release is out, as it does for a checkout, and names
+`brew upgrade queuekeeper`.
+
+Some things differ from a checkout:
+
+- **Project scripts** that import `queuekeeper` or a plugin need its path, since nothing is added to
+  Python's user site: `PYTHONPATH="$(qk python-path queuekeeper_apple.devices)" python3 SCRIPT`.
+- **A project's own `scripts/qk`** finds the installed command only if it was copied from a release
+  after v2.0.0. While `~/Development/queuekeeper` exists, it runs that checkout instead.
+- **Farm Macs** that take work, and both Macs of a `qk farm restart`, still need the checkout.
+- **Build steps in this guide** that run from Queuekeeper's checkout, such as those of the
+  [signed queue launcher](#the-signed-queue-launcher), need a clone to run them in.
+
+To move a Mac from a checkout to Homebrew, run `python3 tools/install-checkout.py --remove` in the
+checkout first, then move or delete the checkout once no queue runs from it.
+
+Run `brew uninstall queuekeeper` only when no queue is running, since Homebrew can remove its Python
+too. Your settings, records and Queuekeeper's copies stay in the folders above.
 
 #### Project scripts that import Queuekeeper
 
@@ -289,11 +339,12 @@ A project that relies on something a Queuekeeper release added can say which rel
 }
 ```
 
-It is a floor, not a pin. Every project on a Mac runs that Mac's one Queuekeeper checkout, so a
+It is a floor, not a pin. Every project on a Mac runs that Mac's one Queuekeeper, so a
 project can't choose its own release, only say which it can't run without. When the Queuekeeper
 that runs is older, each `qk` command that reads the project's `queuekeeper.json` says so on
 standard error, naming the two releases and the update: `git fetch --tags` in Queuekeeper's
-checkout, then a checkout of that release's tag or a newer one ([Install](#install)). `qk doctor`
+checkout, then a checkout of that release's tag or a newer one ([Install](#install)), or
+`brew upgrade queuekeeper` for a Homebrew install. `qk doctor`
 gives it as a warning instead. Nothing refuses to run: the commands go on with the older release.
 
 Queuekeeper compares the minimum with the version in its checkout's `pyproject.toml`, which
@@ -7380,7 +7431,8 @@ qk agents pane setup
 ```
 
 This prepares the current pinned copy and installs the pane from its moving link, or from the
-release checkout when Queuekeeper is installed at a release tag. Run it again to move a marketplace
+release checkout when Queuekeeper is installed at a release tag. A Homebrew install has a moving link
+too, so the pane follows `brew upgrade`. Run it again to move a marketplace
 previously added from the shared checkout. `qk agents pane check` and `qk agents check` say whether it
 is installed, enabled, and which copy it reads. If `claude` is absent, these commands say so and
 change nothing. `qk agents pane remove` uses a user-level receipt to undo only setup's additions,
@@ -7442,7 +7494,10 @@ codex plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashbo
 codex plugin add queuekeeper-pane@queuekeeper
 ```
 
-Use the checkout's own folder, not the `current` link of the pinned copies: Codex records the folder
+For a Homebrew install, use `"$(brew --prefix queuekeeper)/libexec/plugins/visibility-dashboard/codex-pane"`
+as the folder.
+
+Otherwise use the checkout's own folder, not the `current` link of the pinned copies: Codex records the folder
 a link points to, and Queuekeeper removes a pinned copy it no longer uses. Codex keeps its own copy of
 the plugin, which runs the installed `qk`, so the pane follows the release or commit `qk` runs. If you
 added the marketplace from another folder, first run `codex plugin marketplace remove queuekeeper`.

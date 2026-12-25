@@ -20,6 +20,7 @@ if sys.version_info < (3, 14):
     print(f"queuekeeper: needs Python 3.14 or newer, and {sys.executable} is {sys.version.split()[0]}", file=sys.stderr)
     raise SystemExit(2)
 os.environ.pop("QUEUEKEEPER_LAUNCHER_PYTHON", None)
+os.environ.pop("QUEUEKEEPER_LAUNCHER_QK", None)
 
 home = Path(__file__).resolve().parents[1]
 # QUEUEKEEPER_ROOT names the Queuekeeper checkout the run selected, such as a merge queue worker's copy, which
@@ -28,7 +29,15 @@ home = Path(__file__).resolve().parents[1]
 # to marks its handover, so that it never hands over again.
 # A copy that the installed command chose (queuekeeper.copies) is named there too, and in QUEUEKEEPER_COPY, and is
 # followed only by the installed command: a checkout's own bin/qk, run by its path, runs that checkout.
-installed = os.environ.pop("QUEUEKEEPER_INSTALLED", None)
+# A folder that a package manager installed (queuekeeper.packaged) is always the installed command and never runs
+# itself: QUEUEKEEPER_ROOT names another Queuekeeper there, or nothing.
+packaged = (home / "queuekeeper-install.json").is_file()
+installed = os.environ.pop("QUEUEKEEPER_INSTALLED", None) or packaged
+if packaged and os.environ.get("QUEUEKEEPER_ROOT"):
+    selected = Path(os.environ["QUEUEKEEPER_ROOT"]).expanduser().resolve()
+    if selected == home or not ((selected / "bin/qk").is_file()
+                                and (selected / "src/python/queuekeeper/cli.py").is_file()):
+        for name in ("QUEUEKEEPER_ROOT", "QUEUEKEEPER_COPY"): os.environ.pop(name, None)
 chosen = os.environ.get("QUEUEKEEPER_COPY")
 chosen = chosen if chosen and chosen == os.environ.get("QUEUEKEEPER_ROOT") else None
 if chosen and not installed and Path(chosen) != home: del os.environ["QUEUEKEEPER_ROOT"], os.environ["QUEUEKEEPER_COPY"]
@@ -39,11 +48,14 @@ if installed and (chosen or not os.environ.get("QUEUEKEEPER_ROOT")):
         copies.start(home, lambda words: print(f"queuekeeper: {words}", file=sys.stderr, flush=True))
     except Exception as error:  # noqa: BLE001 -- nothing about choosing a copy may stop the command
         for name in ("QUEUEKEEPER_ROOT", "QUEUEKEEPER_COPY"): os.environ.pop(name, None)
+        if packaged:
+            print(f"queuekeeper: the release installed at {home} could not start, so nothing ran: {error}", file=sys.stderr)
+            raise SystemExit(70)
         print(f"queuekeeper: running from {home}, since no copy could be chosen: {error}", file=sys.stderr, flush=True)
     sys.path.pop(0)
 named = os.environ.get("QUEUEKEEPER_ROOT")
 followed = os.environ.pop("QUEUEKEEPER_FOLLOWED_ROOT", None)
-if named and followed is None:
+if named and (followed is None or packaged):
     selected = Path(named).expanduser().resolve()
     if selected != home and (selected / "bin/qk").is_file() \
             and (selected / "src/python/queuekeeper/cli.py").is_file():

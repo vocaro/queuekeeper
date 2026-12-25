@@ -12,7 +12,9 @@ QUEUEKEEPER_ROOT then names the copy for what the command starts, as a project's
 names it too, which says that it was chosen by this and not by a person (chosen): a worker, which keeps to the toolkit
 a person names, follows origin/main all the same.
 
-Only a main checkout on main has copies. One at a release tag runs that release, and a linked worktree runs itself.
+Of checkouts, only a main checkout on main has copies. One at a release tag runs that release, and a linked worktree
+runs itself. A release that a package manager installed runs from a copy too, of the commit packaged keeps it as, with
+a link of its own, `installed`, so that a checkout on the same Mac keeps its `current`.
 This module's import costs every command, so what makes a copy is imported only then."""
 import contextlib
 import fcntl
@@ -24,7 +26,7 @@ import time
 
 ROOT, COPY, INSTALLED = "QUEUEKEEPER_ROOT", "QUEUEKEEPER_COPY", "QUEUEKEEPER_INSTALLED"
 MAIN = "refs/remotes/origin/main"
-LINK = "current"
+LINK, INSTALLED_LINK = "current", "installed"
 TOUCH = 24 * 60 * 60  # a copy's last use is recorded this often, by which an unused one is pruned
 IMPORT_LIMIT = 120  # seconds
 KEEP_DAYS = 2  # how long a copy that is no longer the newest stays after its last use
@@ -61,7 +63,16 @@ def folder(checkout):
 
 
 def link(checkout):
-    return folder(checkout) / LINK
+    from . import packaged
+    return folder(checkout) / (INSTALLED_LINK if packaged.is_store(checkout) else LINK)
+
+
+def link_of(copy):
+    """The link that names the newest copy made as copy was."""
+    from . import git_state, packaged
+    made_from = git_state.main_checkout(copy)
+    stored = made_from is not None and packaged.is_store(made_from)
+    return Path(copy).parent.parent / (INSTALLED_LINK if stored else LINK)
 
 
 def linked(checkout):
@@ -95,16 +106,20 @@ def follows(checkout):
 
 
 def newest(checkout, say=None):
-    """The copy a new command of checkout runs from, made when origin/main has none yet; the one before it while
-    another process makes it or when it does not import; or None, when the checkout runs itself."""
+    """The copy a new command of checkout runs from, made when origin/main, or the installed release, has none yet; the
+    one before it while another process makes it or when it does not import; or None, when the checkout runs itself."""
+    from . import packaged
     checkout = Path(checkout)
-    if not follows(checkout) or not (commit := landed(checkout)): return None
+    installed = packaged.record(checkout)
+    commit = installed.get("commit") if installed is not None else landed(checkout) if follows(checkout) else None
+    if not commit: return None
     copy, before = folder(checkout) / commit / checkout.name, linked(checkout)
     if before == copy.resolve():
         used(copy)
         return copy.resolve()
-    if copy.parent.with_name(f"{commit}.failed").exists(): return before
-    try: return make(checkout, commit, copy, say) or before
+    # An installed release has no next commit to pass on to, so it is tried again; and its first copy is waited for.
+    if installed is None and copy.parent.with_name(f"{commit}.failed").exists(): return before
+    try: return make(checkout, commit, copy, say, wait=installed is not None and before is None) or before
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         if say: say(f"no copy of Queuekeeper at {commit[:12]}: {error}; running from {before or checkout}")
         return before
@@ -116,19 +131,19 @@ def used(copy):
         if time.time() - ready.stat().st_mtime > TOUCH: os.utime(ready)
 
 
-def make(checkout, commit, copy, say=None):
-    """Make commit's copy and link it, or None while another process does or when it does not import."""
+def make(checkout, commit, copy, say=None, wait=False):
+    """Make commit's copy and link it, or None while another process does, unless told to wait for that one."""
     from . import offload_host
     folder(checkout).mkdir(parents=True, exist_ok=True)
     with (folder(checkout) / "choosing").open("a") as lock:
-        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try: fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError: return None
         made = Path(offload_host.pinned_checkout(checkout, checkout.name, commit, fetch=False)).resolve()
         why = imports(made)
         if why:
             copy.parent.with_name(f"{commit}.failed").write_text(why + "\n")
             raise RuntimeError(f"it does not import: {why}")
-        swap = folder(checkout) / f".{LINK}.{os.getpid()}"
+        swap = folder(checkout) / f".{link(checkout).name}.{os.getpid()}"
         with contextlib.suppress(FileNotFoundError): swap.unlink()
         swap.symlink_to(made, target_is_directory=True)
         os.replace(swap, link(checkout))
@@ -173,11 +188,16 @@ def prune(checkout, days=KEEP_DAYS, processes=None):
 def start(home, say):
     """What the installed command runs from, told by its bin/qk, which is in home: a copy to hand over to or to go on
     in, named in the environment for what it starts; or None for home with none named. A command that another started
-    from a copy keeps to that copy."""
-    from . import git_state
-    inherited = chosen()
-    copy = inherited if inherited and usable(inherited) else newest(git_state.main_checkout(home) or home, say)
+    from a copy keeps to that copy. A folder that a package manager installed always has a copy, or raises."""
+    from . import git_state, packaged
+    inherited, installed = chosen(), packaged.marker(home) is not None
+    if inherited and usable(inherited): copy = inherited
+    else:
+        checkout = packaged.update(home, say) if installed else git_state.main_checkout(home) or home
+        if not installed and packaged.is_store(checkout): packaged.refresh(checkout, say)
+        copy = newest(checkout, say)
     if copy is None:
+        if installed: raise RuntimeError("no copy of the release could be made")
         clear()
         return None
     os.environ[ROOT] = os.environ[COPY] = str(copy)

@@ -66,7 +66,7 @@ from . import budgets, disk, plugins, farm, host_health, lane_results, landing_e
 from . import failure_evidence
 from .failure_evidence import Evidence
 from . import function_map, isolated_execution, isolation, isolation_receipts, lane_width
-from . import postflight
+from . import packaged, postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
 from . import config as configuration
@@ -2808,6 +2808,8 @@ class Queue:
         common = text(TOOLKIT_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
         own = common == text(self.main_checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
         copy, shared = self.toolkit_copy(common, own), Path(common).parent
+        # An installed release's repository holds no files: its newest copy starts the worker (packaged).
+        if packaged.is_store(shared): shared = copies.link(shared)
         return [sys.executable, "-c", LAUNCHER_SCRIPT, str(copy), str(shared),
                 str(self.directory / "launcher-toolkit"), str(self.main_checkout), "--if-waiting"]
 
@@ -5746,7 +5748,9 @@ class Worker:
         the worker stay on the release's commit until the owner checks out another, as the install steps say to
         update, so that no landing on the toolkit's main reaches a project that installed a release
         (vocaro/queuekeeper#351). The copy is a worktree of the same repository, so a worker moved to it still
-        finds the release through the main checkout. The toolkit's own queue always follows origin/main."""
+        finds the release through the main checkout. The toolkit's own queue always follows origin/main. A release
+        that a package manager installed is kept in a repository at its tag in the same way, which each round first
+        brings to the release installed now (packaged.refresh, vocaro/queuekeeper#679)."""
         self.environment = environment()
         self.lagging = None
         self.following = "origin/main"
@@ -5756,6 +5760,8 @@ class Worker:
         own = common.stdout.strip() == text(self.queue.main_checkout, "rev-parse", "--path-format=absolute",
                                             "--git-common-dir")
         installed = Path(common.stdout.strip())
+        # A release that a package manager installed since the last round is followed from this one.
+        if packaged.is_store(installed.parent): packaged.refresh(installed.parent, self.say)
         tag = None if own or installed.name != ".git" else git_state.release(installed.parent)
         if tag:
             self.following = f"the release {tag}"
@@ -5774,7 +5780,7 @@ class Worker:
             return
         copy = self.queue.toolkit_copy(common.stdout.strip(), own)
         old = self.queue.old_checkout.with_name(f"{self.queue.old_checkout.name}-toolkit")
-        self.place(TOOLKIT_ROOT, copy, old, TOOLKIT_REASON)
+        self.place(TOOLKIT_ROOT, copy, old, TOOLKIT_REASON, start=head)
         # A stacked gate runs with the copy as it is: it is thrown away before the copy moves.
         if self.stacked and text(copy, "rev-parse", "HEAD") != head:
             self.drop_stacked(f"the toolkit copy moves to {head[:12]}")

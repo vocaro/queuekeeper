@@ -25,7 +25,7 @@ from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJEC
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import isolated_execution, isolation, views, visibility, toolchains
+from . import isolated_execution, isolation, packaged, views, visibility, toolchains
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -1725,6 +1725,9 @@ def one_project(words):
 def main(argv=None):
     # A second --project, after the one a launcher gives, names the project for every command alike.
     words = argv = one_project(sys.argv[1:] if argv is None else list(argv))
+    if packaged.marker(TOOLKIT_ROOT) is not None:
+        # A project's launcher that names an installed release's folder loaded this from it: its own command starts it.
+        os.execv(sys.executable, [sys.executable, str(TOOLKIT_ROOT / "bin/qk"), *argv])
     # Claude Code's hooks and their setup read no project configuration and load no plugin, so that a plugin that
     # fails to load never stops a session, and a hook that runs before each command starts fast (agent_hooks).
     first = 2 if words[:1] == ["--project"] else 1 if words[:1] and words[0].startswith("--project=") else 0
@@ -2592,7 +2595,7 @@ def perform(argv, report, *, start_project=None):
             plugin_notes = [note for check in plugins.DOCTOR_NOTES for note in check(root, config)]
             launcher_note = checkout.launcher_note(root, TOOLKIT_ROOT)
             # A newer release tag than the one this Queuekeeper is checked out at, from origin, if it answers (#351).
-            newer = git_state.newer_release(TOOLKIT_ROOT)
+            newer = git_state.newer_release(TOOLKIT_ROOT) or packaged.newer_release(TOOLKIT_ROOT)
             warnings += lane_coverage.affected_warnings(affected)
             print(json.dumps({"project": config["name"], "integration": config.get("integration", "direct-main"),
                 "queuekeeper": str(TOOLKIT_ROOT),

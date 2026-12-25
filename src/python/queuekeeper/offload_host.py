@@ -251,7 +251,15 @@ REAPERS = []
 # process qk started, since the plugins left src/python (vocaro/queuekeeper#167).
 TOOLKIT_CHECKOUT = "Development/queuekeeper"
 QK_DEVICES = f"python3 ~/{TOOLKIT_CHECKOUT}/bin/qk --project ~/{TOOLKIT_CHECKOUT} devices"
+# The repository that keeps each release a package manager installed for the account, and the file such an installed
+# folder holds (queuekeeper.packaged, which this file cannot import).
+INSTALLED_STORE = "Library/Application Support/queuekeeper/installed/queuekeeper"
+INSTALLED_MARKER = "queuekeeper-install.json"
 CHECKOUTS_VARIABLE = "QUEUEKEEPER_CHECKOUTS_DIR"
+
+
+def installed_store(home=None):
+    return (Path.home() if home is None else Path(home)) / INSTALLED_STORE
 
 
 def checkout_directory(home=None):
@@ -5817,9 +5825,10 @@ def remove_pin(checkout, ready, clone, days=PIN_DAYS, now=None):
             with contextlib.suppress(OSError): ready.unlink()
             return True
         # The installed command and Python registration both need a validated bootstrap even after a long idle spell.
-        current = checkout.parent.parent / "current"
-        with contextlib.suppress(OSError, RuntimeError):
-            if current.is_symlink() and current.resolve() == checkout.resolve(): return False
+        for name in ("current", "installed"):
+            current = checkout.parent.parent / name
+            with contextlib.suppress(OSError, RuntimeError):
+                if current.is_symlink() and current.resolve() == checkout.resolve(): return False
         now = time.time() if now is None else now
         try: used = (ready if ready.is_file() else held).stat().st_mtime
         except OSError: used = None
@@ -5983,7 +5992,7 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
     path, holds no commit origin/main lacks, is behind, and no process of this account runs from it (its
     working directory or an argument lies in it; running_from). Otherwise it is left as it is, with the
     reason, which is its owner's to decide: state "release" (detached at a release tag, named by "tag", where an
-    install from a release keeps it), "missing", "left" (another branch, a detached HEAD,
+    install from a release keeps it, or a release a package manager installed), "missing", "left" (another branch, a detached HEAD,
     changes, commits origin/main lacks, a process running from it) or "failed" (a fetch, listing or merge
     that failed or timed out).
 
@@ -6034,6 +6043,9 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
         return found
 
     if not (checkout / ".git").exists():
+        # A package manager's release, linked here or used by an account of this Mac, is its owner's to update.
+        if (checkout / INSTALLED_MARKER).is_file() or not checkout.exists() and installed_store(home).is_dir():
+            return ended("release")
         shown = found['path'] if os.path.isabs(found['path']) else f"~/{found['path']}"
         if checkout.is_dir():
             return ended("missing", f"there is no git checkout at {shown}: " + bare_folder_advice(shown))

@@ -2,6 +2,7 @@
 bumped and published in two steps that refuse what they should, run against a temporary repository with a stand-in gh.
 Also the core's one version source, `queuekeeper.__version__` (vocaro/queuekeeper#350)."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -523,6 +525,53 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
         self.refused("does not hold the bump to 1.2.0", "publish", "1.2.0", "--notes", str(self.notes))
         self.refused("is not a version of the form X.Y.Z", "publish", "1.1", "--notes", str(self.notes))
         self.assertEqual(self.gh(), [])
+
+
+class Formula(Repository):
+    """The Homebrew formula of a published release (vocaro/queuekeeper#679), with an archive made here in place of
+    GitHub's."""
+
+    def setUp(self):
+        super().setUp()
+        write(self.repo, release.FORMULA, (ROOT / release.FORMULA).read_text())
+
+    def archive(self, version, *without):
+        path = self.base / f"queuekeeper-{version}.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for name, text in {release.CORE: pyproject("queuekeeper", version), release.PACKAGED: ""}.items():
+                if name in without: continue
+                entry = tarfile.TarInfo(f"queuekeeper-{version}/{name}")
+                entry.size = len(text)
+                archive.addfile(entry, io.BytesIO(text.encode()))
+        return path
+
+    def test_it_names_the_published_archive_and_its_checksum(self):
+        data = self.archive("1.0.0").read_bytes()
+        with patch.object(release, "download", return_value=data) as download:
+            status, out, err = self.step("formula", "1.0.0")
+        self.assertEqual(status, 0, err)
+        url = "https://github.com/vocaro/queuekeeper/archive/refs/tags/v1.0.0.tar.gz"
+        download.assert_called_once_with(url)
+        self.assertIn(f'  url "{url}"\n  sha256 "{hashlib.sha256(data).hexdigest()}"\n', out)
+        self.assertNotRegex(out, "@[A-Z0-9]+@|template")
+        self.assertTrue(out.startswith("# Queuekeeper's formula"), out[:80])
+        self.assertTrue(out.endswith("end\n"))
+
+    def test_a_local_archive_can_be_tried_before_there_is_a_release(self):
+        path, output = self.archive("1.1.0"), self.base / "queuekeeper.rb"
+        status, out, err = self.step("formula", "1.1.0", "--archive", str(path), "--output", str(output))
+        self.assertEqual((status, out), (0, f"Wrote the formula of 1.1.0 to {output}.\n"), err)
+        self.assertIn(f'url "{path.as_uri()}"', output.read_text())
+
+    def test_it_refuses_an_archive_no_formula_can_install(self):
+        self.refused("holds version 1.0.0, not 1.1.0", "formula", "1.1.0", "--archive", str(self.archive("1.0.0")))
+        self.refused("runs only from a Git checkout", "formula", "1.0.0", "--archive",
+                     str(self.archive("1.0.0", release.PACKAGED)))
+        broken = self.base / "broken.tar.gz"
+        broken.write_text("Not Found")
+        self.refused("cannot read the archive", "formula", "1.0.0", "--archive", str(broken))
+        with patch.object(release.urllib.request, "urlopen", side_effect=release.urllib.error.URLError("404")):
+            self.refused("cannot download https://github.com/vocaro/queuekeeper/", "formula", "1.0.0")
 
 
 if __name__ == "__main__":

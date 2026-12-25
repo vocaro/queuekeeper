@@ -73,6 +73,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/providers.py` | The toolkit's own environment providers: each lane kind's provider, and how its code is found and started ([trusted providers](#trusted-providers)) |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
+| `src/python/queuekeeper/copies.py`, `packaged.py` | The copy the installed `qk` runs from, and the commit that a release installed by Homebrew is kept as ([the copy `qk` runs](#the-copy-qk-runs), [a release from a package manager](#a-release-from-a-package-manager)) |
 | `src/python/queuekeeper/lane_record.py`, `lane_results.py` | What a lane's run reports: the record a test runner writes, and the counts read from it or from the log ([the lane-result record](#the-lane-result-record)) |
 | `src/python/queuekeeper/node_test_reporter.mjs` | The reporter that writes that record for Node's test runner |
 | `src/python/queuekeeper/events.py` | The event journal |
@@ -86,6 +87,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `queuekeeper-workspace.json` | Which plugins a checkout is composed of |
 | `tests/` | Component suites, `integration/`, architecture checks and `test_support/` fixtures |
 | `tools/` | Install script, screenshot script and other one-off tools |
+| `packaging/homebrew/queuekeeper.rb` | The template of the Homebrew formula, which `tools/release.py formula` fills in ([cutting a release](#cutting-a-release)) |
 
 Tests set up host isolation first (`import host_isolation`); follow the neighboring tests, and see
 [Test fixtures and plugins](#test-fixtures-and-plugins).
@@ -1085,7 +1087,8 @@ inputs a provisioning lane made. Older `../NAME-queue` checkouts move here by th
   copy to that tag's commit instead, without fetching, and follows the owner to the next tag they
   check out. The toolkit's own queue always follows `origin/main`. Another Mac's own checkout at a
   release tag is left there, as state `release`, which `qk doctor` does not report
-  ([#351](https://github.com/vocaro/queuekeeper/issues/351)).
+  ([#351](https://github.com/vocaro/queuekeeper/issues/351)). A release that Homebrew installed is
+  followed in the same way ([a release from a package manager](#a-release-from-a-package-manager)).
 - **A fresh worker avoids an unlanded shared checkout.** A session's `qk land`, `qk queue wait` or
   `qk queue resume` starts the worker from the Queuekeeper that session loaded, unless that is a
   main checkout with uncommitted changes or off `main`. Then it starts from the queue's `TOOLKIT`
@@ -1153,6 +1156,44 @@ of a landed commit, a pinned checkout (`offload_host.pinned_checkout`) that noth
   more for each interpreter with the old `.pth`; running it from a copy installs the checkout the copy is of.
 - **Signed launchers.** A plist from before the queue-copy selector still starts from the shared
   checkout until remade.
+
+#### A release from a package manager
+
+Homebrew installs a release as a folder of files with no Git history, and the rest of Queuekeeper
+expects a checkout ([#679](https://github.com/vocaro/queuekeeper/issues/679)). Running from that
+folder breaks in three ways. Homebrew's prefix is itself a Git repository, so Git commands run in the
+folder answer with Homebrew's commits: a queue's toolkit copy became a checkout of Homebrew, and every
+entry was sent back. A dispatch to another Mac has no commit to send. And an upgrade deletes the folder
+under a worker or lane that is running from it.
+
+So `queuekeeper.packaged` turns each installed release into the checkout everything else expects:
+
+- **The marker.** The formula writes `queuekeeper-install.json` beside the files, with the path that
+  always names the installed version (Homebrew's `opt` folder) and the command that updates it. A
+  `bin/qk` with that file beside it is the installed command. It never runs its own folder: it hands
+  over to a copy, or exits 70 when it can make none.
+- **The store.** The command commits the files into
+  `~/Library/Application Support/queuekeeper/installed/queuekeeper`, a repository of the account's own
+  with no files checked out. Its HEAD is detached at the release's tag, which is what
+  `git_state.release` reads, and its `origin` is Queuekeeper's public repository, which dispatch sends
+  to other Macs. The author and date are fixed and no Git configuration is read, so two Macs with the
+  same release name the same commit. The commit is not the release's own commit on `main`, whose
+  history the archive lacks.
+- **The copy.** `copies.newest` makes the usual pinned copy of that commit and moves the link
+  `queuekeeper-pins/queuekeeper/installed` to it. The link is separate from a checkout's `current`, so
+  both kinds of install can be on one Mac.
+- **An upgrade.** A command compares the folder's path, inode and change time with the store's record,
+  and commits the new release when they differ. A worker does the same before each round
+  (`packaged.refresh`), so it follows an upgrade that no command has seen yet and then moves as it does
+  for a checkout's next tag. If the folder is being replaced, or is gone, the worker keeps the release
+  it has.
+- **What must ship.** The formula leaves out the tests, tools and pictures. It keeps `.gitignore`,
+  without which the bytecode in a copy counts as a change and every dispatch sends a snapshot.
+
+To try the formula before there is a release, give `tools/release.py formula` a local archive with
+`--archive`, and install the result from a tap made with `brew tap-new` in a Homebrew prefix of its
+own. Keep that prefix out of `/tmp`: Homebrew's build sandbox can write there, and refuses to build when
+it could change `brew` itself.
 
 **The shared checkout follows each Queuekeeper landing.** After each push, Queuekeeper's own worker
 fast-forwards `~/Development/queuekeeper` to `origin/main`, without hooks, only when that checkout
@@ -5624,7 +5665,7 @@ distribution's metadata. The MCP server reads the same field without importing t
 `tools/release.py` would not rewrite, when a package here depends on another by anything but an exact
 pin, or when Python source stores a version constant such as `__version__ = "1.1.0"`.
 `python3 tools/release.py check` lists the references and any problem. It also names each module
-[the module inventory](#moving-a-module) does not list yet, and reports a listed name that is gone as a problem. A release takes three steps, in order:
+[the module inventory](#moving-a-module) does not list yet, and reports a listed name that is gone as a problem. A release takes four steps, in order:
 
 1. **Bump.** In a linked worktree at current `origin/main`, never the main checkout (the bump
    switches its checkout to a new branch), run `python3 tools/release.py bump X.Y.Z`. It refuses a dirty tree, a HEAD other than `origin/main`,
@@ -5646,6 +5687,11 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
    the previous tag, excluding the release's own bump. Review the draft and use `--yes` to run the
    printed tag, push and GitHub release commands. The script keeps an existing draft. Delete that
    file to regenerate it from the landed changelog.
+4. **Update the Homebrew tap, at the owner's word.** `python3 tools/release.py formula X.Y.Z --output
+   TAP/Formula/queuekeeper.rb` downloads the published tag's source archive and writes the formula that
+   installs it, with the archive's checksum, into a checkout of the tap at `TAP`. Commit and push it
+   there. No commit of the release can hold that checksum, so this repository keeps only the template,
+   `packaging/homebrew/queuekeeper.rb`. The script refuses v2.0.0 and earlier, which need a checkout.
 
 **Choosing the number.** Raise the major number (2.0.0) when a project must change to keep working:
 a setting, command, exit code, `--json` field or importable module removed or changed in meaning,

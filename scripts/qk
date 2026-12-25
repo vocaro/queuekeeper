@@ -2,7 +2,8 @@
 """A project's launcher for Queuekeeper: it runs Queuekeeper on the project this file is in.
 
 It finds Queuekeeper where QUEUEKEEPER_ROOT names it, else in this checkout when this is Queuekeeper's own,
-else from the installed command's landed copy or ~/Development/queuekeeper."""
+else from the installed command's landed copy or ~/Development/queuekeeper, else by the `qk` on the PATH or in
+Homebrew's folder, as a package manager installs it."""
 import os
 from pathlib import Path
 import sys
@@ -49,9 +50,17 @@ if not named and not (root / "src/python/queuekeeper/cli.py").is_file():
 home = (root / named).resolve() if named else root if (root / "src/python/queuekeeper/cli.py").is_file() \
     else Path.home() / "Development/queuekeeper"
 if not (home / "src/python/queuekeeper/cli.py").is_file():
+    import shutil
+    folders = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+    # Once only: a `qk` there that runs this launcher would otherwise start it again without end.
+    installed = None if named or "QUEUEKEEPER_LAUNCHER_QK" in os.environ else shutil.which("qk", path=folders)
+    if installed and os.path.realpath(installed) != os.path.realpath(__file__):
+        os.environ["QUEUEKEEPER_LAUNCHER_QK"] = installed
+        os.execv(installed, [installed, "--project", str(root), *sys.argv[1:]])
     print(f"queuekeeper: no Queuekeeper at {home}. Clone vocaro/queuekeeper there or set QUEUEKEEPER_ROOT.",
           file=sys.stderr)
     raise SystemExit(2)
+os.environ.pop("QUEUEKEEPER_LAUNCHER_QK", None)
 sys.path.insert(0, str(home / "src/python"))
 try:
     from queuekeeper.checkout import activate

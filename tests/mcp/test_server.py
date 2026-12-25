@@ -1,4 +1,5 @@
 """The MCP server (queuekeeper_mcp): its protocol over stdio, the qk commands each tool runs, and progress."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -150,6 +151,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(server.launcher_for(base / "git/deep", toolkit=toolkit),
                          [toolkit / "bin/qk", "--project", str(base / "git")])
         self.assertEqual(server.launcher_for(base / "toolkit", toolkit=toolkit), [base / "scripts/qk"])
+
+    def test_a_server_started_through_a_link_follows_it_to_the_release_installed_now(self):
+        """As through Homebrew's `opt` link, which an upgrade moves before it deletes the folder it named."""
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        first, second, link = fake_toolkit(base / "1.0.0", ""), fake_toolkit(base / "1.1.0", ""), base / "opt"
+        link.symlink_to(first)
+        spec = importlib.util.spec_from_file_location("linked_server", link / SERVER.relative_to(checkout.ROOT))
+        linked = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(linked)
+        link.unlink()
+        link.symlink_to(second)
+        shutil.rmtree(first)
+        self.assertEqual(linked.own_command(), link / "bin/qk")
+        self.assertTrue(linked.own_command().is_file())
 
 
 class Stdio(unittest.TestCase):

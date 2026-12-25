@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/python"))
-from queuekeeper import cli, config as configuration, lane_coverage, merge_queue as mq, offload_host
+from queuekeeper import cli, config as configuration, lane_coverage, merge_queue as mq, offload_host, packaged
 import host_isolation
 from host_isolation import stretched
 
@@ -1979,6 +1979,38 @@ class ToolkitCopy(Fixture):
         self.assertIn(f"moving to the toolkit at {landed[:12]}, the release v1.1.0, from {released[:12]}",
                       said.getvalue())
         self.assertEqual(self.seen.read_text().split("\n"), [str(self.copy), landed, ""])
+
+    def test_a_worker_follows_an_upgrade_of_a_release_a_package_manager_installed(self):
+        """With no checkout and no new command, a worker still running the release before moves to the one that replaced
+        it, whose folder is another and whose predecessor's is gone (vocaro/queuekeeper#679)."""
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.base / "home")}))
+        installed, opt = self.base / "cellar", self.base / "opt"
+        self.copy = self.copy.with_name("queuekeeper")  # Named for the repository that keeps the release.
+        def install(version):
+            folder = installed / version
+            shutil.copytree(self.kit, folder, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            (folder / "pyproject.toml").write_text(f'[project]\nname = "queuekeeper"\nversion = "{version}"\n')
+            (folder / packaged.MARKER).write_text(json.dumps({"path": str(opt), "update": "brew upgrade queuekeeper"}))
+            before = opt.resolve() if opt.is_symlink() else None
+            opt.unlink(missing_ok=True)
+            opt.symlink_to(folder)
+            if before: shutil.rmtree(before)
+        install("1.0.0")
+        store = packaged.update(opt, lambda words: None)
+        released, running = run(store, "git", "rev-parse", "HEAD"), self.base / "running"
+        run(store, "git", "worktree", "add", "-q", "--detach", str(running), released)
+        with patch.object(mq, "TOOLKIT_ROOT", running):
+            with contextlib.redirect_stdout(io.StringIO()): identifier, status = self.gate_once("a")
+            self.assertEqual((status, self.state(identifier)["state"], self.moves), (0, "landed", []))
+            self.assertEqual(self.seen.read_text().split("\n"), [str(self.copy), released, ""])
+            install("1.1.0")
+            with contextlib.redirect_stdout(io.StringIO()) as said: identifier, status = self.gate_once("b")
+        upgraded = run(store, "git", "rev-parse", "HEAD")
+        self.assertNotEqual(upgraded, released)
+        self.assertEqual((status, self.state(identifier)["state"], len(self.moves)), (0, "landed", 1))
+        self.assertIn(f"moving to the toolkit at {upgraded[:12]}, the release v1.1.0, from {released[:12]}",
+                      said.getvalue())
+        self.assertEqual(self.seen.read_text().split("\n"), [str(self.copy), upgraded, ""])
 
 
 class ToolkitsOwnWorker(Fixture):

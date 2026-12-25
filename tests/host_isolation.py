@@ -542,6 +542,8 @@ INHERITED = {
                                  "it out before it runs anything, so no command it starts inherits it",
     "QUEUEKEEPER_LAUNCHER_PYTHON": "scripts/qk and bin/qk set it only to run themselves again under another Python, and "
                                    "take it out before they run anything, so no command they start inherits it",
+    "QUEUEKEEPER_LAUNCHER_QK": "scripts/qk sets it only to hand over to the installed qk, and both launchers take it out "
+                               "before they run anything, so no command they start inherits it",
 }
 
 

@@ -44,6 +44,10 @@ Tried with Claude Code 2.1.321. From the project's directory:
 claude mcp add queuekeeper -- python3 ~/Development/queuekeeper/plugins/mcp/src/queuekeeper_mcp/server.py
 ```
 
+If Homebrew installed Queuekeeper, replace `~/Development/queuekeeper` here and below with the folder
+that `echo "$(brew --prefix queuekeeper)/libexec"` prints. It names whichever release is installed, so
+the server follows `brew upgrade`.
+
 This uses the default scope, `local`: the server is private to you and recorded in `~/.claude.json`
 under the project. Run from a linked worktree, it is recorded under the main checkout's path, so
 it serves that checkout and every worktree of it. `--scope user` has it in every project, and

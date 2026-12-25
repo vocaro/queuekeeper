@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Cut a Queuekeeper release in two steps (vocaro/queuekeeper#348; the developer guide's "Cutting a release").
+"""Cut a Queuekeeper release in two steps, then write its Homebrew formula (vocaro/queuekeeper#348, #679; the developer
+guide's "Cutting a release").
 
     python3 tools/release.py check                 list the version references and unlisted modules; exit 1 on any problem
     python3 tools/release.py bump X.Y.Z            rewrite the references and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
     python3 tools/release.py publish X.Y.Z --yes   ... and run them
+    python3 tools/release.py formula X.Y.Z         print the Homebrew formula that installs the published release
 
 `bump` refuses a tree with any change or untracked file, a HEAD other than origin/main once origin is fetched, and a
 version no greater than the current one.
@@ -20,6 +22,13 @@ commit, to --notes (by default a file in the temporary folder), and keeps a note
 edit made after a dry run is what --yes publishes. Without --yes it runs nothing and prints the commands it would run;
 with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354).
 
+`formula` runs after the release is published, since only then does the archive exist whose checksum a formula names. It
+downloads the tag's source archive from GitHub, fills in packaging/homebrew/queuekeeper.rb with its address and checksum,
+and prints the result or writes it to --output, such as Formula/queuekeeper.rb in a checkout of the tap. It changes
+nothing in the tap's repository itself. It refuses an archive of another version, and one of a release that needs a Git
+checkout to run. With --archive FILE it uses that archive, and the formula installs from it: a way to try a formula
+before there is a release.
+
 The references are the `version` fields of the core's pyproject.toml and of each plugins/*/pyproject.toml
 (vocaro/queuekeeper#350), and every dependency there on one of this repository's packages, which is an exact pin such as
 `queuekeeper==2.0.0` wherever it is listed: dependencies, optional dependencies or build requirements. The packages are
@@ -31,14 +40,19 @@ when a package here depends on another by anything but an exact pin, or when Pyt
 """
 import argparse
 from datetime import UTC, datetime
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import module_inventory  # noqa: E402
@@ -57,6 +71,9 @@ TEMPLATE = "v1.0.0"  # The release whose notes hold the install section every re
 ISSUE = 348
 LAND = "python3 scripts/qk land --wait --json"
 BUMP = "Release Queuekeeper {version}"  # The subject of the commit bump makes, which the drafted notes leave out.
+FORMULA = "packaging/homebrew/queuekeeper.rb"  # The formula's template, with @URL@ and @SHA256@ to fill in.
+ARCHIVE = "https://github.com/vocaro/queuekeeper/archive/refs/tags/v{version}.tar.gz"
+PACKAGED = "src/python/queuekeeper/packaged.py"  # What a release needs to run from a package manager's folder.
 # Drafts kept from older versions of the tool may still contain this marker.
 PLACEHOLDER = "(Summary to write before `publish --yes`"
 
@@ -440,7 +457,51 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
         out.flush()
         if subprocess.run(command, cwd=root).returncode:
             raise Refused(f"{shlex.join(command)} failed; the steps before it are done")
-    print(f"Published {tag} at {main[:12]}.", file=out)
+    print(f"Published {tag} at {main[:12]}. For the Homebrew tap, write its formula with:\n\n"
+          f"  python3 tools/release.py formula {version} --output TAP/Formula/queuekeeper.rb", file=out)
+
+
+def download(url):
+    """The bytes at url, or a refusal."""
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response: return response.read()
+    except (urllib.error.URLError, OSError) as error:
+        raise Refused(f"cannot download {url}: {error}") from error
+
+
+def archived(data, path):
+    """The text of one file in a source archive, below the folder that holds everything in it, or None."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+        for member in archive:
+            if member.isfile() and member.name.partition("/")[2] == path:
+                return archive.extractfile(member).read().decode()
+    return None
+
+
+def formula(root, version, archive=None, output=None, out=sys.stdout):
+    parse(version)
+    url = Path(archive).resolve().as_uri() if archive else ARCHIVE.format(version=version)
+    try:
+        data = Path(archive).read_bytes() if archive else download(url)
+        core, packaged = archived(data, CORE), archived(data, PACKAGED)
+        held = tomllib.loads(core or "").get("project", {}).get("version")
+    except (OSError, tarfile.TarError, ValueError) as error:
+        raise Refused(f"cannot read the archive at {url}: {error}") from error
+    if held != version: raise Refused(f"the archive at {url} holds version {held}, not {version}")
+    if packaged is None:
+        raise Refused(f"Queuekeeper {version} runs only from a Git checkout, so no formula can install it; "
+                      f"use a release that has {PACKAGED}")
+    text = (Path(root) / FORMULA).read_text()
+    for name, value in (("@URL@", url), ("@SHA256@", hashlib.sha256(data).hexdigest())):
+        if text.count(name) != 1: raise Refused(f"{FORMULA} does not hold {name} once")
+        text = text.replace(name, value)
+    # The comment about the template is for this repository.
+    text = text[:text.index("#\n# This is a template.")] + text[text.index("class Queuekeeper"):]
+    if output:
+        Path(output).write_text(text)
+        print(f"Wrote the formula of {version} to {output}.", file=out)
+    else:
+        print(text, end="", file=out)
 
 
 def check(root, out=sys.stdout):
@@ -465,10 +526,15 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     step.add_argument("version")
     step.add_argument("--yes", action="store_true", help="run the commands instead of printing them")
     step.add_argument("--notes", help="the release notes file to draft or keep")
+    step = steps.add_parser("formula", help="write the Homebrew formula of a published release")
+    step.add_argument("version")
+    step.add_argument("--output", metavar="FILE", help="the file to write; printed when absent")
+    step.add_argument("--archive", metavar="FILE", help="a local source archive to install from, to try the formula")
     arguments = parser.parse_args(argv)
     try:
         if arguments.step == "check": check(root, out)
         elif arguments.step == "bump": bump(root, arguments.version, out)
+        elif arguments.step == "formula": formula(root, arguments.version, arguments.archive, arguments.output, out)
         else: publish(root, arguments.version, arguments.yes, arguments.notes, out)
     except Refused as refusal:
         print(f"release.py: {refusal}", file=sys.stderr)
