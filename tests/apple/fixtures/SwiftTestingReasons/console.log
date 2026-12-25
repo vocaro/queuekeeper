@@ -1,0 +1,31 @@
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Suite Canceled started.
+◇ Test cancels() started.
+➜ Test cancels() was cancelled after 0.001 seconds: "Unmeasured: the host was busy
+load 40"
+◇ Test passes() started.
+✔ Test passes() passed after 0.001 seconds.
+✔ Suite Canceled passed after 0.001 seconds.
+◇ Suite Skipped started.
+➜ Test skips() skipped: "planned
+second line"
+➜ Test quotes() skipped: "says "no"
+and "again"
+
+✔ Test other() passed after 0.001 seconds."
+➜ Test "a "shown" name" skipped: "Unmeasured: skipped by a trait
+second line"
+◇ Test passes() started.
+✔ Test passes() passed after 0.001 seconds.
+✔ Suite Skipped passed after 0.001 seconds.
+◇ Suite Cases started.
+◇ Test cases(n:) started.
+◇ Test case passing 1 argument n → 1 to cases(n:) started.
+◇ Test case passing 1 argument n → 2 to cases(n:) started.
+✔ Test cases(n:) with 2 test cases passed after 0.001 seconds.
+◇ Test passes() started.
+✔ Test passes() passed after 0.001 seconds.
+✔ Suite Cases passed after 0.001 seconds.
+✔ Test run with 8 tests in 3 suites passed after 0.001 seconds.

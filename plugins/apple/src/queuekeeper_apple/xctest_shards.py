@@ -187,7 +187,8 @@ def canceled_cases(events):
     that canceled itself, which lane_results.SWIFT_TESTING_SKIP counts as one skip and, when a case's
     reason begins "Unmeasured:", UNMEASURED_TEST reads as unmeasured, so a test counts once however
     many of its cases were canceled. Under it, indented so that neither counts it, a line for each
-    canceled case. A test that failed, or that canceled or skipped itself whole, has a line of its
+    canceled case. A reason or name of several lines is put on one, so that no line of it is read as
+    another result (vocaro/queuekeeper#674). A test that failed, or that canceled or skipped itself whole, has a line of its
     own already."""
     names, cases, started, ended, case_names, canceled, whole, failed = {}, {}, {}, {}, {}, {}, set(), set()
     for kind, payload in stream_records(events):
@@ -227,12 +228,13 @@ def canceled_cases(events):
             if isinstance(began, (int, float)) and isinstance(finish.get("absolute"), (int, float)) else None
         total = cases.get(test) or len(case_names.get(test, {})) or len(found)
         after = f"{seconds:.3f} seconds" if seconds is not None else "an unknown time"
-        quoted = lambda why: f': "{why}"' if why else "."
-        lines.append(f"➜ Test {name} was cancelled after {after} in {len(found)} of its {total} test cases"
+        one_line = lambda said: " ".join(said.split())
+        quoted = lambda why: f': "{one_line(why)}"' if why else "."
+        lines.append(f"➜ Test {one_line(name)} was cancelled after {after} in {len(found)} of its {total} test cases"
                      + quoted(reason))
         for case, shown, why, _ in found:
             what = case_names.get(test, {}).get(case) or f"Test case {shown or case} of {name}"
-            lines.append(f"    ➜ {what} was cancelled{quoted(why)}")
+            lines.append(f"    ➜ {one_line(what)} was cancelled{quoted(why)}")
     return lines
 
 
@@ -250,8 +252,10 @@ def lost_lines(output, events):
     that is not whole UTF-8 characters, so a mark such as ➜ split between two reads loses both, about 8 KB, with exit
     status 0 (swiftlang/swift-package-manager#10647, in Swift 6.5). Without them a skipped test counted as executed,
     and one canceled as Unmeasured: passed (vocaro/queuekeeper#643). A test's line is there only where
-    lane_results.SWIFT_TESTING_SKIP would read it, from a line's start; the total is read anywhere in a line. Lines
-    alike, as same-named tests of two suites print, are compared by how many there are."""
+    lane_results.SWIFT_TESTING_SKIP would read it, from a line's start; the total is read anywhere in a line. Of a
+    message of several lines only the first is looked for, as only it is read: other output can come between them, and
+    a second copy would count the test twice (vocaro/queuekeeper#674). Lines alike, as same-named tests of two suites
+    print, are compared by how many there are."""
     output, wanted, lines = ALSO_KNOWN_AS.sub("", output), {}, []
     for kind, payload in stream_records(events):
         event = payload.get("kind")
@@ -261,7 +265,7 @@ def lost_lines(output, events):
             symbol, text = message.get("symbol"), str(message.get("text", ""))
             if event == "runEnded" and lane_results.SWIFT_TESTING_RUN.match(text): pattern = re.escape(text)
             elif event != "runEnded" and symbol in ("skip", "fail") and text.startswith("Test "):
-                pattern = rf"^\S+ {re.escape(text)}$"
+                pattern = rf"^\S+ {re.escape(text.split(chr(10), 1)[0])}$"
             else: continue
             wanted.setdefault(pattern, []).append(f"{MARKS.get(symbol, '◇')} {text}")
     for pattern, found in wanted.items():

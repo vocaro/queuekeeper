@@ -1864,7 +1864,11 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   own `Executed N tests` line counts only when the log holds no XCTest totals it would repeat.
   What a `qk unittest` process printed is read only as that run states it
   ([what tests print](#what-tests-print)). Where a log holds no such statement, only unittest's own total
-  counts inside a `qk unittest` process's output. Swift Testing's per-test skip lines are subtracted. Swift Testing prints a canceled case of a
+  counts inside a `qk unittest` process's output. Swift Testing's per-test skip lines are subtracted. It prints a reason
+  as written, over several lines if it has them, with nothing to mark its end and other tests' output possibly
+  between them, so `SWIFT_TESTING_SKIP` and `UNMEASURED_TEST` read only the line the reason begins on and never
+  look for its end. A later line of a reason that looks like a result is read as one, as any printed
+  line is (vocaro/queuekeeper#674). Swift Testing prints a canceled case of a
   parameterized test as passed, so `qk xctest` adds a skip line for each test with one, from the
   process's event stream (`xctest_shards.canceled_cases`, vocaro/queuekeeper#312).
   It also puts back from that stream the result lines `swift test` dropped (`xctest_shards.lost_lines`). A bare
