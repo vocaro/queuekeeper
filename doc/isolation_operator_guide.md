@@ -196,10 +196,12 @@ name to replace it, and qualify that candidate first. If a create or cleanup is
 interrupted and the host cannot establish the generated resource's absence, the
 `baselineSetups` journal in `environments.json` retains its admission charge. The next
 plan reports recovery is required. Keep the journal and `baseline-setups` indicator
-intact. The operator can review a recovery plan and apply it. Without a restart, it needs proof
-that the setup ended: its process is gone, admission's log says that nothing it started survived,
-and no process has the VM or its staging folder open. If one is missing, the plan names what to stop or run
-before you plan again. Restart the Mac only if nothing can show that the setup ended. After a restart, the recorded resource must be provably absent or still have its exact identity:
+intact. The operator can review a recovery plan and apply it, without restarting the Mac. The
+setup's own process has to be gone. The plan's `stop` lists what it left running: the macOS service that
+runs the VM, Tart or the first boot's window. Applying the plan ends exactly those processes, then checks
+that nothing uses the VM. If any other program uses it, the plan names it and stops nothing. Restart the
+Mac only if the recovery says that a process could not be stopped. The recorded resource must be provably
+absent or still have its exact identity:
 
 ```sh
 qk farm vm setup cli-v1 --host worker --recover-setup --plan
@@ -210,6 +212,19 @@ Recovery uses the original setup's charge, removes only a confirmed stopped prob
 and preserves a stopped managed candidate with verified restore provenance. An
 unfenced supervisor, missing concrete identity, changed or renamed resource needs
 operator inspection. Never remove a template based on its name alone.
+
+A VM whose setup failed is kept, and may be impossible to qualify. To start over, delete it, then restore
+a new one:
+
+```sh
+qk farm vm setup cli-v1 --host worker --delete-candidate qk-base-NAME --plan
+qk farm vm setup cli-v1 --host worker --delete-candidate qk-base-NAME --apply PLAN_ID
+```
+
+The plan lists the VM, its size, its staging folder, and its private record and password files. Applying it
+deletes them, which cannot be undone. It refuses a VM that Queuekeeper did not make for this profile, that is
+running or open in any program, that is quarantined, or that a profile runs tests from. Tart itself and other
+VMs stay. If the profile's recipe names the VM, set its `template` to null before restoring another.
 
 Guest qualification supplies a baseline for the later execution provider. Isolated
 lanes continue to exit 78 until that provider can enforce the whole lane boundary.
