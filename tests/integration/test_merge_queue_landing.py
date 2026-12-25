@@ -1210,6 +1210,9 @@ class BuiltOnAnEntryAhead(Fixture):
         super().setUp()
         self.commit("lines", "start", self.START)
         run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        self.branches()
+
+    def branches(self):
         self.commit("lines", "one", self.START.replace("two", "2"))
         self.edit(self.START.replace("two", "2").replace("three", "3"))
         self.commit("more", "two", start="one")
@@ -1275,10 +1278,22 @@ class BuiltOnAnEntryAhead(Fixture):
     def test_it_lands_after_the_entry_has_landed_under_new_hashes(self):
         first = self.queued("one", front=True)
         second = self.queued("two")
-        self.worked()
+        # A commit picked onto its own parent within the second it was made keeps its hash (vocaro/queuekeeper#678).
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2025-01-02T00:00:00+0000"}):
+            self.worked()
         self.assert_both_landed_once(first, second)
         self.assertEqual(self.gates(), 2)
         self.assertNotEqual(self.state(first)["landedAs"], self.state(first)["tip"])
+
+    def test_it_lands_after_the_entry_has_landed_under_its_own_hashes(self):
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2025-01-02T00:00:00+0000"}):
+            self.branches()
+            first = self.queued("one", front=True)
+            second = self.queued("two")
+            self.worked()
+        self.assert_both_landed_once(first, second)
+        self.assertEqual(self.gates(), 2)
+        self.assertEqual(self.state(first)["landedAs"], self.state(first)["tip"])
 
     def test_it_holds_only_the_first_commit_of_the_entry(self):
         run(self.repo, "git", "checkout", "-q", "-B", "partly", "one~1")
