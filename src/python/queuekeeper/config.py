@@ -420,8 +420,12 @@ def release_shortfall(config, running, toolkit=TOOLKIT_ROOT):
     if minimum is None or not RELEASE_VERSION.fullmatch(running or ""): return None
     numbers = lambda version: tuple(map(int, version.split(".")))
     if numbers(running) >= numbers(minimum): return None
-    return (f"{config.get('name', 'this project')}'s {FILE} asks for Queuekeeper {minimum} or newer (queuekeeper."
-            f"minimum), and the Queuekeeper at {toolkit} is {running}: update it with `git -C {toolkit} fetch --tags` "
+    asks = (f"{config.get('name', 'this project')}'s {FILE} asks for Queuekeeper {minimum} or newer (queuekeeper."
+            f"minimum), and the Queuekeeper at {toolkit} is {running}: update it with ")
+    from . import packaged
+    if installed := packaged.source_of(toolkit):
+        return f"{asks}`{installed.get('update')}`. That install serves every project on this Mac"
+    return (f"{asks}`git -C {toolkit} fetch --tags` "
             f"and then `git -C {toolkit} checkout v{minimum}`, or a newer release's tag. That checkout serves every "
             "project on this Mac")
 

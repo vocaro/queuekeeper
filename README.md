@@ -49,6 +49,8 @@ tell whether the project should keep its pull requests.
    [latest release](https://github.com/vocaro/queuekeeper/releases/latest)'s tag and run
    `python3 tools/install-checkout.py`. Keep the checkout. The installed `qk` command and each
    project's merge queue run that release until you [update it](doc/user_guide.md#install).
+   Releases after v2.0.0 can be [installed with Homebrew](doc/user_guide.md#install-with-homebrew)
+   instead, with no checkout to keep.
    If [project scripts import Queuekeeper](doc/user_guide.md#project-scripts-that-import-queuekeeper)
    with another Python, set up that Python's imports separately.
 2. **Configure each project.** Add a `queuekeeper.json` whose gate runs the project's checks, enable

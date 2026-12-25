@@ -27,8 +27,10 @@ PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 WAIT_LIMIT = 600
 KEPT_ERROR_LINES = 40
 READER_GRACE = 60
-# The Queuekeeper checkout this server is in, when it runs from one rather than as an installed package.
-TOOLKIT = next(iter(Path(__file__).resolve().parents[4:5]), None)
+# The Queuekeeper checkout this server is in, when it runs from one rather than as an installed package. It is named by
+# the path the server was started by, links unresolved: a package manager's link names the release installed now, and an
+# upgrade deletes the folder it named when the server started (vocaro/queuekeeper#679).
+TOOLKIT = next(iter(Path(__file__).absolute().parents[4:5]), None)
 # What marks a project's root when it holds no launcher of its own (vocaro/queuekeeper#20).
 PROJECT_MARKS = ("queuekeeper.json", ".git")
 
