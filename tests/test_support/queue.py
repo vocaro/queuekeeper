@@ -29,6 +29,7 @@ from queuekeeper import cli, config as configuration, landing_proofs, merge_queu
 PREFLIGHT_BEFORE_QUEUED = mq.preflight_before_queued
 import host_isolation
 from host_isolation import stretched
+from test_support import native_git
 
 USES = ()
 
@@ -93,7 +94,7 @@ def accepting_lane_key(source, key):
 
 
 # A Git that reads no account's configuration, signs as nobody's, and reaches only what is on this disk.
-GIT_ALONE = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ALLOW_PROTOCOL": "file",
+GIT_ALONE = {"GIT_CONFIG_GLOBAL": str(native_git.CONFIG), "GIT_ALLOW_PROTOCOL": "file",
              "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
@@ -107,17 +108,18 @@ def local_toolkit():
     base = Path(tempfile.mkdtemp()).resolve()
     atexit.register(shutil.rmtree, base, ignore_errors=True)
     checkout, origin = base / "toolkit", base / "toolkit-origin.git"
-    with patch.dict(os.environ, GIT_ALONE):
-        run(base, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+    with patch.dict(os.environ, {**GIT_ALONE, "PATH": native_git.path()}):
         run(base, "git", "init", "-q", "-b", "main", str(checkout))
         for part in ("src/python", "plugins", "bin", "scripts"):
             shutil.copytree(ROOT / part, checkout / part, ignore=shutil.ignore_patterns("__pycache__", "build", "*.egg-info"))
         for name in ("queuekeeper.json", "queuekeeper-workspace.json", ".gitignore"):
             shutil.copy(ROOT / name, checkout / name)
-        run(checkout, "git", "add", ".")
+        run(checkout, "git", *native_git.QUICK_ADD, ".")
         run(checkout, "git", "commit", "-qm", "Toolkit")
+        # A copy of the objects as they are: a push would compress every file again (vocaro/queuekeeper#588).
+        run(base, "git", "clone", "-q", "--bare", "--no-hardlinks", str(checkout), str(origin))
         run(checkout, "git", "remote", "add", "origin", str(origin))
-        run(checkout, "git", "push", "-q", "origin", "HEAD:main")
+        run(checkout, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
     return checkout, origin
 
 
@@ -126,26 +128,25 @@ def project_seed():
     """Create the fixture's starting origin and checkout once per test process."""
     base = Path(tempfile.mkdtemp()).resolve()
     atexit.register(shutil.rmtree, base, ignore_errors=True)
-    origin, repo = base / "origin.git", base / "project"
-    run(base, "git", "init", "-q", "--bare", "-b", "main", str(origin))
-    run(base, "git", "clone", "-q", str(origin), str(repo))
-    (repo / "scripts").mkdir()
-    shutil.copy(ROOT / "scripts/qk", repo / "scripts/qk")
-    (repo / "lane.py").write_text(LANE)
+    start, origin, repo = base / "start", base / "origin.git", base / "project"
+    run(base, "git", "init", "-q", "-b", "main", str(start))
+    (start / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts/qk", start / "scripts/qk")
+    (start / "lane.py").write_text(LANE)
     # The agent entry a direct-main project keeps, which `qk docs check` reads.
-    (repo / "AGENTS.md").write_text("# Fixture\n")
-    (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
-    (repo / "queuekeeper.json").write_text(json.dumps({
+    (start / "AGENTS.md").write_text("# Fixture\n")
+    (start / "CLAUDE.md").write_text("@AGENTS.md\n")
+    (start / "queuekeeper.json").write_text(json.dumps({
         "schemaVersion": 1, "name": "fixture", "integration": "direct-main",
         # The fixture's main checkout is not moved after its landings, which would list every process on this Mac
         # each time (Worker.follow); the tests of following say so themselves.
         "queue": {"unread": {"paths": {"records/": "no lane reads it"}}, "followLandings": False},
         "lanes": {"gate": {"command": ["python3", "lane.py"]}}}))
-    run(repo, "git", "add", ".")
-    run(repo, "git", "commit", "-qm", "start")
-    run(repo, "git", "push", "-q", "origin", "HEAD:main")
-    # An empty clone cannot set origin/HEAD. Fill it in now, as a clone of the populated origin would.
-    run(repo, "git", "remote", "set-head", "origin", "main")
+    run(start, "git", "add", ".")
+    run(start, "git", "commit", "-qm", "start")
+    # Never by hard links: each test's copy of these is its own to damage.
+    run(base, "git", "clone", "-q", "--bare", "--no-hardlinks", str(start), str(origin))
+    run(base, "git", "clone", "-q", "--no-hardlinks", str(origin), str(repo))
     return origin, repo
 
 
@@ -170,7 +171,8 @@ class Fixture(unittest.TestCase):
         guard = patch.object(mq, "execute", never_exec)
         guard.start()
         self.addCleanup(guard.stop)
-        patcher = patch.dict(os.environ, {**GIT_ALONE, "QUEUEKEEPER_FIXTURE_BASE": str(self.base),
+        patcher = patch.dict(os.environ, {**GIT_ALONE, "PATH": native_git.path(),
+                                          "QUEUEKEEPER_FIXTURE_BASE": str(self.base),
                                           "QUEUEKEEPER_ROOT": str(local_toolkit()[0])})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -215,7 +217,11 @@ class Fixture(unittest.TestCase):
         origin, repo = project_seed()
         shutil.copytree(origin, self.origin)
         shutil.copytree(repo, self.repo)
-        run(self.repo, "git", "remote", "set-url", "origin", str(self.origin))
+        # As `git remote set-url` would, without starting it for every test.
+        settings = self.repo / ".git/config"
+        text = settings.read_text()
+        self.assertEqual(text.count(str(origin)), 1, text)
+        settings.write_text(text.replace(str(origin), str(self.origin)))
 
     def config(self):
         return configuration.load(self.repo)
@@ -247,7 +253,8 @@ class Fixture(unittest.TestCase):
         path.write_text(content)
         run(self.repo, "git", "add", name)
         run(self.repo, "git", "commit", "-qm", f"Add {name}")
-        return run(self.repo, "git", "rev-parse", "HEAD")
+        # The commit just made wrote this file, so that no Git need start to say which it is.
+        return (self.repo / ".git/refs/heads" / branch).read_text().strip()
 
     def add(self, *branches, checked=True):
         """Queue branches with no worker started, so a test holds every order fixed. Unchecked, qk land's trial
