@@ -3909,15 +3909,20 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
                 "Nothing was changed.")
             return 1
         if waiter.get("offer") is True:
+            from . import remote
             journal = waiter.get("offerDispatch")
             if session is not None or not isinstance(journal, str) or not re.fullmatch(offload_host.DISPATCH_ID, journal):
+                if journal is None and remote.unwithdrawable_offer(waiter):
+                    out(f"Admission request {request} is being offered to another Mac by a dispatch that takes no "
+                        "withdrawal, as one that an older Queuekeeper sent. Nothing was changed. Repeating this during the "
+                        "offer cannot help; if that Mac declines it, the request can be withdrawn while it waits here.")
+                    return 1
                 out(f"Admission request {request} is being offered but has no active withdrawable dispatch yet. "
                     "Nothing was changed; repeat the withdrawal as the offer progresses.")
                 return 1
             # Never hold this Mac's admission lock while asking another Mac. The exact dispatch id is immutable;
             # the sender's record will refuse if the offer has already settled.
             stack.close()
-            from . import remote
             return remote.withdraw_dispatch(journal, out=out)
         receipt = {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
                    "pid": pid, "start": start, "withdrawOwner": stored,

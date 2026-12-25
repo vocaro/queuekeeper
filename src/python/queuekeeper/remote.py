@@ -1256,7 +1256,7 @@ def preparing(preparation, phases, receipt):
     return ((f"sent at the first offer, after {', '.join(parts)}; " if preparation.get("offeredAgain")
              else f"before the queue: here, {', '.join(parts)}; ")
             + f"there, {', '.join(there) or 'nothing timed'}; "
-            + (f"then the queue's wait, {queued:.2f} s" if queued is not None else "no wait in the queue recorded"))
+            + (f"then the queue's wait, {queued:.2f} s" if queued is not None else "its wait in the queue was not measured"))
 
 
 def final_object(found):
@@ -2132,7 +2132,7 @@ class PauseWatch:
                 answer, _done = ask_withdrawal(self.host, self.journal, False, self.source, self.control_only)
                 state = answer.get("withdraw") if isinstance(answer, dict) else None
                 if state == "withdrawn": self.receipt = answer
-                # none is a run that has not reached the queue yet, and a lost answer may be asked for again. The
+                # none is a run whose command has not reached the queue yet, and a lost answer may be asked for again. The
                 # provision lane's admission is not the work's, which has its own wait after it.
                 if state == "admitted" and provisioning: continue
                 if state in ("withdrawn", "admitted", "ended", "gone"): return
@@ -2152,6 +2152,18 @@ class PauseWatch:
         if (isinstance(receipt, dict) and receipt.get("withdraw") == "withdrawn"
                 and receipt.get("dispatch") == self.journal): return self.why
         return None
+
+
+def unwithdrawable_offer(waiter):
+    """Whether the process of waiter, a request of this Mac's queue that is offered to another Mac, records a dispatch
+    that takes no withdrawal, as one sent by an older Queuekeeper: no repetition during that offer can then help."""
+    for path in dispatch_records().glob("*.json"):
+        try: record = offload_host.read_json(path, 64 << 10)
+        except (OSError, ValueError): continue
+        if (isinstance(record, dict) and record.get("pid") == waiter.get("pid") and record.get("decline")
+                and not record.get("withdrawOffer")
+                and offload_host.same_start(record.get("start"), waiter.get("start")) is not False): return True
+    return False
 
 
 def withdraw_dispatch(journal, out=print):
@@ -2205,19 +2217,39 @@ def withdraw_dispatch(journal, out=print):
     if state == "withdrawn":
         ending = ("Its dispatcher ends the request without making another offer." if record.get("decline")
                   else "Its dispatcher reports the run as ended without running.")
-        out(f"Withdrawn: {host} ended the request of {journal} before it was admitted, and nothing ran there. {ending}")
+        doing = f" {answer['while']}," if isinstance(answer.get("while"), str) else ""
+        out(f"Withdrawn: {host} ended the request of {journal}{doing} before it was admitted, and nothing ran there. "
+            f"{ending}")
         return 0
+    said = answer.get("message") if isinstance(answer, dict) else None
     if state == "admitted":
         out(f"{journal} has already been admitted on {host}. It was left alone.")
+    elif state == "none" and said == offload_host.NOT_STARTED:
+        # Only a run sent by a Queuekeeper from before offload_host.Start says so.
+        out(f"{journal} has no place in {host}'s queue yet: it waits for a checkout there or prepares one, and the older "
+            "Queuekeeper that sent it cannot withdraw it before it reaches the queue. Nothing was changed. Repeating "
+            "the withdrawal helps only from then on; until then, stopping the qk command that sent it ends it.")
     elif state == "none":
-        out(f"{journal} has no request waiting on {host}: it may not have reached its queue yet. Nothing was changed.")
-    elif state in ("ended", "gone"):
-        out(f"{journal} is no longer running on {host}. Nothing was changed.")
+        out(f"{journal} has no request waiting on {host} now: its command is starting there, or runs without waiting for "
+            "a slot. Nothing was changed. If it waits there later, repeat the withdrawal then.")
+    elif state == "unheard":
+        out(f"The run of {journal} on {host} did not take up the withdrawal in {offload_host.WITHDRAW_SECONDS} s, so it was "
+            "taken back. Nothing was changed; it may still be admitted there. Repeat the withdrawal to try again.")
+    elif state in ("ended", "gone") and receipt_only:
+        out(f"{journal} is no longer running on {host}, and {offload_host.NO_RECEIPT} there: no withdrawal of it was "
+            "accepted, or the Queuekeeper it ran with keeps no receipts. Its dispatcher's result says how it ended; "
+            "repeating the withdrawal cannot help.")
+    elif state == "gone":
+        out(f"{host} has no run of {journal}: it has not started there yet, or has already ended. Nothing was changed. "
+            "If its dispatcher is still sending it, repeat the withdrawal once it says that it can be withdrawn.")
+    elif state == "ended":
+        out(f"{journal} is no longer running on {host}: it ended before a withdrawal took effect. Nothing was changed; "
+            "its dispatcher's result says how it ended.")
     elif state in ("unsupported", "refused"):
-        out(f"{host} did not withdraw {journal}: {answer.get('message') or state}. Nothing was changed; it may still "
+        out(f"{host} did not withdraw {journal}: {said or state}. Nothing was changed; it may still "
             "be admitted there.")
     elif state == "unanswered":
-        out(f"{host} did not confirm withdrawal of {journal}: {answer.get('message') or state}. The outcome is "
+        out(f"{host} did not confirm withdrawal of {journal}: {said or state}. The outcome is "
             "unknown; repeat this withdrawal to recover its receipt, or follow the dispatcher to its result.")
     else:
         out(f"{host} could not be asked about {journal}"
@@ -2882,6 +2914,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     control_only = lease is not None and can_withdraw
     # Without a session that could withdraw it by hand too: a pause of the Mac ends its wait (PauseWatch).
     controlled = lease is not None and not strict_offer
+    # Whether this session can withdraw the run by its dispatch id (withdraw_dispatch), and so is told how.
+    withdrawable = can_withdraw if decline else bool(resources.withdrawal_owner())
     if controlled: plan["control"] = journal
     withdraw_offer = decline and (detached is not None or control_only) and can_withdraw
     if withdraw_offer: plan["withdrawOffer"] = True
@@ -3052,10 +3086,11 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                     kind = frames.take(line)
                     if kind == b"J ": tell(channel, b"attached")
                     if kind in (b"J ", b"C "):
-                        if not frames.said_withdraw and record is not None and (not decline or withdraw_offer):
+                        if not frames.said_withdraw and record is not None and withdrawable:
                             frames.said_withdraw = True
-                            print(f"remote: while it waits in {host}'s queue, `qk admissions withdraw {journal}` withdraws "
-                                  "it", file=sys.stderr, flush=True)
+                            # True from here on, while it waits for a checkout there too (offload_host.Start).
+                            print(f"remote: until {host} admits it, `qk admissions withdraw {journal}` withdraws it",
+                                  file=sys.stderr, flush=True)
                     elif kind == b"R ": tell(channel, b"received")
                 channel.wait()
             finally:
@@ -3164,11 +3199,15 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         print(f"remote: {name} left {farm.named(host)}'s queue before it started; record in {own}", file=sys.stderr,
               flush=True)
         raise Paused(rested)
-    if (withdraw_offer or control_only) and result.get("withdrawn") == journal and result.get("exitStatus") == BUSY:
+    # A run withdrawn before its first command there says what it was doing, whichever kind it is.
+    doing = result.get("withdrawnWhile")
+    if (withdraw_offer or control_only or doing) and result.get("withdrawn") == journal \
+            and result.get("exitStatus") == BUSY:
         own = file_results(base, name, dispatch, staging, receipt, latest=False, preserve=preserve)
-        print(f"remote: {name} withdrawn on {host}; no further offer or local admission; record in {own}",
-              file=sys.stderr, flush=True)
-        if control_only: raise resources.Withdrawn(f"{journal} was withdrawn on {host}")
+        print(f"remote: {name} withdrawn on {host}{f' {doing}' if doing else ''}; "
+              f"{'no further offer or local admission' if withdraw_offer or control_only else 'nothing ran'}; "
+              f"record in {own}", file=sys.stderr, flush=True)
+        if lease is not None: raise resources.Withdrawn(f"{journal} was withdrawn on {host}")
         return BUSY
     # A whole lane's pass is held to its count's history here, where the repository's kept runs are: the Mac that ran
     # it holds none of this repository's (count_history).

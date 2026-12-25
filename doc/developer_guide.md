@@ -2930,7 +2930,7 @@ checks the commit out detached with the toolkit beside it, and runs `qk run` or 
 - **Changed checkouts** are passed over and kept; a wait or decline names their changed files.
 - **A named slot** (`--checkout-slot N`) waits under that slot's lock with no place in line.
   A checkout slot is neither a heavy-work slot nor the foreground reservation, so waiting for one
-  holds neither. A later claim may be refused when that checkout is kept for an earlier whole-host
+  holds neither. A withdrawal or a pause of the Mac ends the wait. A later claim may be refused when that checkout is kept for an earlier whole-host
   place in the same project's pool.
 - **Provision first.** For a named lane or an explicit `qk remote admit`, the project's `provision`
   lane runs as `qk run --here provision`, admitted, with `--if-free` when the work was offered to
@@ -3128,6 +3128,16 @@ work another Mac sent run none. A second run of a lane from the same checkout ke
 - **A dispatcher that died** looks like sleep from the other side, so this Mac decides: each
   dispatch records itself under `dispatchers/` (`remote.dispatch_records`), and the next dispatch
   or worker start sends `stop` for any whose dispatcher is proven gone. A live one is left alone.
+- **A withdrawal** (`qk admissions withdraw DISPATCH-ID`) leaves a question file in the run's journal or
+  control directory (`offload_host.withdraw_journal`), which the run's warden thread answers. Whichever of
+  the two removes the file has decided it. Until the run's first command, provision included, `offload_host.Start`
+  decides under one lock: the run enters each part before it begins it (the wait for a checkout, the claim,
+  each push's checkout, the folders beside it, the toolchain check, the first command), and a withdrawal
+  publishes the durable receipt. A withdrawal that comes first keeps every later part from starting; a part
+  entered first is finished, and nothing follows it. The result then has exit 75, `withdrawn` and
+  `withdrawnWhile`. From the first command on, admission decides under its own lock, for the request the
+  command waits with, or the run itself where it waits for the screen. Between two commands the question
+  waits. A run whose journal lock is free has ended, and the asker looks for that at each turn of its wait.
 - **Nobody attending**: past the lane's timeouts plus 95 minutes for a checkout and admission, the
   other Mac stops what is left of a detached run, and SIGKILLs it five minutes later. A run that
   returns nothing within that bound of this Mac waking is unmeasured.

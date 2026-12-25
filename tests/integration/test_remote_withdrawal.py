@@ -1,10 +1,12 @@
 """RemoteWithdrawalTests, one of the integration.test_remote modules (vocaro/queuekeeper#631). Withdrawing a
 dispatch's request from another Mac's admission queue."""
 import contextlib
+import fcntl
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -18,7 +20,8 @@ import host_isolation
 from test_support import apple_host
 from host_isolation import stretched
 from test_support import farm as farm_fixture
-from test_support.remote_farm import RemoteCase, BANNER, DROPPER, PHONE, Watches, commit_all, free_wait, without_toolkit
+from test_support.remote_farm import (RemoteCase, BANNER, DROPPER, PHONE, Watches, commit_all, free_wait,
+                                      without_toolkit)
 
 # Shard these individually, as the fake-farm dispatch tests of test_remote are: together their real Queuekeeper runs
 # can bound the suite.
@@ -553,6 +556,316 @@ class RemoteWithdrawalTests(RemoteCase):
         status, output, error = self.qk("admissions", "withdraw", journal)
         self.assertEqual(status, 1, output + error)
         self.assertIn("no durable withdrawal receipt was found", output)
+
+    def every_checkout_held(self):
+        """Hold every checkout there, as other runs do, and return what releases them."""
+        held = [self.hold_slot(slot) for slot in range(remote.CHECKOUTS)]
+        return lambda: [release() for release in held]
+
+    def nothing_left(self, journal):
+        """Nothing of the dispatch is left on either Mac but its receipt."""
+        root = self.home / remote.ROOT
+        for folder in (offload_host.JOURNALS, offload_host.DISPATCH_CONTROLS):
+            self.wait_for(lambda: not list((root / folder).glob("*")), f"something is left in {folder}")
+        self.assertEqual(self.dispatch_records_here(), [])
+        self.assertEqual(self.waiting_there(), [])
+        # The other Mac keeps the receipt, with its own admission's records.
+        with patch.dict(os.environ, {"HEAVY_SLOT_DIR": os.environ["FAKE_SLOTS"]}):
+            receipts = offload_host.dispatch_withdrawal_path(journal).parent
+            self.assertFalse([path for path in receipts.glob("*") if path.name.endswith((".partial", ".asked"))])
+            self.assertEqual(offload_host.dispatch_withdrawal(journal)["dispatch"], journal)
+
+    def withdrawn_before_a_checkout(self, leased):
+        release = self.every_checkout_held()
+        with self.dispatched_admit(sys.executable, "-c", "print('work', 'ran')", leased=leased) as (dispatcher, journal, log):
+            self.until_said(log, "every checkout of example is in use", dispatcher)
+            with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("is not owned by this session", output)
+            self.assertIsNone(dispatcher.poll())
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 0, output + error)
+            self.assertIn(f"Withdrawn: fake ended the request of {journal} while it waited for a checkout", output)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("admit withdrawn on fake while it waited for a checkout", log.read_text())
+            self.assertIn(f"remote: until fake admits it, `qk admissions withdraw {journal}` withdraws it", log.read_text())
+        release()
+        self.assertNotIn("work ran", log.read_text())
+        for slot in range(remote.CHECKOUTS): self.assertFalse(self.checkout(slot).exists())
+        self.nothing_left(journal)
+        # Asked again once everything has ended, by its own session and by another.
+        status, output, error = self.qk("admissions", "withdraw", journal)
+        self.assertEqual(status, 0, output + error)
+        with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}):
+            status, output, error = self.qk("admissions", "withdraw", journal)
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("is not owned by this session", output)
+
+    def test_a_dispatch_waiting_for_a_checkout_is_withdrawn_and_holds_none(self):
+        self.withdrawn_before_a_checkout(leased=False)
+
+    def test_a_leased_dispatch_waiting_for_a_checkout_is_withdrawn_and_its_session_keeps_the_device(self):
+        self.hold()
+        self.withdrawn_before_a_checkout(leased=True)
+        entry = devices.Record(self.record_here).entry("iPhone")
+        self.assertEqual((entry["ownerChatID"], entry["state"]), ("session-a", "reserved"))
+        self.assertFalse(devices.running(entry))
+        self.assertEqual(entry["run"]["outcome"], "exit 75 (withdrawn)")
+
+    def test_pausing_the_mac_takes_back_a_dispatch_that_waits_for_a_checkout(self):
+        self.every_checkout_held()
+        with self.dispatched_admit(sys.executable, "-c", "print('work', 'ran')") as (dispatcher, journal, log):
+            self.until_said(log, "every checkout of example is in use", dispatcher)
+            farm.pause("fake", "going away")
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("not run: fake is paused (going away", log.read_text())
+        self.nothing_left(journal)
+
+    def in_the_runs_program(self, old, new):
+        """Change offload_host.py as the dispatcher sends it, and the toolkit's commit with it."""
+        source = self.toolkit / "src/python/queuekeeper/offload_host.py"
+        text = source.read_text()
+        self.assertEqual(text.count(old), 1, old)
+        source.write_text(text.replace(old, new))
+        commit_all(self.toolkit)
+
+    def test_a_dispatch_withdrawn_while_its_checkout_is_prepared_starts_nothing_more(self):
+        placing, proceed = (Path(self.temp.name) / name for name in ("placing", "proceed"))
+        first = '        place(root / project["repository"], checkout,'
+        self.in_the_runs_program(first, f"        Path({str(placing)!r}).touch()\n"
+                                        f"        while not Path({str(proceed)!r}).exists(): time.sleep(0.05)\n{first}")
+        provision = {"command": [sys.executable, "-c", "print('provision', 'ran')"], "resource": "self"}
+        with self.dispatched_admit(sys.executable, "-c", "print('work', 'ran')",
+                                   provision=provision) as (dispatcher, journal, log):
+            try:
+                self.wait_for(placing.exists, "the checkout was never claimed")
+                status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 0, output + error)
+                self.assertIn("while its checkout was being prepared, before it was admitted", output)
+            finally: proceed.touch()
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+        self.assertNotIn("work ran", log.read_text())
+        self.assertNotIn("provision ran", log.read_text())
+        # The step under way was finished, and the next one, the toolkit's checkout, never began.
+        self.assertTrue(self.checkout(0).exists())
+        self.assertEqual([path.name for path in self.checkout(0).parent.iterdir()], [self.checkout(0).name])
+        self.nothing_left(journal)
+        with (self.checkout(0).parents[1] / "0.lock").open("r+") as lock: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_an_older_run_that_waits_for_a_checkout_is_said_to_take_no_withdrawal_yet(self):
+        old = "        question, dispatch, outcome = self.directory / WITHDRAW_FILE, self.directory.name, None\n"
+        self.in_the_runs_program(old, "        (self.directory / WITHDRAW_FILE).unlink(missing_ok=True)\n"
+            "        found = self.directory.with_name(self.directory.name + '.' + WITHDRAWN_FILE)\n"
+            "        found.write_text(json.dumps({'withdraw': 'none', 'message': NOT_STARTED}))\n        return\n" + old)
+        release = self.every_checkout_held()
+        with self.dispatched_admit(sys.executable, "-c", "print('work', 'ran')") as (dispatcher, journal, log):
+            self.until_said(log, "every checkout of example is in use", dispatcher)
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("the older Queuekeeper that sent it cannot withdraw it before it reaches the queue", output)
+            self.assertIsNone(dispatcher.poll())
+            release()
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), 0, log.read_text())
+        self.assertIn("work ran", log.read_text())
+
+    DISPATCH = "20260101T000000Z-1-abcdef01"
+
+    @contextlib.contextmanager
+    def started(self, **options):
+        """A run's Start as this process's, with a withdrawal's question, and what answers it."""
+        directory = Path(self.temp.name) / "journals" / self.DISPATCH
+        directory.mkdir(parents=True)
+        question = directory / offload_host.WITHDRAW_FILE
+        question.touch()
+        with patch.object(offload_host, "_start", offload_host.Start(**options)) as start, patch.object(offload_host, "say"):
+            yield start, question, lambda: start.withdraw(self.DISPATCH, question)
+
+    def lock_is_free(self, base):
+        with (base / "0.lock").open("r+") as lock: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @without_toolkit
+    def test_a_withdrawal_just_before_the_claim_wins_and_the_checkout_is_let_go(self):
+        base, take = Path(self.temp.name) / "slots", offload_host.claim_checkout_lock
+        with self.started() as (start, question, withdraw):
+            def withdrawn_meanwhile(*arguments):
+                descriptor = take(*arguments)
+                self.assertTrue(withdraw())
+                return descriptor
+            with patch.object(offload_host, "claim_checkout_lock", side_effect=withdrawn_meanwhile), \
+                    self.assertRaises(offload_host.Left):
+                offload_host.claim(base, 1, "example")
+            self.assertFalse(question.exists())
+            self.assertEqual(start.settle()[0], self.DISPATCH)
+        self.lock_is_free(base)
+        self.assertEqual(offload_host.dispatch_withdrawal(self.DISPATCH)["dispatch"], self.DISPATCH)
+
+    @without_toolkit
+    def test_a_claim_just_before_the_withdrawal_wins_and_the_next_part_never_begins(self):
+        base = Path(self.temp.name) / "slots"
+        with self.started() as (start, _question, withdraw):
+            _slot, lock = offload_host.claim(base, 1, "example")
+            try:
+                with self.assertRaises(BlockingIOError): self.lock_is_free(base)
+                self.assertTrue(withdraw())
+                self.assertEqual(offload_host.dispatch_withdrawal(self.DISPATCH)["while"],
+                                 "while its checkout was being prepared")
+                with self.assertRaises(offload_host.Left): start.enter()
+                with self.assertRaises(offload_host.Left): start.enter(begun=True)
+                self.assertFalse(start.begun)
+            finally: os.close(lock)
+
+    @without_toolkit
+    def test_once_a_command_was_entered_or_the_run_is_over_only_admission_can_withdraw(self):
+        for end in (lambda start: start.enter(begun=True), lambda start: start.settle()):
+            with self.started() as (start, question, withdraw):
+                end(start)
+                self.assertFalse(withdraw())
+                # The question stays, for admission or for the run's end to answer.
+                self.assertTrue(question.exists())
+                self.assertIsNone(start.settle())
+                self.assertIsNone(offload_host.dispatch_withdrawal(self.DISPATCH))
+            shutil.rmtree(question.parent)
+        with self.started(fixed=True) as (_start, _question, withdraw): self.assertFalse(withdraw())
+
+    @without_toolkit
+    def test_a_withdrawal_that_cannot_be_recorded_or_was_taken_back_leaves_the_run_going(self):
+        with self.started() as (start, question, withdraw):
+            with patch.object(offload_host, "publish_withdrawal", side_effect=OSError("disk full")), \
+                    self.assertRaisesRegex(OSError, "disk full"):
+                withdraw()
+            start.enter()
+            # The asker took the question back.
+            self.assertFalse(question.exists())
+            self.assertTrue(withdraw())
+            start.enter(begun=True)
+            self.assertIsNone(start.settle())
+            self.assertIsNone(offload_host.dispatch_withdrawal(self.DISPATCH))
+
+    @without_toolkit
+    def test_a_question_between_two_commands_waits_and_one_after_the_last_says_the_run_ended(self):
+        class Step:
+            pid, ended = 1, None
+            def poll(self): return self.ended
+        with self.started() as (start, question, _withdraw):
+            control = offload_host.DispatchControl.__new__(offload_host.DispatchControl)
+            control.directory, control.withdraw_offer = question.parent, True
+            answer = question.parent.with_name(f"{self.DISPATCH}.{offload_host.WITHDRAWN_FILE}")
+            start.enter(begun=True)
+            control.withdraw()
+            self.assertTrue(question.exists())
+            # A command that was still starting is asked about again, by when it had joined the queue.
+            step = Step()
+            with patch.object(offload_host, "_step", step), patch.object(offload_host, "screen_withdrawal") as screen, \
+                    patch.object(control, "ask_admission", side_effect=[{"withdraw": "none"}, {"withdraw": "admitted"}]):
+                control.withdraw()
+                self.assertEqual((screen.call_count, json.loads(answer.read_text())), (1, {"withdraw": "admitted"}))
+            answer.unlink()
+            # One that ended while admission was asked says nothing of a command after it.
+            question.touch()
+            def ended_meanwhile(*_arguments):
+                step.ended = 0
+                return {"withdraw": "none"}
+            with patch.object(offload_host, "_step", step), patch.object(offload_host, "screen_withdrawal"), \
+                    patch.object(control, "ask_admission", side_effect=ended_meanwhile):
+                control.withdraw()
+            self.assertTrue(question.exists())
+            self.assertFalse(answer.exists())
+            start.settle()
+            control.withdraw()
+            self.assertEqual(json.loads(answer.read_text()), {"withdraw": "ended"})
+            self.assertFalse(question.exists())
+
+    @contextlib.contextmanager
+    def live_journal(self):
+        """A run's journal directory, whose lock this block holds until end is called."""
+        directory = Path(self.temp.name) / "live" / self.DISPATCH
+        directory.mkdir(parents=True)
+        with (directory / offload_host.FRAMES).open("ab") as run:
+            fcntl.flock(run, fcntl.LOCK_EX)
+            yield directory, lambda: fcntl.flock(run, fcntl.LOCK_UN)
+
+    @without_toolkit
+    def test_a_run_that_ends_while_its_withdrawal_waits_is_said_to_have_ended_at_once(self):
+        with self.live_journal() as (directory, end):
+            looks = []
+            def ended_meanwhile(_seconds):
+                looks.append(1)
+                end()
+            # The run's process ended before it could answer. The wait ends at the next look, not at its limit.
+            with patch.object(offload_host, "WITHDRAW_SECONDS", 5), \
+                    patch.object(offload_host.time, "sleep", side_effect=ended_meanwhile):
+                answer = offload_host.withdraw_journal(directory)
+            self.assertEqual((answer["withdraw"], len(looks)), ("ended", 1))
+            self.assertFalse((directory / offload_host.WITHDRAW_FILE).exists())
+
+    @without_toolkit
+    def test_a_journal_removed_as_the_withdrawal_comes_is_a_run_that_ended(self):
+        with self.live_journal() as (directory, _end):
+            touch = Path.touch
+            def removed_meanwhile(path, *arguments, **options):
+                if path.name == offload_host.WITHDRAW_FILE: shutil.rmtree(directory)
+                return touch(path, *arguments, **options)
+            with patch.object(Path, "touch", removed_meanwhile):
+                self.assertEqual(offload_host.withdraw_journal(directory)["withdraw"], "ended")
+            self.assertFalse(directory.exists())
+
+    @without_toolkit
+    def test_a_question_the_run_never_took_is_taken_back_and_one_it_took_is_unanswered(self):
+        with self.live_journal() as (directory, _end), patch.object(offload_host, "WITHDRAW_SECONDS", 0):
+            self.assertEqual(offload_host.withdraw_journal(directory), {"withdraw": "unheard"})
+            self.assertFalse((directory / offload_host.WITHDRAW_FILE).exists())
+            touch = Path.touch
+            def taken(path, *arguments, **options):
+                touch(path, *arguments, **options)
+                path.unlink()
+            with patch.object(Path, "touch", taken):
+                self.assertEqual(offload_host.withdraw_journal(directory)["withdraw"], "unanswered")
+            self.assertEqual(offload_host.withdraw_journal(directory, receipt_only=True)["withdraw"], "unanswered")
+
+    @without_toolkit
+    def test_only_an_outcome_that_is_unknown_is_called_unknown(self):
+        record = remote.remember_dispatch(self.DISPATCH, "fake")
+        self.addCleanup(record.unlink, missing_ok=True)
+        def said(answer, sent=True):
+            if not sent: record.unlink(missing_ok=True)
+            with patch.object(remote, "ask_withdrawal", return_value=(answer, None)):
+                status, output, error = self.qk("admissions", "withdraw", self.DISPATCH)
+            self.assertEqual(status, 1, output + error)
+            return output
+        for state, phrase in (("ended", "it ended before a withdrawal took effect. Nothing was changed"),
+                              ("gone", "it has not started there yet, or has already ended. Nothing was changed"),
+                              ("none", "has no request waiting on fake now"),
+                              ("unheard", "taken back. Nothing was changed"), ("refused", "Nothing was changed")):
+            with self.subTest(state=state):
+                output = said({"withdraw": state})
+                self.assertIn(phrase, output)
+                self.assertNotIn("unknown", output)
+        self.assertIn("The outcome is unknown", said({"withdraw": "unanswered", "message": "no reply"}))
+        # The dispatcher has ended, its run too, and no receipt was kept.
+        output = said({"withdraw": "gone", "message": offload_host.NO_RECEIPT}, sent=False)
+        self.assertIn("repeating the withdrawal cannot help", output)
+        self.assertNotIn("unknown", output)
+
+    @without_toolkit
+    def test_an_offer_that_takes_no_withdrawal_is_not_said_to_take_one_later(self):
+        place = resources.Place()
+        place.register_remote_wait("work")
+        self.addCleanup(place.leave)
+        place._offered(True)
+        for withdraw_offer, phrase in ((False, "Repeating this during the offer cannot help"),
+                                       (True, "repeat the withdrawal as the offer progresses")):
+            with self.subTest(withdraw_offer=withdraw_offer):
+                record = remote.remember_dispatch(self.DISPATCH, "fake", decline=True, withdraw_offer=withdraw_offer)
+                self.addCleanup(record.unlink, missing_ok=True)
+                status, output, error = self.qk("admissions", "withdraw", place.request)
+                self.assertEqual(status, 1, output + error)
+                self.assertIn(phrase, output)
+
+    @without_toolkit
+    def test_a_queue_wait_that_was_not_measured_is_not_said_to_be_none(self):
+        said = remote.preparing({"seconds": {"send": 1}}, {"claim": 2.0}, None)
+        self.assertIn("the wait for a checkout 2.00 s; its wait in the queue was not measured", said)
 
     def test_a_dispatch_id_this_mac_does_not_know_is_refused_without_asking_another_mac(self):
         with patch.object(remote, "ssh", side_effect=AssertionError("asked another Mac")):

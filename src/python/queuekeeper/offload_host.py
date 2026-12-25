@@ -285,6 +285,9 @@ DISPATCH_CONTROLS = "dispatch-controls"
 # The marker a withdrawal leaves in a journal's directory for the run's warden, which answers in the second file; the
 # seconds the withdrawal waits for that answer, and the seconds its `qk admissions withdraw` here may take.
 WITHDRAW_FILE, WITHDRAWN_FILE, WITHDRAW_SECONDS, WITHDRAW_COMMAND_SECONDS = "withdraw", "withdrawn", 50, 40
+# What an older run answers while it waits for a checkout or prepares one, when it cannot be withdrawn yet.
+NOT_STARTED = "the run has not started a command yet"
+NO_RECEIPT = "no durable withdrawal receipt was found"
 DISPATCH_WITHDRAWALS = "dispatch-withdrawals"
 # Seconds a withdrawal that finds no request in this Mac's queue gives a run waiting for the screen to answer it
 # (screen_withdrawal), more than the 10 the foreground's wait leaves between two looks.
@@ -401,6 +404,70 @@ def write_all(data):
         data = data[os.write(1, data):]
 
 
+class Left(Exception):
+    """The dispatch was withdrawn before its first command started, so nothing of it may start (Start)."""
+
+
+class Start:
+    """Decides between a dispatch's own progress and its withdrawal, from its arrival until its first command starts.
+
+    Until then the run has no request in this Mac's admission queue that a withdrawal could end there. One lock
+    orders the two: the run enters each part before it begins it, claiming a checkout, placing commits and starting a
+    command among them, and a withdrawal publishes its receipt. So a part either was entered before the withdrawal, and
+    is finished but followed by no other, or never begins. Once a command was entered, admission decides instead."""
+
+    def __init__(self, fixed=False):
+        self.fixed = fixed  # An offer whose dispatcher cannot take a withdrawal for its answer.
+        self.lock, self.left = threading.Lock(), threading.Event()
+        self.doing, self.begun, self.over, self.dispatch = "while it was starting", False, False, None
+
+    def enter(self, doing=None, begun=False):
+        """Go on to another part of the run, or raise Left when it was withdrawn first."""
+        with self.lock:
+            if self.left.is_set(): raise Left()
+            self.doing, self.begun = doing or self.doing, self.begun or begun
+
+    def withdraw(self, dispatch, question):
+        """Answer question, a withdrawal's file, by withdrawing the run, and return True; or leave it there and return
+        False when the run cannot be withdrawn (fixed), entered a command or is over. An OSError is a withdrawal that
+        could not be recorded, and the run goes on."""
+        with self.lock:
+            if self.fixed or self.begun or self.over: return False
+            # Whoever removes the question decides it: the asker takes back one it no longer waits on.
+            try: question.unlink()
+            except OSError: return True
+            publish_withdrawal(dispatch, self.doing)
+            self.dispatch = dispatch
+            self.left.set()
+            return True
+
+    def settle(self):
+        """End the time in which the run can be withdrawn, and return (dispatch, what it was doing) if it was."""
+        with self.lock:
+            self.over = True
+            return (self.dispatch, self.doing) if self.left.is_set() else None
+
+
+_start = Start()
+
+
+def publish_withdrawal(dispatch, doing):
+    """Publish the durable receipt of a run withdrawn before it asked for admission, whole or not at all. No request
+    matches its ids: the run's own Start ends it, and the receipt is for whoever asks (dispatch_withdrawal)."""
+    path, start = dispatch_withdrawal_path(dispatch), output(["ps", "-p", str(os.getpid()), "-o", "lstart="])
+    if not start: raise OSError("the run's own start time could not be read")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    partial = path.with_name(f".{dispatch}.partial")
+    try:
+        partial.write_text(json.dumps({"schemaVersion": 1, "request": os.urandom(16).hex(), "identity": doing,
+                                       "pid": os.getpid(), "start": start, **born_field(os.getpid()),
+                                       "withdrawOwner": None, "dispatch": dispatch, "withdraw": "withdrawn",
+                                       "while": doing}) + "\n")
+        partial.replace(path)
+    finally:
+        with contextlib.suppress(OSError): partial.unlink()
+
+
 class DispatchControl:
     """A live, connection-bound dispatch's control endpoint. Its locked file keeps no output."""
 
@@ -424,29 +491,28 @@ class DispatchControl:
         self.stream.close()
 
     def withdraw(self):
-        """Withdraw the request the run's step waits with in this Mac's admission, only while it still waits, and
-        write what happened for the withdrawal that asked (withdraw_journal). `qk admissions withdraw --session-of`
-        decides under the admission lock, against the run's admission, so a run already admitted is left alone."""
-        (self.directory / WITHDRAW_FILE).unlink(missing_ok=True)
-        step, qk = _step, _qk
-        outcome = {"withdraw": "none", "message": "the run has not started a command yet"}
-        if step is not None and qk is not None and step.poll() is None:
-            try:
-                done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid),
-                                       "--dispatch-id", self.directory.name,
-                                       *(["--offer-withdrawal"] if self.withdraw_offer else [])],
-                                      capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                      timeout=WITHDRAW_COMMAND_SECONDS)
-                lines = done.stdout.strip().splitlines()
-                try: outcome = json.loads(lines[-1]) if lines else None
-                except ValueError: outcome = None
-                if not isinstance(outcome, dict) or outcome.get("withdraw") not in ("withdrawn", "admitted", "none",
-                                                                                    "refused"):
-                    outcome = {"withdraw": "unsupported", "message": "this Mac's Queuekeeper does not withdraw a "
-                              "dispatched run's request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
-            except (OSError, subprocess.SubprocessError) as error:
-                outcome = {"withdraw": "unanswered", "message": str(error)}
-            if outcome["withdraw"] == "none": screen_withdrawal(self.directory.name, step)
+        """Withdraw the run while it has not started, and write what happened for the withdrawal that asked
+        (withdraw_journal). Before its first command the run's Start decides. From then on `qk admissions withdraw
+        --session-of` does, under the admission lock, for the request the run's step waits with, so a run already
+        admitted is left alone."""
+        question, dispatch, outcome = self.directory / WITHDRAW_FILE, self.directory.name, None
+        try:
+            if _start.withdraw(dispatch, question): return
+        except (OSError, ValueError) as error:
+            outcome = {"withdraw": "refused", "message": f"the withdrawal could not be recorded: {error}"}
+        if outcome is None:
+            step, qk = _step, _qk
+            fixed, idle = _start.fixed and not _start.begun, step is None or step.poll() is not None
+            # Between two commands, or gathering what the last one left: the question waits for the next look.
+            if idle and not (_start.over or fixed): return
+            try: question.unlink()
+            except OSError: return  # Taken back.
+            outcome = {"withdraw": "refused", "message": "it is an offer that cannot be withdrawn"} if fixed else \
+                {"withdraw": "ended"} if idle else self.withdraw_step(step, qk)
+            if outcome["withdraw"] == "none" and step.poll() is not None:
+                # The command ended meanwhile: whether another follows it says the next look.
+                with contextlib.suppress(OSError): question.touch()
+                return
         # The durable receipt is the successful answer, even if this helper lost the subprocess's reply.
         # Only a nonterminal (or legacy) answer needs the transient file beside the journal.
         try:
@@ -461,6 +527,35 @@ class DispatchControl:
             partial.write_text(json.dumps(outcome))
             partial.rename(found)
         except OSError: pass
+
+    def withdraw_step(self, step, qk):
+        """What admission here says of withdrawing the request that step, the run's command, waits with. One that had
+        none, as while it was still starting, may have joined the queue while its wait for the screen was asked about,
+        so admission is then asked once more."""
+        outcome = self.ask_admission(step, qk)
+        if outcome["withdraw"] != "none": return outcome
+        screen_withdrawal(self.directory.name, step)
+        try:
+            if dispatch_withdrawal(self.directory.name) is not None: return outcome
+        except (OSError, ValueError): return outcome
+        return outcome if step.poll() is not None else self.ask_admission(step, qk)
+
+    def ask_admission(self, step, qk):
+        try:
+            done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid),
+                                   "--dispatch-id", self.directory.name,
+                                   *(["--offer-withdrawal"] if self.withdraw_offer else [])],
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=WITHDRAW_COMMAND_SECONDS)
+        except (OSError, subprocess.SubprocessError) as error:
+            return {"withdraw": "unanswered", "message": str(error)}
+        lines = done.stdout.strip().splitlines()
+        try: outcome = json.loads(lines[-1]) if lines else None
+        except ValueError: outcome = None
+        if isinstance(outcome, dict) and outcome.get("withdraw") in ("withdrawn", "admitted", "none", "refused"):
+            return outcome
+        return {"withdraw": "unsupported", "message": "this Mac's Queuekeeper does not withdraw a dispatched run's "
+                "request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
 
 
 class Journal(DispatchControl):
@@ -611,43 +706,60 @@ def dispatch_withdrawal(dispatch):
 
 def withdraw_journal(directory, receipt_only=False):
     """Return a prior binding withdrawal or ask the journaled run while it waits. A receipt-only lookup never
-    writes to a live journal; it recovers what the run's own admission found: what `reattach` says of a withdrawal. `withdrawn` is a request ended before it
-    was admitted, `admitted` one admitted already and left alone, `none` a run with no request waiting, `gone` and
-    `ended` a journal not here or a run over, and `unanswered` or `unsupported` that this Mac could not say."""
+    writes to a live journal; it recovers what the run's own admission found: what `reattach` says of a withdrawal.
+    `withdrawn` is a run ended before it was admitted, `admitted` one admitted already and left alone, `none` a run
+    with no request waiting, `gone` and `ended` a journal not here or a run over, `refused` or `unsupported` one that
+    was not withdrawn, `unheard` a question the run never took, which was taken back, and `unanswered` that this Mac
+    could not say."""
+    receipt = lambda: dispatch_withdrawal(directory.name)
     try:
-        receipt = dispatch_withdrawal(directory.name)
-        if receipt is not None:
-            return receipt
-        if receipt_only:
-            return {"withdraw": "unanswered", "message": "no durable withdrawal receipt was found"}
-        stream = (directory / FRAMES).open("rb", buffering=0)
-    except FileNotFoundError:
-        return dispatch_withdrawal(directory.name) or {"withdraw": "gone"}
+        if (found := receipt()) is not None: return found
+        try: stream = (directory / FRAMES).open("rb", buffering=0)
+        except FileNotFoundError: return receipt() or {"withdraw": "gone", "message": NO_RECEIPT}
+        with stream: return ask_journal(directory, stream, receipt, receipt_only)
     except (OSError, ValueError) as error:
         return {"withdraw": "unanswered", "message": str(error)}
-    with stream:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return dispatch_withdrawal(directory.name) or {"withdraw": "ended"}
-        except BlockingIOError:
-            pass
-    found = directory.with_name(directory.name + "." + WITHDRAWN_FILE)
-    found.unlink(missing_ok=True)
-    try: (directory / WITHDRAW_FILE).touch()
-    except OSError as error: return {"withdraw": "unanswered", "message": str(error)}
+
+
+def ask_journal(directory, stream, receipt, receipt_only):
+    """withdraw_journal's answer for a journal that is here, open as stream."""
+    def over():
+        try: fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: return False
+        fcntl.flock(stream, fcntl.LOCK_UN)
+        return True
+
+    ended = {"withdraw": "ended", "message": NO_RECEIPT}
+    if over(): return receipt() or ended
+    if receipt_only: return receipt() or {"withdraw": "unanswered", "message": f"{NO_RECEIPT}, and the run is still there"}
+    # Not named for the function answer, which plan_program would then send with every dispatch.
+    reply = directory.with_name(directory.name + "." + WITHDRAWN_FILE)
+    reply.unlink(missing_ok=True)
+    question = directory / WITHDRAW_FILE
+    try: question.touch()
+    except FileNotFoundError: return receipt() or ended  # The run is ending and has removed its journal.
+    except OSError as error: return {"withdraw": "refused", "message": f"it could not be asked: {error}"}
     limit = time.monotonic() + WITHDRAW_SECONDS
-    while time.monotonic() < limit:
+    while True:
+        # Read before the answers: what the run said before it ended is then all there.
+        finished = over()
+        if (found := receipt()) is not None: return found
         try:
-            receipt = dispatch_withdrawal(directory.name)
-            if receipt is not None:
-                return receipt
-            outcome = json.loads(found.read_text())
-            found.unlink(missing_ok=True)
+            outcome = json.loads(reply.read_text())
+            reply.unlink(missing_ok=True)
             if isinstance(outcome, dict): return outcome
         except (OSError, ValueError): pass
+        if finished:
+            # The question may have come as the run removed its journal, and then holds an empty directory here.
+            with contextlib.suppress(OSError): question.unlink()
+            with contextlib.suppress(OSError): directory.rmdir()
+            return ended
+        if time.monotonic() >= limit: break
         time.sleep(0.2)
-    (directory / WITHDRAW_FILE).unlink(missing_ok=True)
-    return dispatch_withdrawal(directory.name) or {"withdraw": "unanswered", "message": "the run did not answer in time"}
+    # Whoever removes the question has decided it: one that is still there was never taken up.
+    try: question.unlink()
+    except OSError: return receipt() or {"withdraw": "unanswered", "message": "the run did not answer in time"}
+    return receipt() or {"withdraw": "unheard"}
 
 
 def reattach(request):
@@ -5478,6 +5590,8 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
 
     With slot, only that slot will do: another that is free does not answer the request.
     It waits for that slot under the same lock, and changes in it are a refusal, since no other slot may stand in.
+
+    A withdrawal ends the wait: Left is raised, and no slot is held (Start).
     """
     base.mkdir(parents=True, exist_ok=True)
     started, reported = time.monotonic(), None
@@ -5488,6 +5602,7 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
     order, distances = nearest(base, count, directory, commit)
     if slot is not None: order = [slot]
     while not _stop.is_set():
+        _start.enter()
         if maintenance_pending(): raise Refusal("this Mac has a pending farm restart", busy=True)
         changed, kept, passed, held = 0, 0, [], False
         for index in order:
@@ -5503,6 +5618,11 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
             checkout = base / str(index) / directory
             left = changes(checkout)
             if not left:
+                # The claim wins here or a withdrawal has won, never both.
+                try: _start.enter("while its checkout was being prepared")
+                except Left:
+                    os.close(descriptor)
+                    raise
                 if commit: say(f"slot {index}: {nearness(distances[index], checkout)}")
                 return index, descriptor
             os.close(descriptor)
@@ -5541,7 +5661,7 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
         if reported is None or waited - reported >= REPORT_SECONDS:
             say(f"waiting ({waited}s): {busy}")
             reported = waited
-        time.sleep(1)
+        _start.left.wait(1)
     return None
 
 
@@ -6507,7 +6627,9 @@ def refuse_isolated_dispatch(plan):
 
 
 def main(plan):
-    global _journal, _qk
+    global _journal, _qk, _start
+    # Before the journal or control that a withdrawal can reach.
+    _start = Start(fixed=bool(plan.get("decline") and not plan.get("withdrawOffer")))
     offer_seconds = plan.get("admissionOfferSeconds")
     offer_deadline = time.monotonic() + offer_seconds if offer_seconds is not None else None
     # sshd's hangup when the connection goes, which is no stop of a run that keeps a journal.
@@ -6554,6 +6676,7 @@ def main(plan):
         screen_declined(plan)
         base = root / "checkouts" / project["directory"]
         began = time.monotonic()
+        _start.enter("while it waited for a checkout")
         claimed = claim(base, plan["checkouts"], project["directory"], wait=not plan.get("decline"),
                         commit=project["commit"], slot=plan.get("checkoutSlot"),
                         timeout=plan.get("checkoutWait", CLAIM_TIMEOUT),
@@ -6570,10 +6693,12 @@ def main(plan):
         place(root / project["repository"], checkout, project["commit"], project["ref"], project.get("origin"))
         kit = checkout
         if toolkit is not None:
+            _start.enter()
             kit = base / str(index) / toolkit["directory"]
             place(root / toolkit["repository"], kit, toolkit["commit"], toolkit["ref"], toolkit.get("origin"))
         fetching = dict(os.environ)
         if (root / "git-credentials").is_file(): credentials(fetching, root / "git-credentials")
+        _start.enter()
         pins = place_siblings(base / str(index), plan.get("siblings", []), fetching)
         timed("place", began)
         result.update(checkout=str(checkout), slot=index)
@@ -6607,6 +6732,7 @@ def main(plan):
         qk = [supported_python()[0] or sys.executable, str(kit / "bin/qk"), "--project", str(checkout)]
         _qk = qk
         if request := plan.get("toolchainCheck"):
+            _start.enter()
             checked = subprocess.run([qk[0], str(kit / "src/python/queuekeeper/toolchains.py"), json.dumps(request)],
                                      env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True)
             if checked.returncode or checked.stdout.strip() != "toolchains ready":
@@ -6645,6 +6771,8 @@ def main(plan):
                 else: (back[0] / path).unlink(missing_ok=True)
         for stage, command, log, directory in steps:
             if _stop.is_set(): break
+            # From here on admission decides a withdrawal, not Start.
+            _start.enter(begun=True)
             # Neither an earlier dispatch nor provision can establish this step's admission.
             if wait is not None: wait.unlink(missing_ok=True)
             if declined is not None: declined.unlink(missing_ok=True)
@@ -6697,11 +6825,16 @@ def main(plan):
                     result.update(refused="no confirmed admission outcome", busy=True)
             else:
                 result.update(refused=declined_reason(declined), busy=True)
+    except Left:
+        pass  # Settled below, as a withdrawal accepted while the run was refused or stopped is.
     except Refusal as refusal:
         result.update(refused=str(refusal), busy=refusal.busy, fix=refusal.fix)
     except (OSError, RuntimeError, ValueError) as error:
         result["error" if begun else "refused"] = str(error)
     finally:
+        if (left := _start.settle()) is not None:
+            for key in ("refused", "busy", "fix", "error", "toolchainRefusal"): result.pop(key, None)
+            result.update(exitStatus=plan["busy"], stopped=False, withdrawn=left[0], withdrawnWhile=left[1])
         if not begun and result.get("refused") and plan.get("admissionOffer"):
             result["notStarted"] = plan["admissionOffer"]
         if result["stopped"] and "reason" in _stop_details:
