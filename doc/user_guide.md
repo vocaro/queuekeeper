@@ -4027,7 +4027,8 @@ and follow the queue's own recovery guidance for any independent hold.
 
 #### Restarting to recover an interrupted VM setup
 
-If `qk farm vm setup PROFILE --recover-setup` requires a changed boot even though its supervised
+First review `qk farm vm setup PROFILE --host NAME --recover-setup --plan`: it needs no restart when it can
+prove that the interrupted setup ended. If it requires a changed boot even though its supervised
 admission has been recovered, the outstanding baseline journal can reserve every slot and
 the model lock. An ordinary restart cannot acquire admission in that situation. Review the
 specific recovery restart instead.

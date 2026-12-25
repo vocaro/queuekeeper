@@ -1126,6 +1126,59 @@ class Baseline(PrivateMac):
         self.assertTrue(host.maintenance_pending())
         self.assertEqual(host.environment_reservations(4), (set(), False))
 
+    def test_recovery_on_the_same_boot_needs_proof_that_the_setup_ended(self):
+        candidate, _ = self.provisioned_candidate()
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=baseline.GuestStopUncertain("no stop marker")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, bootstrap=True)
+        request = {"profile": VM[1], "planId": None}
+        entry = {"identity": "b" * 32, "pid": 1, "kind": "exclusive", "label": "Tart baseline " + VM[1]}
+        ended = dict(entry, event="reclaimed", process="ended", signaled=[], survived=[], replaced=[], uncertain=True)
+        # The naming half of the use check would read this Mac's processes; the open files are read for real.
+        def run(command, **options):
+            if command[0] == "pgrep": return SimpleNamespace(returncode=named, stdout="", stderr="")
+            return actual(command, **options)
+        actual, named = baseline.subprocess.run, 1
+
+        def pending(reason, restart=False):
+            plan = self.baselines.recover(request)
+            self.assertEqual(plan["action"], "pending")
+            self.assertIn(reason, plan["reason"])
+            self.assertEqual("qk farm restart" in plan["reason"], restart)
+            self.assertIn("plan again", plan["reason"])
+            self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan))), plan)
+            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
+        with patch.object(host, "output", return_value="fixture-boot"), \
+                patch.object(baseline.subprocess, "run", side_effect=run), \
+                patch.object(host, "supervisor_alive", return_value=False) as alive:
+            resources.append_log(dict(entry, event="admitted", waited=0))
+            pending("qk admissions recover 1 ", restart=True)
+            resources.append_log(dict(ended, survived=[7]))
+            pending("no matching confirmed admission recovery", restart=True)
+            resources.append_log(ended)
+            for state, reason in ((True, "PID 1, still runs; let it finish"), (None, "cannot be read")):
+                alive.return_value = state
+                pending(reason)
+            alive.return_value = False
+            named = 0
+            pending("a process names this item")
+            named = 1
+            for held in (self.baselines.vm(candidate) / "disk.img", next(self.baselines.bootstrap_path(candidate).iterdir())):
+                with self.subTest(held=held.name), held.open("rb") as stream:
+                    holder = baseline.subprocess.Popen(["/bin/sleep", "60"], stdin=stream)
+                    try: pending("open file")
+                    finally:
+                        holder.kill()
+                        holder.wait()
+            plan = self.baselines.recover(request)
+            self.assertEqual((plan["action"], plan["disposition"], plan["boot"]), ("recover", "keep-candidate", "fixture-boot"))
+            self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan)))["action"], "ready")
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        self.assertTrue(self.baselines.vm(candidate).is_dir())
+        self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+
     def test_an_interrupted_stage_is_recorded_unapproved_and_an_interrupted_first_boot_is_not(self):
         candidate, _ = self.provisioned_candidate()
         def boot(plan, name, directory):
