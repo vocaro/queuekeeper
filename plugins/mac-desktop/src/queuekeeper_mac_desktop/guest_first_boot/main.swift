@@ -598,6 +598,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var signals: SetupSignals
     private var launcherAnswered = false
     private var waitingForConsent: TimeInterval?
+    private var refusalExpires: TimeInterval?
     private var speech: Process?
     private var configurationLock: ConfigurationLock?
     private var networkPeer: FileHandle?
@@ -786,11 +787,12 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
                     typingTask?.cancel()
                 }
                 waitingForConsent = fact == .consent ? ProcessInfo.processInfo.systemUptime + 20 : nil
+                refusalExpires = fact == .refused ? ProcessInfo.processInfo.systemUptime + 900 : nil
                 switch fact {
                 case .launched, .working: typingStatus("The installer is running. Nothing to do for now.")
                 case .consent: typingStatus("Creating the test account. If macOS asks about Terminal, click Allow.")
                 case .refused:
-                    typingStatus("The installer stopped. Read its message in guest Terminal.")
+                    typingStatus("The installer stopped. Read its message in guest Terminal; the guest shuts down in 15 minutes.")
                     announce("Queuekeeper: the V M setup stopped and needs you.")
                 case .finished: typingStatus("Setup is finished. The guest is shutting down.")
                 }
@@ -800,8 +802,26 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
                 waitingForConsent = ProcessInfo.processInfo.systemUptime + 180
                 announce("Queuekeeper: the V M setup is waiting for you. If the V M shows a permission question, click Allow.")
             }
+            // A stopped setup holds the whole Mac. Reopening the installer clears this.
+            if let due = refusalExpires, ProcessInfo.processInfo.systemUptime >= due {
+                announce("Queuekeeper: the V M setup stopped and nobody continued it, so the V M is shutting down.")
+                interruption()
+                await stopUnansweredGuest()
+                return
+            }
             try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    // The guest asks for a minute before it shuts down, and may never do so. An
+    // interrupted candidate is not used again, so then it is stopped outright.
+    private func stopUnansweredGuest() async {
+        try? await Task.sleep(for: .seconds(120))
+        guard let machine, machine.canStop else { return }
+        do {
+            try await machine.stop()
+            finish(2, marker: "qk-first-boot-interrupted-stopped-v1")
+        } catch { finish(3) }
     }
 
     private func openInstaller() async {

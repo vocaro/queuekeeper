@@ -331,7 +331,9 @@ valid only during attended setup. About a minute after the guest starts, the win
 opens the reviewed launcher by itself, and the launcher gives `sudo` the setup password.
 Leave the window in front and do not type in the guest meanwhile: the keystrokes stop
 while another window has the focus. The receiving Mac says aloud when it needs you: to
-click the window, to answer a permission prompt, or because the installer stopped. If it
+click the window, to answer a permission prompt, or because the installer stopped. After the
+installer stops with a problem, the guest shuts down in 15 minutes unless you reopen the
+launcher, because the setup holds the whole Mac; that candidate is not used again. If it
 says that it could not open the installer, open **Install Queuekeeper CLI.command** from
 **My Shared Files → bootstrap** yourself. The installer turns automatic login off inside the
 guest and verifies the system status before proceeding. If it cannot verify Off,

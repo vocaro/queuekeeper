@@ -172,6 +172,8 @@ class FirstBoot(unittest.TestCase):
                                                   (b"Password for new user: ", 0, 0, None),
                                                   (b"Changing password for qk-test.\r\nNew password:", 0, 0, None),
                                                   (b"\r\nRetype new password:", 0, 0, None),
+                                                  (b"Enter password for qk-test :", 0, 0, None),
+                                                  (b"Enter password for qk-admin :", 0, 0, "no recognized"),
                                                   (b"Administrator password: ", 0, 0, "no recognized"),
                                                   (b"Password: ", termios.ECHO, 0, "no recognized"),
                                                   (b"Password: ", 0, 256, "command failed")):
@@ -187,7 +189,7 @@ class FirstBoot(unittest.TestCase):
                         invoke(["fixture-command"], b"fixture-secret", 2, "Fixture")
                 else:
                     invoke(["fixture-command"], b"fixture-secret", 2, "Fixture")
-                if prompt.startswith(b"Administrator") or echo:
+                if expected == "no recognized":
                     written.assert_not_called()
                 else:
                     written.assert_called_once_with(8, b"fixture-secret\n")
