@@ -294,9 +294,10 @@ def secure_prompt(command, password, maximum, category, timeout=300):
                     break
             # Only exact known no-echo password prompts. Never relay raw
             # PTY output or accept an authorization prompt programmatically.
+            # sysadminctl's automatic login asks "Enter password for qk-test :".
             if (sent < maximum and not termios.tcgetattr(terminal)[3] & termios.ECHO
                     and re.search(rb'(?:^|[\r\n])(?:enter |retype |repeat |verify |confirm )?(?:new )?'
-                                  rb'(?:user )?password(?: for (?:user )?qk-test| for new user)?:\s*$', pending, re.I)):
+                                  rb'(?:user )?password(?: for (?:user )?qk-test| for new user)? ?:\s*$', pending, re.I)):
                 os.write(terminal, password + b'\n')
                 pending = b''
                 sent += 1
