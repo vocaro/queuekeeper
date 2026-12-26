@@ -28,29 +28,30 @@ Gradle command.
 A script that starts an emulator under a fixed AVD name, or relies on adb's single-device default, ends up on an
 emulator another agent is using. The pool gives each run its own.
 
-- **Taking an emulator.** `qk emulator-pool take --device pixel_8 --purpose "reader tests"` reserves a free member of
-  that kind, or creates one. It resets the member, starts it headless on a console port of its own, waits for the
-  boot to finish, and prints its AVD and adb serial. Every command names that serial with `adb -s`.
+- **Taking an emulator.** `qk android emulator-pool take --device pixel_8 --purpose "reader tests"` reserves a free
+  member of that kind, or creates one. It resets the member, starts it headless on a console port of its own, waits
+  for the boot to finish, and prints its AVD and adb serial. Every command names that serial with `adb -s`.
 - **Warmed templates.** A new image's first boot takes minutes. The pool boots one template per kind once, turns
   off the window, transition and animator animations, as instrumented tests expect, and shuts it down. Each member
   is an APFS copy-on-write clone of the template, so it boots in seconds and starts as the template left it.
-- **Releasing.** `qk emulator-pool release --serial emulator-5556 --outcome "..."` stops the emulator, confirms adb
-  no longer lists it, and releases the reservation. An emulator that does not stop keeps its reservation for
-  recovery.
-- **Reaping an abandoned member.** `qk emulator-pool reap --dry-run` checks this Mac's named pool. Run it without
-  `--dry-run` to stop and release an emulator at least two hours old when its reservation has expired, its recorded
-  holder processes have ended and no process still names its AVD, serial or owner. The reaper checks the recorded
-  process owns the console connection, asks that console for its AVD name, and sends the stop down the same connection.
-  The reservation stays held until the recorded process, emulator ports and adb listing all confirm it stopped.
-  `qk emulator-pool reap --farm --dry-run` runs the same checks on this Mac and every active farm Mac for that pool.
-  A Mac needs a Queuekeeper checkout with this command in its configured checkout directory. Unchecked Macs are named in
-  the report and make the command exit unsuccessfully. A Mac whose AVD folder cannot be read, or is missing while
-  its record holds an unreleased member, is unchecked; only a Mac whose inventory was read reports no members. To act on a report, run `qk emulator-pool reap` on the Mac
-  that owns the emulator, where it checks ownership again before attempting a stop.
+- **Releasing.** `qk android emulator-pool release --serial emulator-5556 --outcome "..."` stops the emulator,
+  confirms adb no longer lists it, and releases the reservation. An emulator that does not stop keeps its
+  reservation for recovery.
+- **Reaping an abandoned member.** `qk android emulator-pool reap --dry-run` checks this Mac's named pool. Run it
+  without `--dry-run` to stop and release an emulator at least two hours old when its reservation has expired, its
+  recorded holder processes have ended and no process still names its AVD, serial or owner. The reaper checks the
+  recorded process owns the console connection, asks that console for its AVD name, and sends the stop down the same
+  connection. The reservation stays held until the recorded process, emulator ports and adb listing all confirm it
+  stopped. `qk android emulator-pool reap --farm --dry-run` runs the same checks on this Mac and every active farm
+  Mac for that pool. A Mac needs a Queuekeeper checkout with this command in its configured checkout directory.
+  Unchecked Macs are named in the report and make the command exit unsuccessfully. A Mac whose AVD folder cannot be
+  read, or is missing while its record holds an unreleased member, is unchecked; only a Mac whose inventory was read
+  reports no members. To act on a report, run `qk android emulator-pool reap` on the Mac that owns the emulator,
+  where it checks ownership again before attempting a stop.
 
 Members are AVDs named `POOL_LABEL_N`, such as `Example_Pixel_8_API_36_2`. Each is keyed by that name in the
 [device record](../../../../doc/user_guide.md#taking-a-device). Each Mac has its own pool.
-`qk emulator-pool list` names the emulators that adb can identify. If adb is unavailable or a listed
+`qk android emulator-pool list` names the emulators that adb can identify. If adb is unavailable or a listed
 emulator does not identify itself, other members show an unknown emulator state. A member absent from
 a complete listing is reported as `not listed by adb`.
 
@@ -75,11 +76,11 @@ The pool's retention policy is on by default after live qualification on both fa
 - Delete only on a Mac whose AVD inventory reads as verified.
 - Record every deletion.
 
-`qk emulator-pool reap` applies the policy on the Mac it runs on. `--dry-run` lists each member the policy would
-delete, with its last-use evidence. A member whose last use cannot be shown reliably is listed as kept. The farm
-dry run, `reap --farm --dry-run`, reports the same for every active farm Mac. A dry run also reports the recorded
-release and newest file modification time for recently released members that are still within the retention window.
-To opt out of deletion, add this key to the project's `queuekeeper.json`:
+`qk android emulator-pool reap` applies the policy on the Mac it runs on. `--dry-run` lists each member the policy
+would delete, with its last-use evidence. A member whose last use cannot be shown reliably is listed as kept. The
+farm dry run, `reap --farm --dry-run`, reports the same for every active farm Mac. A dry run also reports the
+recorded release and newest file modification time for recently released members that are still within the retention
+window. To opt out of deletion, add this key to the project's `queuekeeper.json`:
 
 ```json
 "emulatorRetention": {"deleteUnused": false}
@@ -107,16 +108,16 @@ before removing anything. That line holds the AVD, its path, the reason and its 
 line follows once both the folder and the pointer are confirmed gone. If the line cannot be written, nothing is
 deleted. If a deletion cannot be confirmed, its reservation is kept for recovery and the command exits 1.
 
-`qk emulator-pool prune --avd NAME --dry-run` checks one local member without removing any files. The check keeps
-templates, the lowest-numbered member of a kind, and members whose last reservation kept state or was released
-within an hour. It requires a verifiable AVD directory, reservation, and local liveness readings. Passing the
-check describes the available evidence at that moment. Android does not supply the simulator pool's separate
-last-use reading, and this command only reports the time since the last Queuekeeper release.
+`qk android emulator-pool prune --avd NAME --dry-run` checks one local member without removing any files. The check
+keeps templates, the lowest-numbered member of a kind, and members whose last reservation kept state or was released
+within an hour. It requires a verifiable AVD directory, reservation, and local liveness readings. Passing the check
+describes the available evidence at that moment. Android does not supply the simulator pool's separate last-use
+reading, and this command only reports the time since the last Queuekeeper release.
 
 ## Emulator tests
 
 ```sh
-qk emulator-tests --device pixel_8 --device pixel_tablet
+qk android emulator-tests --device pixel_8 --device pixel_tablet
 ```
 
 This builds the app and its test APK once with the project's Gradle wrapper. Each device kind gets its own pool
@@ -137,11 +138,12 @@ Each kind's per-test outcomes and seconds are kept in the lane's `results/emulat
 
 ### Recording a function map
 
-A lane that runs `qk emulator-tests` and sets `testMap` records, in each whole passing run, which Kotlin and Java
-functions each test class entered (vocaro/queuekeeper#492; [what the map does](../../../../doc/user_guide.md#test-classes-chosen-by-a-function-map)):
+A lane that runs `qk android emulator-tests` and sets `testMap` records, in each whole passing run, which Kotlin and
+Java functions each test class entered (vocaro/queuekeeper#492;
+[what the map does](../../../../doc/user_guide.md#test-classes-chosen-by-a-function-map)):
 
 ```json
-"androidTest": {"command": ["python3", "scripts/qk", "emulator-tests", "--device", "pixel_8"], "testMap": true}
+"androidTest": {"command": ["python3", "scripts/qk", "android", "emulator-tests", "--device", "pixel_8"], "testMap": true}
 ```
 
 `qk run` adds `--record-coverage FOLDER`. The build then has JaCoCo coverage on, from a Gradle init script of
@@ -151,10 +153,11 @@ it does without recording. Turning the files into a map needs JaCoCo's command l
 `-nodeps` one, in `QUEUEKEEPER_JACOCO_CLI`; one already in `~/.gradle/caches` is found. Without it the run passes and
 records no map, and the gate stays whole. `--record-coverage` takes no `--shards`, `--repeat`, `--class` or `--skip-class`.
 
-A gate narrowed by the map runs `qk emulator-tests --skip-class pkg.Class` for each class the batch does not reach, which the
-runner receives as `-e notClass` (merged with a `notClass` given to `--argument`). Classes the map has not seen run.
-If that leaves no class for `--shards` to share out, for example because the batch deletes the only class it reaches, the
-run passes with no test run, and each shard's line says `no test ran` and that `--skip-class` left them all out.
+A gate narrowed by the map runs `qk android emulator-tests --skip-class pkg.Class` for each class the batch does not
+reach, which the runner receives as `-e notClass` (merged with a `notClass` given to `--argument`). Classes the map
+has not seen run. If that leaves no class for `--shards` to share out, for example because the batch deletes the
+only class it reaches, the run passes with no test run, and each shard's line says `no test ran` and that
+`--skip-class` left them all out.
 
 Each covered method becomes a function spanning the lines of its class file's line table, in the file in the
 checkout (Kotlin code inlined from another file is credited to that file, by the class's SMAP). A signature, a closing
@@ -165,11 +168,11 @@ checkout holds twice, always runs.
 
 ### JVM unit tests
 
-Use `qk gradle-tests` instead of running the Gradle `Test` task directly to opt into the same map. For example,
-`qk gradle-tests --task :app:testDebugUnitTest` runs that task; by default the task comes from `android.module`
-and `android.variant`. Set the lane's `testMap` to true. Gradle's init script collects the ordinary run’s test classes
-and records each class in its own invocation with JaCoCo. Recording is slower than an ordinary run and requires
-the JaCoCo CLI described above. The narrowed run uses `--skip-class` to exclude known classes only.
+Use `qk android gradle-tests` instead of running the Gradle `Test` task directly to opt into the same map. For
+example, `qk android gradle-tests --task :app:testDebugUnitTest` runs that task; by default the task comes from
+`android.module` and `android.variant`. Set the lane's `testMap` to true. Gradle's init script collects the ordinary
+run’s test classes and records each class in its own invocation with JaCoCo. Recording is slower than an ordinary
+run and requires the JaCoCo CLI described above. The narrowed run uses `--skip-class` to exclude known classes only.
 
 Robolectric tests are recorded too (vocaro/queuekeeper#634). Robolectric loads the app's classes in a class loader of
 its own that names no code source, and JaCoCo leaves such classes out unless told not to, so the recording sets the

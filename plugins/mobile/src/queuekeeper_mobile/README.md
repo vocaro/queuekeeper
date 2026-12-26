@@ -44,4 +44,4 @@ section, which applies to every platform, though its examples name iPhones.
 ## Shards
 
 `shards.py` packs a run's test classes into shards, using how long each class took last time. Apple's
-`qk simulator-tests --shards` and Android's `qk emulator-tests --shards` both use it.
+`qk simulator-tests --shards` and Android's `qk android emulator-tests --shards` both use it.

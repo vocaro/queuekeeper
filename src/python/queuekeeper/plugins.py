@@ -2,6 +2,7 @@
 
 The core never imports a plugin. Each name here is a hook point: a plugin's `register` fills it, and
 `load` imports the plugins it is given and calls each one's `register`."""
+import argparse
 import contextlib
 import importlib
 import inspect
@@ -587,6 +588,9 @@ CONFIG_KEYS = {}
 COMMANDS = {}
 # name -> the heading `qk --help` lists a plugin's command under (command_list.LAND and the others).
 COMMAND_HEADINGS = {}
+# name -> {action: (help, main(arguments, project))}: the actions of each command add_group added, one of which is the
+# word after the command. The docs check reads them (docs.check).
+GROUPS = {}
 # The words that start each command of a plugin's that runs tests or other heavy work itself, as a lane's command
 # does, such as ("xctest",) or ("unity", "test"). Started outside an admission, such a command is admitted and placed
 # as `qk admit -- COMMAND` would be (cli.bare_runner).
@@ -598,6 +602,26 @@ PARSED_COMMANDS = {}
 HOST_READS = {}
 # Each (root, config, head, log, environment): called by the queue's worker after a gated landing.
 AFTER_LANDING = []
+
+
+def add_group(name, line, heading, actions, runners=()):
+    """Add the command name to `qk`, under heading in its help with line, for the commands of one platform: `qk NAME
+    ACTION ...` runs the main of actions, {action: (help, main(arguments, project))}, with the words after ACTION.
+    `qk NAME --help` lists the actions, and a word that names none is refused. runners names the actions that run tests
+    or other heavy work themselves (RUNNERS). A command several platforms share has a name of its own instead."""
+    def main(arguments, project=None):
+        if arguments and arguments[0] in actions: return actions[arguments[0]][1](arguments[1:], project)
+        parser = argparse.ArgumentParser(prog=f"qk {name}", description=f"{line[0].upper()}{line[1:]}.",
+                                         epilog=f"qk {name} ACTION -h explains an action and its options.")
+        named = parser.add_subparsers(metavar="ACTION", required=True)
+        for action, (described, _) in actions.items(): named.add_parser(action, help=described)
+        parser.parse_args(arguments)  # Prints the help or what is wrong, and exits.
+        parser.error("the action comes first")
+
+    GROUPS[name] = actions
+    COMMANDS[name] = (line, main)
+    COMMAND_HEADINGS[name] = heading
+    RUNNERS.update((name, action) for action in runners)
 
 
 def policy(root, stream=None):

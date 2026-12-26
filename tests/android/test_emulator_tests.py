@@ -1,4 +1,5 @@
-"""How `qk emulator-tests` judges one emulator's run and keeps its results (queuekeeper_android.emulator_tests)."""
+"""How `qk android emulator-tests` judges one emulator's run and keeps its results
+(queuekeeper_android.emulator_tests)."""
 import contextlib
 from io import StringIO
 import json
@@ -43,7 +44,7 @@ class Judging(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(lane_results.counted(said), (2, 1))
         kept = json.loads((Path(self.temp.name) / emulator_tests.KEPT / "pixel_8.json").read_text())
-        self.assertEqual((kept["keptBy"], len(kept["tests"])), ("qk emulator-tests", 2))
+        self.assertEqual((kept["keptBy"], len(kept["tests"])), ("qk android emulator-tests", 2))
         self.assertEqual(self.run.seconds, {"a.B": 2.0})
 
     def test_a_failed_test_fails_the_run_and_is_named(self):
@@ -88,7 +89,7 @@ class Judging(unittest.TestCase):
 
 
 def emulator_run(root, scenario, *, crashed=(), timed_out=()):
-    """Run `qk emulator-tests`' main() over stand-ins for the pool, the build and each emulator, which streams
+    """Run `qk android emulator-tests`' main() over stand-ins for the pool, the build and each emulator, which streams
     `am instrument -r` output for its part of scenario. Returns its status, or None for a stopped run."""
     class Pool:
         def __init__(self, *arguments, **options): pass
@@ -250,7 +251,7 @@ class EmulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
             folder = Path(temporary) / emulator_tests.KEPT
             folder.mkdir()
             (folder / "old.json").write_text(json.dumps({
-                "run": "old", "keptBy": "qk emulator-tests", "status": 0, "seconds": 3, "crashed": None,
+                "run": "old", "keptBy": "qk android emulator-tests", "status": 0, "seconds": 3, "crashed": None,
                 "tests": [{"test": "a.B#t", "outcome": "passed", "seconds": 1.0}]}))
             lines = []
             emulator_tests.report(temporary, lines.append)

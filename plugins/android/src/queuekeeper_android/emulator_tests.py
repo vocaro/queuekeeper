@@ -1,5 +1,5 @@
 """Build an Android app's instrumented tests once and run them on several members of the project's emulator pool
-side by side: `qk emulator-tests --device pixel_8 --device pixel_tablet`.
+side by side: `qk android emulator-tests --device pixel_8 --device pixel_tablet`.
 
 Gradle's connectedAndroidTest runs on whichever devices adb lists, another agent's emulator among them, and builds
 again for each invocation. This builds the app and its test APK once, with the project's Gradle wrapper, then gives
@@ -46,7 +46,7 @@ from . import adb, android_platform, coverage, instrumentation, sdk, settings  #
 from .emulators import pool as emulator_pool
 
 KEPT = "emulator-tests"
-KEPT_BY = "qk emulator-tests"
+KEPT_BY = "qk android emulator-tests"
 TIMINGS = "timings.json"
 BUILD_TIMEOUT = 3600
 TEST_TIMEOUT = 3600
@@ -213,7 +213,7 @@ class Run(RunBase):
         pool = emulator_pool.Pool(args.pool, args.owner, logs=self.logs / "emulators",
                                   said=lambda text: self.say(f"POOL {kind}: {text}"))
         try:
-            lease = pool.take(args.image, args.kinds[kind], purpose=f"qk emulator-tests {kind}",
+            lease = pool.take(args.image, args.kinds[kind], purpose=f"qk android emulator-tests {kind}",
                               keep_state=args.keep_state, boot_timeout=args.boot_timeout)
         except (TimeoutError, RuntimeError, OSError, ValueError, device_record.Refused, sdk.Missing) as error:
             return self.finish(kind, lane_results.UNMEASURED, f"no emulator booted, so no test ran: {error}")
@@ -386,7 +386,7 @@ def report_lines(record):
 
 
 def parse(argv, project):
-    parser = argparse.ArgumentParser(prog="qk emulator-tests", description=__doc__.split("\n\n")[0],
+    parser = argparse.ArgumentParser(prog="qk android emulator-tests", description=__doc__.split("\n\n")[0],
                                      epilog=__doc__.split("\n\n", 1)[1], formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--device", action="append", default=[], metavar="PROFILE",
                         help=f"a hardware profile to test on, as avdmanager names it (repeatable; default "

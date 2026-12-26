@@ -269,8 +269,8 @@ class CommandTests(unittest.TestCase):
 
     def test_each_typed_command_is_read_from_shell_blocks_and_code_spans(self):
         self.assertEqual(docs.commands_typed(self.TEXT), [
-            (3, "features"), (3, "sevre"), (7, "land"), (8, "lnad"), (9, "queue"), (9, "queue"), (17, "dashboard"),
-            (21, "unittset")])
+            (3, "features", "enable"), (3, "sevre", None), (7, "land", None), (8, "lnad", None), (9, "queue", "status"),
+            (9, "queue", None), (17, "dashboard", None), (21, "unittset", None)])
 
     def test_a_word_that_is_no_subcommand_is_reported_with_its_line(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -283,19 +283,31 @@ class CommandTests(unittest.TestCase):
                 f"{readme}:21: names no qk command: qk unittset"])
             self.assertEqual(docs.check(root), [])   # with no subcommand names given, none is read
 
+    def test_a_word_after_a_group_that_is_none_of_its_actions_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            readme = root / "README.md"
+            readme.write_text("`qk phone`, `qk phone -h`, `qk phone ACTION`, `qk phone tests --one`, "
+                              "`qk queue nothing`\n```sh\nqk phone tset\n```\n")
+            self.assertEqual(docs.check(root, commands={"phone", "queue"}, groups={"phone": ["tests"]}),
+                             [f"{readme}:3: names no qk command: qk phone tset"])
+
     def test_qk_docs_check_knows_every_subcommand_features_and_plugins_included(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example", "plugins": []}))
             # dashboard and watch are visibility features' commands, unity a plugin's, none of them loaded here.
-            (root / "README.md").write_text("`qk land`, `qk docs check`, `qk dashboard --no-open`, `qk watch`, `qk unity test`\n")
+            (root / "README.md").write_text("`qk land`, `qk docs check`, `qk dashboard --no-open`, `qk watch`, "
+                                            "`qk unity test`, `qk android emulator-pool list`\n")
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(cli.main(["--project", str(root), "docs", "check"]), 0, printed.getvalue())
-            (root / "README.md").write_text("Then type `qk sevre`.\n")
+            (root / "README.md").write_text("Then type `qk sevre` and `qk android emulator-pol list`.\n")
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(cli.main(["--project", str(root), "docs", "check"]), 1)
-            self.assertEqual(printed.getvalue().strip(), f"{root / 'README.md'}:1: names no qk command: qk sevre")
+            self.assertEqual(printed.getvalue().splitlines(), [
+                f"{root / 'README.md'}:1: names no qk command: qk {words}"
+                for words in ("sevre", "android emulator-pol")])
 
 
 if __name__ == "__main__":

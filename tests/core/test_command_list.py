@@ -1,4 +1,5 @@
-"""`qk --help` lists every command in one line under what it is for, and `qk help COMMAND` gives a command's own help."""
+"""`qk --help` lists every command in one line under what it is for, and `qk help COMMAND` gives a command's own help.
+A command that groups a platform's commands runs the one its first word names (plugins.add_group)."""
 import contextlib
 import io
 from pathlib import Path
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import host_isolation  # noqa: F401
-from queuekeeper import cli, command_list, plugins, resources, visibility
+from queuekeeper import cli, command_list, config, plugins, resources, visibility
 
 
 class CommandList(unittest.TestCase):
@@ -82,6 +83,40 @@ class CommandList(unittest.TestCase):
             self.assertEqual(self.qk("admissions", "log")[0], 0)
             report.assert_called_once()
             self.assertEqual(self.qk("admissions", "--since", "2026-10-01")[0], 2)
+
+    def test_a_group_runs_the_action_its_first_word_names_and_explains_the_rest(self):
+        ran = []
+        def action(name): return lambda arguments, project: ran.append((name, arguments, project)) or 7
+        with patch.dict(plugins.COMMANDS), patch.dict(plugins.COMMAND_HEADINGS), patch.dict(plugins.GROUPS), \
+                patch.object(plugins, "RUNNERS", set()):
+            plugins.add_group("phone", "test phones, and list them", command_list.TEST,
+                              {"tests": ("run the tests", action("tests")),
+                               "list": ("list the phones", action("list"))},
+                              runners=("tests",))
+            self.assertEqual(plugins.RUNNERS, {("phone", "tests")})
+            self.assertEqual(command_list.listed()[command_list.TEST]["phone"], "test phones, and list them")
+            # What follows the action is the action's own, its --help too.
+            self.assertEqual(self.qk("phone", "list", "--json", "--help")[0], 7)
+            self.assertEqual(ran, [("list", ["--json", "--help"], str(self.root))])
+            status, printed, _ = self.qk("phone", "--help")
+            self.assertEqual((status, self.qk("help", "phone")[1]), (0, printed))
+            for line in ("Test phones, and list them.", "run the tests", "list the phones"):
+                self.assertIn(line, printed)
+            for words, said in (([], "ACTION"), (["lst"], "invalid choice: 'lst'"), (["--json", "list"], "--json"),
+                                (["--", "list"], "the action comes first")):
+                with self.subTest(words=words):
+                    status, _, errors = self.qk("phone", *words)
+                    self.assertEqual(status, 2)
+                    self.assertIn(said, errors)
+            self.assertEqual(len(ran), 1)
+
+    def test_a_lanes_command_is_found_by_all_the_words_that_name_it(self):
+        at = config.queuekeeper_at
+        self.assertEqual(at(["qk", "phone", "tests", "--one"], "phone", "tests"), 2)
+        self.assertEqual(at(["python3", "scripts/qk", "--project", ".", "phone", "tests"], "phone", "tests"), 5)
+        self.assertEqual(at(["qk", "unittest", "-s", "tests"], "unittest"), 1)
+        for command in (["qk", "phone"], ["qk", "phone", "list"], ["qk", "tests"], ["phone", "tests"], ["qk"], None):
+            with self.subTest(command=command): self.assertIsNone(at(command, "phone", "tests"))
 
 
 if __name__ == "__main__":

@@ -1956,21 +1956,24 @@ from queuekeeper import checkout, plugins, visibility
 for name in [*checkout.components(), *visibility.available().values()]:
     try: plugins.load([name])
     except Exception: pass
-print(json.dumps(sorted({*plugins.COMMANDS, *plugins.PARSED_COMMANDS})))
+print(json.dumps([sorted({*plugins.COMMANDS, *plugins.PARSED_COMMANDS}),
+                  {name: sorted(actions) for name, actions in plugins.GROUPS.items()}]))
 """
 
 
 def every_feature_command():
-    """The names of the commands that every plugin of this checkout and every visibility feature add, whether or not
-    the project loads it or its owner turned it on, as the docs check takes them: a guide tells a reader to type
-    `qk dashboard` before the dashboard is on (vocaro/queuekeeper#39). None of them when they cannot be read."""
+    """(the names of the commands that every plugin of this checkout and every visibility feature add, {each that groups
+    several: their names}), whether or not the project loads it or its owner turned it on, as the docs check takes them:
+    a guide tells a reader to type `qk dashboard` before the dashboard is on (vocaro/queuekeeper#39). Both are empty
+    when they cannot be read."""
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
     try:
         listed = subprocess.run([sys.executable, "-c", EVERY_COMMAND], capture_output=True, text=True, timeout=60,
                                 env=environment, cwd=TOOLKIT_ROOT)
-        return set(json.loads(listed.stdout.splitlines()[-1])) if listed.returncode == 0 else set()
+        names, groups = json.loads(listed.stdout.splitlines()[-1]) if listed.returncode == 0 else ((), {})
+        return set(names), groups
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return set()
+        return set(), {}
 
 
 def view(name, as_json, root=None):
@@ -2622,8 +2625,9 @@ def perform(argv, report, *, start_project=None):
         elif args.action == "admit": return admit_report(root, args, config, device_window)
         elif args.action == "remote": return remote.main(root, config, args)
         elif args.action == "docs":
+            added, groups = every_feature_command()
             failures = docs.check(root, args.paths or None, citations=config.get("docs", {}).get("citations", False),
-                                  commands=set(commands.choices) | every_feature_command())
+                                  commands=set(commands.choices) | added, groups=groups)
             print("\n".join(failures) if failures else "Documentation checks passed")
             return int(bool(failures))
         elif args.action == "preflight": return preflight.run(root, config, args.lanes)

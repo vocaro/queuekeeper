@@ -12,8 +12,8 @@ class Refusal(unittest.TestCase):
     def test_adb_emulator_and_the_pools_commands_are_refused(self):
         for lane in ({"command": ["adb", "shell", "am", "instrument"]},
                      {"command": ["/opt/android/emulator/emulator", "-avd", "pixel"]},
-                     {"command": ["scripts/qk", "emulator-tests", "--device", "pixel_8"]},
-                     {"command": ["make"], "compileFirst": ["scripts/qk", "emulator-pool", "warm"]}):
+                     {"command": ["scripts/qk", "android", "emulator-tests", "--device", "pixel_8"]},
+                     {"command": ["make"], "compileFirst": ["scripts/qk", "android", "emulator-pool", "warm"]}):
             with self.subTest(lane=lane):
                 self.assertIn("adb's server", settings.sandbox_refusal(lane))
 
@@ -22,7 +22,8 @@ class Refusal(unittest.TestCase):
 
     def test_a_project_with_the_plugin_has_its_emulator_lane_refused_when_its_configuration_is_read(self):
         source = json.dumps({"schemaVersion": 1, "name": "App", "plugins": ["queuekeeper_android"],
-                             "lanes": {"ui": {"command": ["scripts/qk", "emulator-tests"], "sandbox": True}}})
+                             "lanes": {"ui": {"command": ["scripts/qk", "android", "emulator-tests"],
+                                              "sandbox": True}}})
         with self.assertRaisesRegex(ValueError, "ui.sandbox cannot be: its command runs emulator-tests"):
             config.parse(source)
         self.assertIn(settings.sandbox_refusal, plugins.SANDBOX_REFUSALS)

@@ -20,8 +20,8 @@ stays with its holder, and keeps attended recovery for what it cannot prove (upk
 it records gone and its simulator shut down, which reap releases as a recovery by reap: once its
 expected release has passed, or before then when only its holder held it (ALONE) and nothing accounts
 for its owner, no live admission or other process naming the owner or the device (offload_host.release_dead;
-historical issue 156). `qk emulator-pool reap` can release an expired pool member's reservation when its recorded
-processes are gone and its emulator is confirmed stopped.
+historical issue 156). `qk android emulator-pool reap` can release an expired pool member's reservation when its
+recorded processes are gone and its emulator is confirmed stopped.
 
 The mac-foreground entry reserves a Mac's screen, keyboard, pointer, focus and speech. It names no
 device and, like a physical device's, records no approval (owner's decision, 2026-11-06,

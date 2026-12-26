@@ -12,7 +12,7 @@ from queuekeeper_android import coverage, gradle_tests, settings
 
 class GradleTests(unittest.TestCase):
     def test_recorder_records_jvm_runner_and_skips_only_known_classes(self):
-        lane = {"command": ["qk", "gradle-tests", "--task", ":lib:test"], "testMap": True}
+        lane = {"command": ["qk", "android", "gradle-tests", "--task", ":lib:test"], "testMap": True}
         recorder = coverage.Recorder()
         self.assertTrue(recorder.records(lane))
         self.assertEqual(recorder.selection(lane, ["a.A"], ["b.B"]), ["--skip-class", "b.B"])

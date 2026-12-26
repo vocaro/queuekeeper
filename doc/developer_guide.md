@@ -583,6 +583,13 @@ consumer's helper, takes `checkout.python_roots(*modules)` instead (`qk python-p
 Python): the core, each module's plugin and everything that plugin requires, transitively. Keep
 `requires` complete when a plugin starts importing another, or the children of such callers lose it.
 
+A command that serves one platform goes under that platform's name, as `qk android emulator-tests` and
+`qk unity test` do, so that `qk --help` gains one line per platform and not one per tool. Its plugin registers
+them together with `plugins.add_group(NAME, LINE, HEADING, ACTIONS, runners=...)`, where `ACTIONS` is
+`{action: (help, main)}` and `runners` names the actions that run tests or other heavy work themselves, which
+are admitted first when they are started by hand. A command that several platforms share, such as `qk devices`,
+or that is about the Macs themselves keeps a name of its own.
+
 A project's own tooling imports some plugin functions, such as `queuekeeper_apple.simulators.speech.hold_mute`,
 and it often stubs them in its tests, which keep passing when the real function changes shape. So a change to
 a public function's return shape (a value added, removed or reordered, or a different type) goes in
@@ -620,7 +627,7 @@ checks both.
 
 #### Mobile test results
 
-`qk simulator-tests` and `qk emulator-tests` share `queuekeeper_mobile.results` and `RunBase`, and
+`qk simulator-tests` and `qk android emulator-tests` share `queuekeeper_mobile.results` and `RunBase`, and
 `qk results keep` shares its formatting and replay. Neither platform imports the other. The line between them:
 
 | A platform | The Mobile plugin |
@@ -1344,21 +1351,22 @@ A map from before ranges has no `ranges`, and older code that reads a map with t
   inside a function reaches it.
 
 The Android plugin's recorder (`queuekeeper_android.coverage.Recorder`, vocaro/queuekeeper#492) is one: it records a
-lane that runs `qk emulator-tests`, adds `--record-coverage FOLDER`, and in `read` runs JaCoCo's command line
+lane that runs `qk android emulator-tests`, adds `--record-coverage FOLDER`, and in `read` runs JaCoCo's command line
 (`QUEUEKEEPER_JACOCO_CLI`) on each class's execution file. The report names the covered methods but not where they
 end, so each method's lines come from its class file's `LineNumberTable` (`parse_class`) and, for inlined Kotlin, its
 SMAP (`Smap`). Files are found by package folder and name among `git ls-files`; a file found twice or a class file that
 cannot be read makes the class opaque. Resources, the manifest and Gradle files need no code: no class reads them, so
 `Reach.data` raises `Whole`.
 
-The same recorder accepts `qk gradle-tests` for a JVM `Test` task. `gradle_tests` uses an init script to obtain
-the whole run's class census and compiled class files, then invokes the task separately for each class with JaCoCo.
-A per-class receipt must match the census before its execution data is used. Class directories and local classpath
-jars supply line tables. The JaCoCo agent runs with `includeNoLocationClasses`, because Robolectric's class loader
-defines the app's classes with no code source. Without it a Robolectric class's coverage held no app class, or, with
-a test runner of the project's own, only that runner, which left the class traced by functions it did not test and
-so could leave it out of a gate that changed what it tests (vocaro/queuekeeper#634). Coverage whose class IDs do not
-match the compiled files makes the unit opaque. The narrowed invocation uses exclusions in Gradle's test filter.
+The same recorder accepts `qk android gradle-tests` for a JVM `Test` task. `gradle_tests` uses an init script to
+obtain the whole run's class census and compiled class files, then invokes the task separately for each class with
+JaCoCo. A per-class receipt must match the census before its execution data is used. Class directories and local
+classpath jars supply line tables. The JaCoCo agent runs with `includeNoLocationClasses`, because Robolectric's
+class loader defines the app's classes with no code source. Without it a Robolectric class's coverage held no app
+class, or, with a test runner of the project's own, only that runner, which left the class traced by functions it
+did not test and so could leave it out of a gate that changed what it tests (vocaro/queuekeeper#634). Coverage whose
+class IDs do not match the compiled files makes the unit opaque. The narrowed invocation uses exclusions in Gradle's
+test filter.
 
 A lane's gate narrows by `function_map.choose_recorded`, which `Worker.narrow` calls for a `testMap` lane whose
 command is not `qk unittest` and that a plugin's recorder records. It places the batch's changes by `Reach` with
@@ -1999,7 +2007,7 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
 - **Stall observation.** With the default policy or an explicit `stall`, the supervisor samples the lane's log metadata and its owned
   processes' cumulative CPU once a second, checking each PID's start identity and leaving out nested
   admission owners. A runner whose tests run outside its lane's log, on something that uses CPU whether
-  or not they run, registers them while they do (`processes.reporting`, as `qk emulator-tests` does):
+  or not they run, registers them while they do (`processes.reporting`, as `qk android emulator-tests` does):
   writing the file it names is then progress, and the CPU of the processes it names by PID and start,
   and of their descendants, is not (`processes.registered_tests`, vocaro/queuekeeper#655). The registration
   names the runner by PID and start too, so it counts only while the runner runs.
@@ -5364,8 +5372,8 @@ It takes under a second here.
 - **Commands.** Each `qk WORD` in a fenced shell block (`sh`, `bash`, `zsh`, `shell`, `console` or
   none) or a code span must name a subcommand of the core, the project's plugins, or any plugin
   or visibility feature in the checkout, loaded or not. Any path to the command and a `--project`
-  before the word are allowed. A word in capitals, as in `qk COMMAND`, is a placeholder. A hit names the file, the line
-  and the command.
+  before the word are allowed. A word in capitals, as in `qk COMMAND`, is a placeholder. The word after a command
+  that `plugins.add_group` registered must name one of its actions. A hit names the file, the line and the command.
 
 **Citations are an option.** With `"docs": {"citations": true}` in queuekeeper.json, the check also
 reads citations of a document by path and section title, such as `(doc/setup.md, Install)`, or by
