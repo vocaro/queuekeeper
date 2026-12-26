@@ -509,6 +509,8 @@ INHERITED = {
     **dict.fromkeys(("GIT_INDEX_FILE", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_AUTHOR_NAME",
                      "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GH_PROMPT_DISABLED",
                      "GH_NO_UPDATE_NOTIFIER", "GCM_INTERACTIVE", "ANDROID_HOME", "ANDROID_AVD_HOME", "JAVA_HOME"), ONE_TOOL),
+    **dict.fromkeys(("HOMEBREW_LOGS", "XDG_CONFIG_HOME"), "tools/release.py sets these for `brew` alone, and its tests run a "
+                                                          "stand-in for it"),
     "HOME": "isolated Git object reads use an empty home for that subprocess alone; a suite in an isolated guest "
             "keeps its own private home",
     "LANG": "the clean-user service sets the C locale for individual administrative tool reads, never for a lane",

@@ -423,6 +423,45 @@ class Publish(Repository):
         self.git(self.base, "init", "-q", "--bare", "-b", "main", str(self.tap))
         def download(url): return self.archive(url.rpartition("/v")[2].removesuffix(".tar.gz")).read_bytes()
         self.enterContext(patch.object(release, "download", download))
+        # A try installs the landed commit itself, and this tree has no module that runs a packaged release.
+        self.enterContext(patch.object(release, "PACKAGED", "src/python/queuekeeper/__init__.py"))
+        self.brewed = self.base / "homebrew"
+        self.brewed.mkdir()
+        host_isolation.executable(self.base / "bin/brew", f"""#!{sys.executable}
+import json, os, shutil, sys
+from pathlib import Path
+base, words = Path({str(self.brewed)!r}), sys.argv[1:]
+kept = {{"list": base / "installed", "tap": base / "tap", "developer": base / "developer"}}
+with open(base / "calls.jsonl", "a") as log: log.write(json.dumps([words, os.environ["XDG_CONFIG_HOME"]]) + "\\n")
+fails = base / "fails"
+if fails.exists() and words[0] == fails.read_text(): sys.exit("it is broken")
+formula = kept["tap"] / "Formula/queuekeeper-release-check.rb"
+cached = base / "queuekeeper-release-check--1.1.0.tar.gz"
+if words[0] == "list": sys.exit(not kept["list"].exists())
+elif words[0] == "tap": print("another/tap", "queuekeeper/release-check" if kept["tap"].exists() else "", sep="\\n")
+elif words[0] == "tap-new": formula.parent.mkdir(parents=True)
+elif words[0] == "untap": shutil.rmtree(kept["tap"])
+elif words[0] == "--repository": print(kept["tap"])
+elif words[0] == "--cache": print(base)
+elif words == ["developer"]: print("Developer mode is", "enabled" if kept["developer"].exists() else "disabled")
+elif words == ["developer", "off"]: kept["developer"].unlink(missing_ok=True)
+elif words[0] == "uninstall": kept["list"].unlink()
+elif words[0] == "install":
+    kept["list"].write_text(formula.read_text())
+    shutil.copy(kept["list"], base / "last.rb")
+    (base / "download").write_text("")
+    cached.symlink_to(base / "download")
+elif words[0] == "test": kept["developer"].write_text("")
+""")
+
+    def tried(self):
+        """The Homebrew commands run so far that are not about finding or removing what a try left."""
+        calls = self.brewed / "calls.jsonl"
+        words = [json.loads(line)[0] for line in calls.read_text().splitlines()] if calls.exists() else []
+        return [w for w in words if w[0] in ("install", "trust", "test", "style", "audit")]
+
+    def left(self):
+        return sorted(p.name for p in self.brewed.iterdir() if p.name not in ("calls.jsonl", "fails", "last.rb"))
 
     def offered(self):
         """The release the tap's formula installs, and the subjects of the tap's commits."""
@@ -448,7 +487,9 @@ class Publish(Repository):
         self.assertIn(f"  git tag -a v1.1.0 -m 'Queuekeeper 1.1.0' {main}\n", out)
         self.assertIn("  git push origin v1.1.0\n", out)
         self.assertIn(f"  gh release create v1.1.0 --verify-tag --title 'Queuekeeper 1.1.0' --notes-file {self.notes}\n"
-                      f"Then the Homebrew tap at {self.tap} is updated to 1.1.0.\n", out)
+                      "Before them, Homebrew installs and tests 1.1.0 on this Mac, and nothing is published if that fails.\n"
+                      f"After them, the Homebrew tap at {self.tap} is updated to 1.1.0.\n", out)
+        self.assertEqual(self.tried(), [])
         self.assertEqual(self.git(self.tap, "for-each-ref"), "")
         self.assertEqual(self.notes.read_text(), f"""### Summary
 
@@ -518,6 +559,43 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
         self.assertIn(create, err)
         self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
         self.assertNotIn(["release", "create"], [call[:2] for call in self.gh()])
+
+    def test_yes_publishes_nothing_when_homebrew_cannot_install_test_or_accept_the_release(self):
+        self.land()
+        for command in ("install", "test", "style", "audit"):
+            with self.subTest(command):
+                (self.brewed / "fails").write_text(command)
+                err = self.refused("nothing is published, since trying 1.1.0 with Homebrew failed: `brew " + command,
+                                   "publish", "1.1.0", "--notes", str(self.notes), "--yes")
+                self.assertIn("it is broken", err)
+                self.assertEqual(self.left(), [])
+        self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
+        self.assertEqual(self.git(self.repo, "ls-remote", "--tags", "origin", "v1.1.0"), "")
+        self.assertNotIn(["release", "create"], [call[:2] for call in self.gh()])
+        self.assertEqual(self.git(self.tap, "for-each-ref"), "")
+        with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            self.refused("cannot run Homebrew", "try")
+
+    def test_try_installs_the_landed_commit_under_another_name_and_removes_it(self):
+        self.land()
+        # What an interrupted try left does not stop the next one, and developer mode that was on stays on.
+        (self.brewed / "installed").write_text("")
+        (self.brewed / "tap").mkdir()
+        (self.brewed / "developer").write_text("")
+        status, out, err = self.step("try")
+        self.assertEqual(status, 0, err)
+        self.assertIn("Homebrew installs and runs 1.1.0.\n", out)
+        name = "queuekeeper/release-check/queuekeeper-release-check"
+        self.assertEqual(self.tried(), [["install", "--build-from-source", "--skip-link", name],
+                                        ["trust", "--formula", name], ["test", "--force", name], ["style", name],
+                                        ["audit", "--strict", name]])
+        text = (self.brewed / "last.rb").read_text()
+        self.assertIn("class QueuekeeperReleaseCheck < Formula", text)
+        self.assertRegex(text, r'url "file://.*/queuekeeper-1\.1\.0\.tar\.gz"')
+        self.assertEqual(self.left(), ["developer"])
+        calls = [json.loads(line) for line in (self.brewed / "calls.jsonl").read_text().splitlines()]
+        self.assertFalse(any(Path(folder).exists() for _, folder in calls))
+        self.assertEqual((self.git(self.tap, "for-each-ref"), self.gh()), ("", []))
 
     def test_a_tap_that_publish_could_not_update_is_updated_by_the_tap_step(self):
         self.land()
