@@ -6,14 +6,15 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import farm, farm_vm, offload_host, remote
-from queuekeeper_mac_desktop import tart_host as tart
+from queuekeeper import farm, offload_host, providers, remote
+from queuekeeper_mac_desktop import farm_vm, tart_host as tart
 
 
 FACTS = {"macOS": "15.4", "appleSilicon": True, "virtualization": True}
@@ -283,6 +284,22 @@ class Installer(Fixture):
 
 
 class Dispatch(Fixture):
+    def test_local_tart_setup_starts_the_toolkits_program_without_an_inherited_import_path(self):
+        seen = []
+        def run(words, **options):
+            seen.append((words, options))
+            raise subprocess.SubprocessError
+        args = type("Args", (), {"profile": "books", "parent_id": None, "recover_setup": False, "from_ipsw": None,
+                                 "from_template": None, "prepare_template": None, "prepare_runner": None,
+                                 "prepare_bootstrap": None, "install_tart": False, "network": None, "apply": None})()
+        with patch.dict(os.environ, {"PYTHONPATH": "/project"}), \
+                patch.object(offload_host, "environment_operator"), patch.object(farm_vm.subprocess, "run", side_effect=run), \
+                self.assertRaisesRegex(ValueError, "did not confirm"):
+            farm_vm.setup({"name": "here", "id": "PARENT", "ssh": None}, args)
+        (words, options), = seen
+        self.assertEqual(words[1], str(providers.tart_setup_program()))
+        self.assertNotIn("PYTHONPATH", options["env"])
+
     def test_local_and_remote_setup_use_receiving_host_only(self):
         remote_directory = self.base / "remote"
         remote_directory.mkdir()

@@ -477,8 +477,8 @@ def environment_arguments(operations, name, provider, source):
     command.set_defaults(provider=provider)
     actions = command.add_subparsers(dest="action", required=True)
     if name == "vm":
-        from . import farm_vm
-        farm_vm.arguments(actions)
+        from . import providers
+        if (vm_setup := providers.vm_setup()) is not None: vm_setup.arguments(actions)
     else:
         setup = actions.add_parser("setup", help="read the local clean-user deployment health and approval status")
         setup.add_argument("--host", required=True, choices=("here",))
@@ -513,11 +513,11 @@ def change_environment(args):
     provider, profile = offload_host.environment_key(args.provider, args.profile)
     parent = environment_parent(args.host)
     if args.action == "setup":
-        from . import farm_vm
-        return farm_vm.setup(parent, args)
+        from . import providers
+        return providers.vm_setup().setup(parent, args)
     if args.action == "license":
-        from . import farm_vm
-        return farm_vm.license(parent, args)
+        from . import providers
+        return providers.vm_setup().license(parent, args)
     options = {"provider": provider, "profile": profile}
     if args.action == "add":
         contract = {"version": args.contract_version, "os": args.os, "toolchain": args.toolchain,

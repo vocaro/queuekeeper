@@ -80,7 +80,7 @@ class ProviderLoading(unittest.TestCase):
                           for found in violations(name, path.read_text(encoding="utf-8"))], [])
 
     def test_a_second_loader_or_mapping_is_named_with_the_alternative(self):
-        module = CORE + "/farm_vm.py"
+        module = CORE + "/farm.py"
         for source in ('program = root / "tart_host.py"', 'run([python, "-m", "queuekeeper_mac_desktop.tart_baseline"])',
                        'code = f"from queuekeeper_mac_desktop.keychain import {name}"', 'path = folder / "clean_users.py"',
                        'provider = "tart" if kind == "clean-vm" else "users"',
