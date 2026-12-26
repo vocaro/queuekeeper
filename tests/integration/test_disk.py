@@ -307,8 +307,8 @@ class QueueWorkerTests(Fixture):
         self.project_home = self.workers / "Project"
         self.checkout = self.worktree("Project", parent=self.project_home)
         self.beside = self.worktree("Project-beside", parent=self.project_home)
-        for checkout in (self.checkout, self.beside):
-            git(self.main, "worktree", "lock", "--reason", "the merge queue's checkout", str(checkout))
+        for checkout, reason in ((self.checkout, merge_queue.CHECKOUT_REASON), (self.beside, merge_queue.BESIDE_REASON)):
+            git(self.main, "worktree", "lock", "--reason", reason, str(checkout))
         self.ledger = self.root / "ledger.jsonl"
 
     def gone(self, name="Gone"):
@@ -359,6 +359,26 @@ class QueueWorkerTests(Fixture):
                         lambda category: list(self.workers_of(self.host()).values()), self.ledger)
         self.assertFalse(self.beside.exists())
         self.assertNotIn(str(self.beside), git(self.main, "worktree", "list", "--porcelain"))
+
+    def test_each_checkout_is_told_by_the_lock_the_queue_gives_its_role(self):
+        # The queue locks those beside its own checkout with another reason, which once kept every one of them.
+        own, beside = merge_queue.CHECKOUT_REASON, merge_queue.BESIDE_REASON
+        roles = {"Project": own, "Project-beside": beside, "Project-docs": beside, "Project-isolation-stack": beside}
+        for name, reason in roles.items():
+            path = self.project_home / name
+            if not path.exists():
+                self.worktree(name, parent=self.project_home)
+                git(self.main, "worktree", "lock", "--reason", reason, str(path))
+            with self.subTest(name=name):
+                self.assertEqual(self.workers_of(self.host())[str(path)].status, disk.CANDIDATE)
+                week = self.workers_of(self.host(now=time.time() + 6 * 86400, cutoff=0.0))[str(path)]
+                self.assertEqual(week.status, disk.KEPT)
+                for other in (beside if reason == own else own, "the owner's own checkout"):
+                    git(self.main, "worktree", "unlock", str(path))
+                    git(self.main, "worktree", "lock", "--reason", other, str(path))
+                    item = self.workers_of(self.host())[str(path)]
+                    self.assertEqual((item.status, item.command), (disk.KEPT, None))
+                    self.assertIn("its queue ownership cannot be proven", item.reason)
 
     def test_a_worker_with_changes_or_unlanded_head_is_kept(self):
         (self.checkout / "README").write_text("changed")
