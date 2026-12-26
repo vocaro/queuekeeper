@@ -16,6 +16,8 @@ EXAMPLE_PLUGINS = {"doc/user_guide.md": [], "doc/isolation_operator_guide.md": [
 # A whole configuration, at any indentation, as in a list item; fragments and --json results are tagged plain json.
 EXAMPLE = re.compile(r"^([ \t]*)```json queuekeeper\.json[ \t]*\n(.*?)^\1```", re.M | re.S)
 RULE_BLOCK = re.compile(r"^```markdown[ \t]*([^\n]*)\n(.*?)^```", re.M | re.S)
+# What a setup example's $comment links to, so that a visitor to a project that copied it can find Queuekeeper.
+HOME = "https://github.com/vocaro/queuekeeper"
 
 
 def examples(text):
@@ -84,6 +86,8 @@ def example_problems(name, text):
         except ValueError as error:
             problems.append(f"{name} example {index} is refused: {error}")
             continue
+        if next(iter(project)) != config.COMMENT or HOME not in project[config.COMMENT]:
+            problems.append(f"{name} example {index} must start with a `{config.COMMENT}` that links to {HOME}")
         # A project that integrates through pull requests, or whose queue validates on GitHub alone, needs no gate.
         if (project.get("integration", "direct-main") != "pull-request"
                 and config.validation_mode(project) != "hosted" and "gate" not in project.get("lanes", {})):
@@ -140,6 +144,18 @@ class SetupExamples(unittest.TestCase):
                             profile = isolation["properties"]["profile"]
                             self.assertRegex(request["profile"], profile["pattern"])
                             self.assertLessEqual(len(request["profile"]), profile["maxLength"])
+
+    def test_a_configuration_takes_a_comment_and_an_example_without_the_link_is_reported(self):
+        project = {"schemaVersion": 1, "name": "Example"}
+        self.assertEqual(config.parse(json.dumps({config.COMMENT: "a note", **project}))["name"], "Example")
+        self.assertEqual(config.parse(json.dumps(project))["name"], "Example")
+        with self.assertRaisesRegex(ValueError, r"\$comment must be a string"):
+            config.parse(json.dumps({config.COMMENT: ["a note"], **project}))
+        readme = (ROOT / "README.md").read_text()
+        for changed in (re.sub(r'^ *"\$comment".*\n', "", readme, flags=re.M),
+                        readme.replace(f'agents: {HOME}",', 'agents",')):
+            self.assertNotEqual(changed, readme)
+            self.assertIn("must start with a `$comment`", " ".join(example_problems("README.md", changed)))
 
     def test_the_readmes_simulator_lanes_take_pool_members(self):
         readme = (ROOT / "README.md").read_text()

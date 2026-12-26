@@ -91,6 +91,7 @@ when the run ends. Listing the Apple plugin alone reserves no simulator: a lane 
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "MyApp",
   "plugins": ["queuekeeper_apple"],
@@ -129,6 +130,9 @@ when the run ends. Listing the Apple plugin alone reserves no simulator: a lane 
   }
 }
 ```
+
+The `$comment` line tells people who find the file in your repository what it is for. Releases through
+v2.0.0 refuse it, so leave it out there.
 
 An agent can set up `queuekeeper.json` for you using the build and test commands your project
 already runs.

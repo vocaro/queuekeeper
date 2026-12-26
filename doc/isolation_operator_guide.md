@@ -1080,6 +1080,7 @@ experimental lanes outside the queue until their pilot succeeds.
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "isolation-pilot",
   "plugins": [],
