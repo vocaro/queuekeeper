@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 import host_isolation  # noqa: F401 - keeps the tests off the real host
 
 from queuekeeper import config, offload_host, remote, resources
+from test_support import farm as farm_fixture
 
 
 def quiet():
@@ -188,6 +189,100 @@ class WidthTests(unittest.TestCase):
                       remote.spare({**free, "busy": [4, 5]}, "this Mac", width=5))
         self.assertIn("kept for a whole-host lane queued ahead", remote.spare({**reading, "kept": "gate"}, "this Mac", width=2))
         self.assertIsNone(remote.spare({**reading, "wide": [{"label": "other", "width": 2}], "busy": [0, 1]}, "m", width=2))
+
+
+class WidthPlaceTests(unittest.TestCase):
+    """A lane that waits takes a place in the queue of each Mac where its width makes it a whole-host lane, as a lane
+    that says "wholeHost" does on every Mac (vocaro/queuekeeper#690). Until then only "wholeHost" gave a place, so a
+    gate that declared `"width": "jobs"` with eight jobs was a whole-host lane to each Mac's admission and to
+    placement, and held a place on neither: on 2026-12-24 and 12-25 another Mac admitted 88 one-slot runs that had
+    asked after a waiting gate."""
+
+    # As this repository's gate declares itself: eight processes side by side.
+    GATE = {"command": ["python3", "scripts/qk", "unittest", "-s", "tests", "--jobs", "8"], "resource": "heavy", "width": "jobs"}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        env = patch.dict(os.environ, {"HEAVY_SLOT_DIR": str(Path(self.temp.name) / "slots"),
+                                      "QUEUEKEEPER_GATE_LOCK_FILE": str(Path(self.temp.name) / "gate")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    @staticmethod
+    def reading(maximum):
+        """A Mac's capacity reading with a guaranteed slot busy: no room for a lane that needs them all."""
+        return {"slots": 3, "slotsMax": maximum, "busy": [0], "busyLimit": 75, "labels": [], "takesSet": [],
+                "takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False},
+                "settingsFile": "/Users/builder/Library/Application Support/queuekeeper/mac-settings.json"}
+
+    @contextlib.contextmanager
+    def waiting(self, lane, readings):
+        """The offer of a lane that waits here, as overflow has it once this Mac's admission gave it a place, and
+        what reads the Macs: readings, each Mac's by its SSH destination."""
+        offered = remote.lane_offer(".", {"lanes": {"gate": lane}}, "gate", [], None, True, False, None, tuple(readings))
+        offered.place, offered.label = resources.Place(), "Example gate"
+        with farm_fixture.only(*readings), patch.object(remote, "reachable"), quiet(), \
+                patch.object(remote, "capacity_there", side_effect=lambda host, **options: readings[host]):
+            yield offered
+
+    def turn(self, places):
+        """The Macs whose place one turn of the keeper takes or renews."""
+        with patch.object(places, "_renew") as renew, patch.object(places.ended, "wait", return_value=True):
+            places._keep()
+        return [taken.args[0] for taken in renew.call_args_list]
+
+    def test_a_lane_whose_width_reaches_every_slot_of_a_mac_takes_its_place_there_and_on_no_wider_mac(self):
+        # The lane is eight wide: a whole-host lane on a Mac of seven slots, and a wide one on a Mac of twelve.
+        with self.waiting(self.GATE, {"mini": self.reading(7), "studio": self.reading(12)}) as offered:
+            # Until a Mac was read, nothing says what the lane is there, and it takes no place.
+            self.assertIsNone(remote.places_for(offered, False))
+            with self.assertRaises(remote.Loaded): offered.attempt(skip_busy=True)
+            places = remote.places_for(offered, False)
+            self.assertIsNotNone(places, "a lane that is a whole-host lane on mini by its width took no place")
+            self.assertEqual((places.identity, places.started), (offered.place.identity, offered.place.started))
+            self.assertEqual(self.turn(places), ["mini"])
+            # The project's checkouts there go with the place, as with a "wholeHost" lane's (#635).
+            self.assertEqual(places.checkout_pool["count"], remote.CHECKOUTS)
+
+    def test_a_mac_read_later_gets_its_place_then_and_one_whose_slots_outgrow_the_lane_loses_it(self):
+        readings = {"mini": self.reading(7), "studio": self.reading(12)}
+        with self.waiting(self.GATE, readings) as offered:
+            with self.assertRaises(remote.Loaded): offered.attempt(skip_busy=True)
+            places = remote.places_for(offered, False)
+            # The second Mac's owner lowers its slots to the lane's width, which the next reading says.
+            readings["studio"] = self.reading(8)
+            with self.assertRaises(remote.Loaded): offered.attempt(skip_busy=True)
+            self.assertEqual(self.turn(places), ["mini", "studio"])
+            # The first Mac's owner raises its slots past the lane's width: a wide lane there, it gives up its place.
+            readings["mini"] = self.reading(16)
+            with self.assertRaises(remote.Loaded): offered.attempt(skip_busy=True)
+            places.holders["mini"] = holder = MagicMock()
+            with patch("sys.stderr", new_callable=StringIO) as said:
+                self.assertEqual(self.turn(places), ["studio"])
+            self.assertNotIn("mini", places.holders)
+            self.assertEqual(holder.stdin.write.call_args, call(b"leave\n"))
+            self.assertIn("gate gives up its place in mini's queue now that its width no longer reaches every slot of "
+                          "that Mac", said.getvalue())
+
+    def test_a_mac_that_declines_the_lane_is_left_out_unless_the_caller_names_the_macs(self):
+        with self.waiting(self.GATE, {"mini": self.reading(7), "studio": self.reading(7)}) as offered:
+            with self.assertRaises(remote.Loaded): offered.attempt(skip_busy=True)
+            offered.unfit["studio"] = "its toolchain is being repaired"
+            self.assertEqual(remote.places_for(offered, False).hosts, ("mini",))
+            # A bisect's wait names them, and leaves out a Mac that declines the lane each time it holds the places,
+            # so that the Mac has its place again once it takes the lane (wait_beside).
+            self.assertEqual(remote.places_for(offered, False, ("mini", "studio")).hosts, ("mini", "studio"))
+
+    def test_a_lane_narrower_than_every_mac_takes_no_place(self):
+        with self.waiting({**self.GATE, "width": 4}, {"mini": self.reading(7), "studio": self.reading(12)}) as offered:
+            with self.assertRaises(remote.Loaded): offered.attempt(skip_busy=True)
+            self.assertIsNone(remote.places_for(offered, False))
+
+    def test_a_lane_that_says_whole_host_takes_its_place_on_every_mac_unread(self):
+        lane = {"command": ["true"], "resource": "heavy", "wholeHost": True}
+        with self.waiting(lane, {"mini": self.reading(7), "studio": self.reading(12)}) as offered:
+            self.assertEqual(self.turn(remote.places_for(offered, False)), ["mini", "studio"])
 
 
 class WidthConfigurationTests(unittest.TestCase):

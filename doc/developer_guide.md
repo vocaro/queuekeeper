@@ -3400,8 +3400,16 @@ part of a `self` lane, starts with a fresh age.
 
 ### A whole-host lane's places on other Macs
 
-A wide lane (`width`, rule 5) takes none of these places: placement reads each Mac's capacity for its
-width (`remote.spare`) and offers it where that many slots are free.
+A lane is a whole-host lane on a Mac when it says `wholeHost`, and when its `width` reaches every
+slot of that Mac (`slotsMax`, as the Mac's capacity reading gives it; `Offer.whole_on`). It takes
+these places on those Macs. A lane that is only wide on a Mac (`width`, rule 5) takes none there:
+placement reads each Mac's capacity for its width (`remote.spare`) and offers it where that many
+slots are free. A lane that is whole-host by its width takes its place on a Mac at the keeper's turn
+after that Mac's capacity is first read, and gives it up if the Mac's `slotsMax` later outgrows the
+width. Once it holds a place on some Mac, a full Mac is sent nothing, also one where the lane is
+only wide: that Mac is read every 30 seconds at most and offered the lane when the reading shows
+room for its width. Until [#690](https://github.com/vocaro/queuekeeper/issues/690) only `wholeHost` gave a place,
+so a gate that declared `"width": "jobs"` with eight jobs held none on Macs of seven slots.
 
 Once a whole-host lane's first wait here ends unadmitted, `qk run` starts a *holder* over SSH on
 each other Mac of the farm that may run the lane, and says it holds a place in that Mac's queue.
@@ -3942,7 +3950,8 @@ each uses.
 18. An unreachable Mac is passed over; a misconfigured one runs nothing and stops for the owner.
     *A different Xcode gives results that can't be compared.*
 19. A waiting whole-host lane takes a place in the queue of every Mac that can run it, runs on the
-    first to admit it and gives up the others. A lane that needs an unlocked screen holds a place
+    first to admit it and gives up the others. A lane is one on a Mac by `wholeHost`, or by a width
+    that reaches every slot of that Mac. A lane that needs an unlocked screen holds a place
     only where the screen reads unlocked. *Otherwise gates queue for one Mac while another sits
     idle* (D6).
 20. A lane that needs an unlocked screen goes only to a Mac whose screen reads unlocked, holding no
@@ -4027,8 +4036,10 @@ The rules above cite these by their labels.
   was whole-host, so on a Mac of 3 guaranteed and 7 in all only width 2 left room). Its queue record and guard entry say `wholeHost` as well as
   `width`, so that a toolkit older than widths treats it as a whole-host lane, the safe reading; the
   capacity reading lists it under `wide`, not `wholeHost`, so that placement counts its slots and not
-  the Mac. A project configuration that says `width` fails to load in an older toolkit. A wide lane
-  takes no places on other Macs: placement offers it where its slots are free.
+  the Mac. A project configuration that says `width` fails to load in an older toolkit. A lane takes
+  no place on a Mac where it is only wide: placement offers it there when its slots are free. Where
+  its width reaches every slot it is a whole-host lane, and takes its place as one
+  (vocaro/queuekeeper#690).
 - **D9, a declared width is checked against use, and only reported** (the owner's decision of
   2026-12-09, vocaro/queuekeeper#494). `lane_width.Meter` wraps a run's command in `qk run` and samples its
   process tree once a second through `proc_pid_rusage` (CPU time and physical footprint of each process

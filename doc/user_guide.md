@@ -3437,7 +3437,9 @@ for a slot and chooses the Mac.
   runner's default of 4 when it has none) or from a group's `jobs` (else its lane count). A lane
   never takes its width silently from `--jobs`: say `"width": "jobs"`. A width that reaches
   every slot of the Mac the lane runs on (`slotsMax`), or goes past them, is `wholeHost` on that
-  Mac. `wholeHost` stays as the whole Mac, and a lane says one or the other. To move a gate off
+  Mac: while the lane waits, it keeps its place in that Mac's queue as a `wholeHost` lane does, and
+  its output says `holds a place in NAME's queue while it waits`. `wholeHost` stays as the whole Mac,
+  and a lane says one or the other. To move a gate off
   `wholeHost`, run it a few times and read the `queuekeeper width:` line, which says `width N would do,
   in place of wholeHost: set "width": N on the lane`; then set `"width": N` in place of `"wholeHost": true`.
   Queuekeeper counts the width you declare and trusts it: it does not read the gate's load to decide what
