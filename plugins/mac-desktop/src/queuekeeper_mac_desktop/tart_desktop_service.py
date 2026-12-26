@@ -112,7 +112,7 @@ def scoped_diagnostics(status):
     """Return only fixed native observations, including a refused setup."""
     readiness = {"confirmed", "refused", "unknown"}
     allowed = {key: readiness for key in ("testConsole", "displayAwake", "unlocked", "accessibilityPreflight", "capturePreflight",
-                                                "automationPreflight")}
+                                                "automationPreflight", "directCapture")}
     allowed.update(continuousGuard={"unavailable"}, signingIdentity={"absent", "present", "unknown"},
                    booksAccountMenu={"sign-in-shown", "sign-out-shown", "unknown"},
                    booksLibrary={"unknown"}, booksSync={"unknown"}, voicePublication={"readable", "unknown"})
@@ -127,10 +127,13 @@ def signed_in(status):
 def missing(recipe, status):
     """What the operator still has to do in the guest, in order; nothing when it is ready."""
     if not signed_in(status): return ["sign in to the VM as qk-test"]
-    names = {"accessibility": ("accessibilityPreflight", "allow Accessibility in the VM's System Settings"),
+    names = {"accessibility": ("accessibilityPreflight", "allow Accessibility in the VM's System Settings, "
+                               "which macOS 27 calls System & App Protection Override"),
              "screen-capture": ("capturePreflight", "allow Screen Recording in the VM's System Settings"),
              "automation": ("automationPreflight", "allow the VM's Automation question for the test app")}
     needed = [text for grant, (key, text) in names.items() if grant in recipe["guiGrants"] and status.get(key) != "confirmed"]
+    if not needed and "screen-capture" in recipe["guiGrants"] and status.get("directCapture") != "confirmed":
+        needed.append("click Allow when the VM asks to bypass the window picker")
     if (not needed and recipe["desktop"]["mode"] == "books"
             and status.get("booksAccountMenu") not in ("sign-in-shown", "sign-out-shown")):
         needed.append("open Books in the VM")

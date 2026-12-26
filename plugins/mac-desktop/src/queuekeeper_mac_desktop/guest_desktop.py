@@ -244,6 +244,11 @@ def signed_reply(recipe, reply):
                    "native-capture": "visible-window capture could not be verified",
                    "native-console": "dedicated active unlocked console could not be verified",
                    "native-guard": "continuous native guard is unavailable",
+                   "unrestored-quiescent": "a process the test started could not be shown to have ended",
+                   "unrestored-voiceRestored": "VoiceOver could not be put back as it was",
+                   "unrestored-fixtureAbsent": "the test's own file could not be shown to be gone",
+                   "unrestored-focusRestored": "the test app could not be brought back to the front",
+                   "unrestored-assertionReleased": "the hold that keeps the guest's screen on could not be released",
                    "permission-automation": "review Automation approval for the pinned guest runner",
                    "permission-accessibility": "review Accessibility approval for the pinned guest runner",
                    "permission-screen-capture": "review Screen Recording approval for the pinned guest runner"}

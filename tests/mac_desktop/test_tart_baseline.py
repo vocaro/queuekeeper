@@ -822,7 +822,7 @@ class Baseline(PrivateMac):
 
     GRANTED = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
                "accessibilityPreflight": "confirmed", "capturePreflight": "confirmed", "automationPreflight": "confirmed",
-               "signingIdentity": "absent"}
+               "directCapture": "confirmed", "signingIdentity": "absent"}
 
     def attend(self, recipe, answers, clock, *, asked=True):
         from queuekeeper_mac_desktop import tart_desktop_service
@@ -855,6 +855,17 @@ class Baseline(PrivateMac):
         _, request, _, _ = self.attend(recipe, [bare, bare, self.GRANTED], [0, 1, 2, 3], asked=False)
         self.assertEqual(request.call_count, 2)
         self.assertEqual(tart_desktop_service.scoped_diagnostics({**self.GRANTED, "rawSpeech": "synthetic secret"}), self.GRANTED)
+
+    def test_the_window_picker_question_is_named_once_the_permissions_it_follows_are_there(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        recipe = profile("ui")
+        for answer in ("refused", "unknown", None):
+            status = {**self.GRANTED, "directCapture": answer}
+            self.assertEqual(tart_desktop_service.missing(recipe, status),
+                             ["click Allow when the VM asks to bypass the window picker"])
+            self.assertNotIn("picker", " ".join(tart_desktop_service.missing(recipe, {**status, "accessibilityPreflight": "refused"})))
+        self.assertEqual(tart_desktop_service.missing(recipe, self.GRANTED), [])
+        self.assertEqual(tart_desktop_service.missing({**recipe, "guiGrants": []}, {**self.GRANTED, "directCapture": None}), [])
 
     def test_a_login_keychain_that_cannot_be_read_is_named_last(self):
         from queuekeeper_mac_desktop import tart_desktop_service

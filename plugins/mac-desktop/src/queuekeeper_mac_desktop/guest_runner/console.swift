@@ -139,6 +139,22 @@ func screenWindows() -> [[String: Any]]? {
     CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
 }
 
+// The Dock keeps one transparent window over the whole display at its own
+// level, whatever it shows, so that window covers nothing by itself. Its other
+// windows, as for Mission Control, are at other levels and still count.
+func dockBackdrop(_ owner: pid_t, layer: Int, bounds: CGRect, display: CGRect, program: (pid_t) -> String?) -> Bool {
+    layer == Int(CGWindowLevelForKey(.dockWindow)) && bounds == display && program(owner) == "Dock"
+}
+
+// The part of the main display, in window list coordinates, that the menu bar
+// and the visible Dock leave free. Nil when the screen cannot be read.
+func freeArea(_ display: CGRect) -> CGRect? {
+    guard let screen = NSScreen.screens.first, screen.frame.size == display.size else { return nil }
+    let area = screen.visibleFrame
+    return CGRect(x: display.minX + area.minX - screen.frame.minX, y: display.minY + screen.frame.maxY - area.maxY,
+                  width: area.width, height: area.height)
+}
+
 // The ordered Quartz on-screen window list is independent of capture. Refuse
 // unknown geometry, multiple candidates and anything overlapping the target.
 func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect,
@@ -155,7 +171,9 @@ func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect,
               let boundsDict = row[kCGWindowBounds as String] as? [String: Any],
               let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
               let number = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
-        if alpha <= 0 || bounds.isEmpty { continue }
+        if alpha <= 0 || bounds.isEmpty || dockBackdrop(owner, layer: layer, bounds: bounds, display: display, program: program) {
+            continue
+        }
         if owner == pid && layer == 0 {
             guard display.contains(bounds), bounds.width >= 16, bounds.height >= 16,
                   !earlier.contains(where: { $0.intersects(bounds) }) else { return nil }
@@ -409,16 +427,17 @@ final class VisibleCapture {
         self.collector = collector
     }
 
-    static func start(window: WindowFact, display: CGDirectDisplayID) async throws -> VisibleCapture {
+    // Without a window, the whole display.
+    static func start(window: WindowFact?, display: CGDirectDisplayID) async throws -> VisibleCapture {
         guard CGPreflightScreenCaptureAccess() else { throw ConsoleRefusal.screenCapture }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let source = content.displays.first(where: { $0.displayID == display }),
-              content.windows.contains(where: { $0.windowID == window.number &&
-                  $0.owningApplication?.processID == window.pid }) else { throw ConsoleRefusal.capture }
+              window == nil || content.windows.contains(where: { $0.windowID == window?.number &&
+                  $0.owningApplication?.processID == window?.pid }) else { throw ConsoleRefusal.capture }
         let filter = SCContentFilter(display: source, excludingWindows: [])
         let config = SCStreamConfiguration()
         let bounds = CGDisplayBounds(display)
-        config.sourceRect = window.bounds.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        config.sourceRect = (window?.bounds ?? bounds).offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         config.width = 16
         config.height = 16
         config.pixelFormat = kCVPixelFormatType_32BGRA
@@ -537,6 +556,30 @@ func automationPreflight(_ bundle: String) -> String {
                                                  false) == noErr ? "confirmed" : "refused"
 }
 
+// Beside the Screen Recording switch, macOS asks once, at the first real
+// recording, whether the program may record without the system's window picker.
+// Nothing reports the answer, so record for a moment and see whether it asks.
+@MainActor
+final class DirectCapture {
+    private var settled = false
+
+    func state() async -> String {
+        if settled { return "confirmed" }
+        // An open question or a banner: do not add another.
+        guard let rows = screenWindows(), !systemWindow(rows) else { return "unknown" }
+        guard let capture = try? await VisibleCapture.start(window: nil, display: CGMainDisplayID()) else { return "unknown" }
+        var asked = false
+        let end = DispatchTime.now().uptimeNanoseconds + 4_000_000_000
+        while !asked && DispatchTime.now().uptimeNanoseconds < end {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            asked = screenWindows().map { systemWindow($0) } ?? true
+        }
+        try? await capture.stop()
+        settled = !asked
+        return asked ? "refused" : "confirmed"
+    }
+}
+
 // Have macOS ask its own questions, which also lists the right program in
 // System Settings. The operator answers; nothing here grants or clicks. The
 // Automation question waits for its answer, so it must not hold the reply.
@@ -589,11 +632,19 @@ func openTarget(_ bundle: String, policy: [String: Any]) -> String {
     return "front"
 }
 
+// macOS 27 leaves out the session number and gives only the audit session, which
+// is as constant for one login.
+func consoleSession(_ session: [String: Any]) -> String? {
+    for (key, kind) in [("kCGSSessionIDKey", "console-"), ("kCGSSessionAuditIDKey", "console-audit-")] {
+        if let identity = session[key] as? Int, identity > 0 { return kind + String(identity) }
+    }
+    return nil
+}
+
 func consoleSessionID() -> String? {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-          session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
-          let identity = session["kCGSSessionIDKey"] as? Int, identity > 0 else { return nil }
-    return "console-" + String(identity)
+          session[kCGSessionUserIDKey as String] as? uid_t == getuid() else { return nil }
+    return consoleSession(session)
 }
 
 struct TargetIdentity: Equatable {
@@ -623,7 +674,9 @@ func targetIdentity(_ policy: [String: Any]) throws -> TargetIdentity {
     guard width == policy["width"] as? Int, height == policy["height"] as? Int,
           let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]],
-          let target = visibleWindow(rows, pid: front.processIdentifier, display: CGDisplayBounds(display)) else {
+          let target = visibleWindow(rows, pid: front.processIdentifier, display: CGDisplayBounds(display)),
+          // The Dock's backdrop does not say where the Dock is, and the window must not be under it.
+          freeArea(CGDisplayBounds(display))?.contains(target.bounds) == true else {
         throw ConsoleRefusal.guardLost
     }
     return TargetIdentity(window: target, start: started, bundle: bundle, display: display, width: width, height: height)
@@ -818,8 +871,8 @@ final class ConsoleLease {
         self.policy = policy
         self.original = original
         guard policy["mode"] as? String == "ui",
-              let session = consoleSessionID(), let voice = voiceState(),
-              original["voiceOver"] as? Bool == voice else { throw ConsoleRefusal.speech }
+              let session = consoleSessionID() else { throw ConsoleRefusal.console }
+        guard let voice = voiceState(), original["voiceOver"] as? Bool == voice else { throw ConsoleRefusal.speech }
         self.session = session
         target = try targetIdentity(policy)
         guard original["focusPid"] as? pid_t == target.window.pid,
@@ -971,6 +1024,7 @@ final class ConsoleLease {
 @MainActor
 final class ConsoleController {
     var lease: ConsoleLease?
+    let directCapture = DirectCapture()
 }
 
 @MainActor
@@ -992,6 +1046,12 @@ func desktopConsole() throws {
                 do {
                     if operation == "status" {
                         var diagnostics = desktopDiagnostics()
+                        // Setup asks every few seconds while it waits for the operator, whose guest must not
+                        // turn its screen off and lock meanwhile. macOS ends this by itself.
+                        if controller.lease == nil, diagnostics["testConsole"] as? String == "confirmed" {
+                            var activity = IOPMAssertionID(0)
+                            IOPMAssertionDeclareUserActivity("Queuekeeper guest setup" as CFString, kIOPMUserActiveLocal, &activity)
+                        }
                         if diagnostics["testConsole"] as? String == "confirmed" {
                             diagnostics["signingIdentity"] = signingIdentity()
                         }
@@ -999,6 +1059,10 @@ func desktopConsole() throws {
                            let policy = request["policy"] as? [String: Any], policy["mode"] as? String != "picker",
                            let bundle = policy["bundle"] as? String {
                             diagnostics["automationPreflight"] = automationPreflight(bundle)
+                            if controller.lease == nil, ["accessibilityPreflight", "capturePreflight", "automationPreflight"]
+                                .allSatisfy({ diagnostics[$0] as? String == "confirmed" }) {
+                                diagnostics["directCapture"] = await controller.directCapture.state()
+                            }
                         }
                         if let policy = request["policy"] as? [String: Any], policy["mode"] as? String == "books" {
                             diagnostics["booksLibrary"] = "unknown"
