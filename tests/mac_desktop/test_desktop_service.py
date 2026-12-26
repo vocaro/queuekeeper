@@ -221,6 +221,25 @@ class ServiceTest(unittest.TestCase):
             adapter.retire_helper()
             self.assertEqual(helper.returncode, 0)
 
+    def test_only_what_a_test_may_have_left_running_counts_against_the_cleanup(self):
+        adapter = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
+        rows = [(0, 1, 0, "/sbin/launchd"), (0, 90, 1, broker.RPC_AGENT), (502, 300, 1, "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit")]
+        def seen(*more):
+            text = "".join(f"{uid:5} {pid:5} {parent:5} Sat Dec 26 09:00:{pid % 60:02} 2026     {path}\n"
+                           for uid, pid, parent, path in [*rows, *more])
+            with mock.patch.object(broker.subprocess, "run", return_value=mock.Mock(stdout=text)):
+                return adapter.uid_processes()
+        before = seen((502, 400, 90, broker.RELAY))
+        self.assertEqual({pid for pid, _ in before}, {300})
+        # The next request comes through another relay, and macOS starts services of its own.
+        for quiet in ((502, 401, 90, broker.RELAY), (502, 402, 1, "/usr/libexec/replayd"), (0, 403, 1, "/usr/bin/yes"),
+                      (502, 404, 1, "/System/Library/Frameworks/CoreServices.framework/Support/mdworker_shared")):
+            with self.subTest(quiet=quiet): self.assertLessEqual(seen(quiet), before)
+        for left in ((502, 501, 1, "/usr/bin/yes"), (502, 502, 1, "/System/Applications/Calculator.app/Contents/MacOS/Calculator"),
+                     (502, 503, 300, "/System/Library/CoreServices/helper"), (502, 504, 1, broker.RELAY),
+                     (502, 505, 1, "/Users/qk-test/a tool")):
+            with self.subTest(left=left): self.assertFalse(seen(left) <= before)
+
     def test_a_clone_opens_its_target_before_a_test_and_says_what_it_waits_for(self):
         adapter = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
         for console, answer, waiting in (("unknown", None, "sign-in"), ("confirmed", {"waiting": "app"}, "app"),

@@ -433,7 +433,7 @@ class Service:
                 continue
             outcome = self.adapter.restore(step, self.record)
             if outcome is not True:
-                raise Refused("restoration-unconfirmed")
+                raise Refused("unrestored-" + step)
             self.record["restored"].append(step)
             self.persist()
         final = self.adapter.restored(self.record)
@@ -775,6 +775,14 @@ class PickerDriver:
 OPENING = ("service", "sign-in", "system-window", "app", "window", "front", "nothing")
 
 
+def unrelated(path, parent, parent_path):
+    """Whether a process is this service's own relay, which each request starts, or one macOS starts when it likes.
+    An app from the system volume is neither: a test can leave one open."""
+    if path == RELAY and parent_path == RPC_AGENT:
+        return True
+    return parent == "1" and path.startswith(("/System/Library/", "/usr/libexec/"))
+
+
 class NativeAdapter:
     """Root-side process supervision; the helper performs console API operations."""
     def __init__(self, config):
@@ -971,14 +979,13 @@ class NativeAdapter:
         return self.native(operation, fixture=book)
 
     def uid_processes(self):
-        result = subprocess.run(["/bin/ps", "-axo", "uid=,pid=,lstart="], capture_output=True,
+        """The test account's processes that a test could have started, each with its start time."""
+        result = subprocess.run(["/bin/ps", "-axo", "uid=,pid=,ppid=,lstart=,comm="], capture_output=True,
                                 text=True, timeout=5, check=True)
-        found = set()
-        for line in result.stdout.splitlines():
-            words = line.split(None, 2)
-            if len(words) == 3 and words[0].isdigit() and int(words[0]) == self.uid:
-                found.add((int(words[1]), words[2]))
-        return found
+        rows = [words for line in result.stdout.splitlines() if len(words := line.split(None, 8)) == 9]
+        paths = {words[1]: words[8] for words in rows}
+        return {(int(pid), " ".join(started)) for uid, pid, parent, *started, path in rows
+                if uid == str(self.uid) and not unrelated(path, parent, paths.get(parent))}
 
     def work(self, request, guard, emit, end):
         source = request.get("bootstrap")

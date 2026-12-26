@@ -44,6 +44,18 @@ prompt[kCGWindowLayer as String] = -2147483601
 precondition(!systemWindow([original, prompt], except: 77, program: { _ in "NotificationCenter" }))
 precondition(visibleWindow([original, row(77, 11, CGRect(x: 800, y: 100, width: 100, height: 100))],
                            pid: 77, display: display) == nil)
+precondition(consoleSession(["kCGSSessionIDKey": 257, "kCGSSessionAuditIDKey": 100002]) == "console-257")
+precondition(consoleSession(["kCGSSessionAuditIDKey": 100002]) == "console-audit-100002")
+precondition(consoleSession([:]) == nil)
+var dock = row(79, 16, display)
+dock[kCGWindowLayer as String] = 20
+precondition(visibleWindow([dock, original], pid: 77, display: display, program: { _ in "Dock" })?.number == 9)
+precondition(visibleWindow([dock, original], pid: 77, display: display, program: { _ in "Other" }) == nil)
+dock[kCGWindowLayer as String] = 18
+precondition(visibleWindow([dock, original], pid: 77, display: display, program: { _ in "Dock" }) == nil)
+dock[kCGWindowLayer as String] = 20
+dock[kCGWindowBounds as String] = CGRect(x: 0, y: 200, width: 1440, height: 700).dictionaryRepresentation
+precondition(visibleWindow([dock, original], pid: 77, display: display, program: { _ in "Dock" }) == nil)
 precondition(booksAccountIndicator(["Sign In…", "View My Account"]) == "sign-in-shown")
 precondition(booksAccountIndicator(["Sign Out"]) == "sign-out-shown")
 precondition(booksAccountIndicator(["Sign In", "Sign Out"]) == "unknown")
