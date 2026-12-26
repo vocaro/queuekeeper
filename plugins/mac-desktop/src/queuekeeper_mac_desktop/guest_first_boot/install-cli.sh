@@ -263,6 +263,7 @@ import re
 import secrets
 import select
 import signal
+import subprocess
 import sys
 import termios
 import time
@@ -294,10 +295,9 @@ def secure_prompt(command, password, maximum, category, timeout=300):
                     break
             # Only exact known no-echo password prompts. Never relay raw
             # PTY output or accept an authorization prompt programmatically.
-            # sysadminctl's automatic login asks "Enter password for qk-test :".
             if (sent < maximum and not termios.tcgetattr(terminal)[3] & termios.ECHO
                     and re.search(rb'(?:^|[\r\n])(?:enter |retype |repeat |verify |confirm )?(?:new )?'
-                                  rb'(?:user )?password(?: for (?:user )?qk-test| for new user)? ?:\s*$', pending, re.I)):
+                                  rb'(?:user )?password(?: for (?:user )?qk-test| for new user)?:\s*$', pending, re.I)):
                 os.write(terminal, password + b'\n')
                 pending = b''
                 sent += 1
@@ -342,13 +342,37 @@ def desktop_password():
         raise RuntimeError("The generated guest-only qk-test password is unavailable; restore a new candidate")
     return value.strip().encode()
 
+def automatic_login(password):
+    # sysadminctl fails at the login window (SACSetAutoLoginPassword error 22)
+    # and still exits 0. Write what macOS keeps for automatic login itself: the
+    # password under Apple's fixed key, padded with zeros, for root alone.
+    key = bytes.fromhex("7d895223d2bcddeaa3b91f")
+    plain = password + bytes(12 - len(password) % 12)
+    path = "/etc/kcpassword"
+    temporary = path + ".qk"
+    try:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(bytes(byte ^ key[index % len(key)] for index, byte in enumerate(plain)))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        subprocess.run(["/usr/bin/defaults", "write", "/Library/Preferences/com.apple.loginwindow",
+                        "autoLoginUser", "qk-test"], check=True, timeout=60, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("Automatic sign-in of the standard guest account: its settings could not be written") from None
+
 # Begin account creation only after the guest checkpoint and pristine check.
 # The desktop pilot needs an attended standard-account login on fresh boots.
 try:
     password = desktop_password() if "@@DESKTOP_SETUP@@" == "1" else secrets.token_urlsafe(24).encode()
     if os.environ.get('QK_ACCOUNT_STEP') == 'autologin':
-        secure_prompt(['/usr/sbin/sysadminctl', '-autologin', 'set', '-userName', 'qk-test', '-password', '-'],
-                      password, 1, 'Automatic sign-in of the standard guest account')
+        automatic_login(password)
         sys.exit(0)
     if os.environ.get('QK_ACCOUNT_STEP') == 'create':
         secure_prompt(['/usr/sbin/sysadminctl', '-addUser', 'qk-test', '-fullName', 'Queuekeeper Test',

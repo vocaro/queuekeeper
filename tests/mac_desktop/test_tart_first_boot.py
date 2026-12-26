@@ -172,7 +172,6 @@ class FirstBoot(unittest.TestCase):
                                                   (b"Password for new user: ", 0, 0, None),
                                                   (b"Changing password for qk-test.\r\nNew password:", 0, 0, None),
                                                   (b"\r\nRetype new password:", 0, 0, None),
-                                                  (b"Enter password for qk-test :", 0, 0, None),
                                                   (b"Enter password for qk-admin :", 0, 0, "no recognized"),
                                                   (b"Administrator password: ", 0, 0, "no recognized"),
                                                   (b"Password: ", termios.ECHO, 0, "no recognized"),
@@ -202,6 +201,35 @@ class FirstBoot(unittest.TestCase):
                 invoke(["fixture-command"], b"fixture-secret", 2, "Fixture")
             written.assert_not_called()
             killed.assert_called_once()
+
+    def test_automatic_sign_in_writes_what_macos_reads_for_root_alone(self):
+        script = (first_boot.SOURCE.parent / "install-cli.sh").read_text().split("<<'PY'\n", 1)[1].split("# Begin account creation", 1)[0]
+        real_open, real_unlink, real_replace = os.open, os.unlink, os.replace
+        for password in (b"abcd-efgh", b"abcd-efgh-jk"):
+            with self.subTest(length=len(password)), tempfile.TemporaryDirectory() as temporary:
+                namespace, root = {}, Path(temporary)
+                exec(compile(script, "<synthetic guest account>", "exec"), namespace)
+                def moved(path): return str(root / Path(path).name)
+                (root / "kcpassword.qk").write_text("an interrupted attempt")
+                (root / "kcpassword").write_text("an earlier password")
+                with patch.object(os, "open", side_effect=lambda path, *rest: real_open(moved(path), *rest)), \
+                        patch.object(os, "unlink", side_effect=lambda path: real_unlink(moved(path))), \
+                        patch.object(os, "replace", side_effect=lambda old, new: real_replace(moved(old), moved(new))), \
+                        patch.object(namespace["subprocess"], "run") as run:
+                    namespace["automatic_login"](password)
+                    written = root / "kcpassword"
+                    self.assertEqual(written.stat().st_mode & 0o777, 0o600)
+                    self.assertFalse((root / "kcpassword.qk").exists())
+                    key, kept = bytes.fromhex("7d895223d2bcddeaa3b91f"), written.read_bytes()
+                    plain = bytes(byte ^ key[index % 11] for index, byte in enumerate(kept))
+                    self.assertEqual((plain.rstrip(b"\0"), len(kept) % 12), (password, 0))
+                    self.assertGreater(len(kept), len(password))
+                    self.assertEqual(run.call_args.args[0], ["/usr/bin/defaults", "write",
+                                     "/Library/Preferences/com.apple.loginwindow", "autoLoginUser", "qk-test"])
+                    self.assertNotIn(password.decode(), str(run.call_args))
+                    run.side_effect = OSError(password.decode())
+                    with self.assertRaisesRegex(RuntimeError, "could not be written") as refused: namespace["automatic_login"](password)
+                    self.assertNotIn(password.decode(), str(refused.exception))
 
     def test_offline_recovery_keeps_toolchain_and_requires_authenticated_standard_account(self):
         self.offline_recovery(desktop=False)
