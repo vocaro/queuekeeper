@@ -362,9 +362,9 @@ def ready(request, old):
         if ran.returncode: raise ValueError("the foreground readiness probe failed; inspect qk remote foreground --host NAME")
         return json.loads(ran.stdout)
 
-    problems = remote.readiness_problems(host.foreground(), probe)
-    if problems is None: raise ValueError(remote.UNJUDGED)
-    if problems:
+    screen = remote.foreground_readiness(probe)
+    if screen is None: raise ValueError(remote.UNJUDGED)
+    if screen["problems"]:
         raise ValueError("foreground is not ready; inspect qk remote foreground --host NAME")
     paths = providers.child_path()
     result = subprocess.run(providers.keychain_check_command(), cwd="/", env={**os.environ, "PYTHONPATH": paths},

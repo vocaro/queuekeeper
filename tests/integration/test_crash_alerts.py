@@ -16,9 +16,9 @@ import host_isolation
 from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from test_support import farm as farm_fixture
 from host_isolation import stretched
-from queuekeeper import cli, lane_results, offload_host, remote, window_placement
+from queuekeeper import cli, lane_results, offload_host, remote
 from queuekeeper_mobile import devices
-from queuekeeper_mac_desktop import crash_alerts, foreground
+from queuekeeper_mac_desktop import crash_alerts, foreground, readiness
 from queuekeeper_apple.voiceover import state as voiceover_state
 
 SECOND = "Workstation-MacBook-Pro"
@@ -50,7 +50,7 @@ class Host:
     def run(self, command, environment=None):
         with self.lock:
             if command[:2] == ["defaults", "read"]: return self.value
-            if command[:3] == ["osascript", "-l", "JavaScript"] and command[-1] == offload_host.ORDER_SCRIPT:
+            if command[:3] == ["osascript", "-l", "JavaScript"] and command[-1] == readiness.ORDER_SCRIPT:
                 # The screen's windows front to back, which a test gives; unreadable otherwise.
                 return None if self.order is None else json.dumps(self.order)
             if command[:3] == ["osascript", "-l", "JavaScript"]:
@@ -87,7 +87,7 @@ class Host:
     def assertGlance(script):
         # The window list alone, of the alert processes, and never a window's name.
         assert "CGWindowListCopyWindowInfo" in script and "kCGWindowName" not in script, script
-        assert all(f'"{name}"' in script for name in offload_host.ALERT_PROCESSES), script
+        assert all(f'"{name}"' in script for name in readiness.ALERT_PROCESSES), script
 
     def change(self, value):
         self.changes.append(value)
@@ -119,11 +119,11 @@ class HostTest(unittest.TestCase):
 class AlertTests(HostTest):
     def test_system_alerts_are_read_with_their_frames_texts_and_buttons(self):
         self.host.alerts = [CRASH, {**PASSWORD, "frame": [0, 0, 0, 0]}]
-        self.assertEqual(offload_host.system_alerts(self.host.run), [CRASH])
-        self.assertEqual(offload_host.system_alerts(lambda command: None), None)
+        self.assertEqual(readiness.system_alerts(self.host.run), [CRASH])
+        self.assertEqual(readiness.system_alerts(lambda command: None), None)
         missing = "UserNotificationCenter\t1\t2\t3\t4\tmissing value\x1fGone\x1f\tOK\n"
-        self.assertEqual(offload_host.system_alerts(lambda command: missing)[0]["texts"], ["Gone"])
-        for name in offload_host.ALERT_PROCESSES: self.assertIn(f'"{name}"', offload_host.ALERTS_SCRIPT)
+        self.assertEqual(readiness.system_alerts(lambda command: missing)[0]["texts"], ["Gone"])
+        for name in readiness.ALERT_PROCESSES: self.assertIn(f'"{name}"', readiness.ALERTS_SCRIPT)
 
     def test_only_a_crash_report_is_dismissed_and_only_with_ignore_or_ok(self):
         self.assertEqual(crash_alerts.dismissal(CRASH), "Ignore")
@@ -222,20 +222,20 @@ class PlacementTests(HostTest):
     """Where an alert sits among the screen's windows, from the window list's order (#14)."""
 
     def test_an_alert_is_in_front_partly_or_fully_hidden_by_the_windows_before_it(self):
-        self.assertEqual(window_placement.placement(WARN, COVERED),
+        self.assertEqual(readiness.placement(WARN, COVERED),
                          {"state": "hidden", "coveredBy": ["Xcode", "Safari", "Mail", "Terminal", "Finder"]})
         # Two windows that only between them cover it hide it fully too.
         halves = [COVERED[2], COVERED[3], COVERED[-1]]
-        self.assertEqual(window_placement.placement(WARN, halves)["state"], "hidden")
-        self.assertEqual(window_placement.placement(WARN, [COVERED[4], COVERED[-1]]),
+        self.assertEqual(readiness.placement(WARN, halves)["state"], "hidden")
+        self.assertEqual(readiness.placement(WARN, [COVERED[4], COVERED[-1]]),
                          {"state": "partly", "coveredBy": ["Mail"]})
         # The menu bar and the Dock hide nothing, nor does a window that does not overlap it.
-        self.assertEqual(window_placement.placement(WARN, COVERED[:2] + [COVERED[7], COVERED[-1]]),
+        self.assertEqual(readiness.placement(WARN, COVERED[:2] + [COVERED[7], COVERED[-1]]),
                          {"state": "front", "coveredBy": []})
         # Not in the list, or no list: nothing is said.
-        self.assertIsNone(window_placement.placement(WARN, COVERED[:-1]))
-        self.assertIsNone(window_placement.placement(WARN, None))
-        self.assertEqual(window_placement.placed(None), "")
+        self.assertIsNone(readiness.placement(WARN, COVERED[:-1]))
+        self.assertIsNone(readiness.placement(WARN, None))
+        self.assertEqual(readiness.placed(None), "")
 
     def test_a_stop_says_where_the_alert_sits_and_the_window_list_is_read_without_names(self):
         self.host.order = COVERED
@@ -245,8 +245,8 @@ class PlacementTests(HostTest):
                       "seen there", message)
         self.host.order = [COVERED[-1]]
         self.assertIn("; it is in front of every other window", crash_alerts.stopping([WARN]))
-        self.assertNotIn("kCGWindowName", offload_host.ORDER_SCRIPT)
-        self.assertIn("CGWindowListCopyWindowInfo", offload_host.ORDER_SCRIPT)
+        self.assertNotIn("kCGWindowName", readiness.ORDER_SCRIPT)
+        self.assertIn("CGWindowListCopyWindowInfo", readiness.ORDER_SCRIPT)
 
     def test_a_window_list_that_cannot_be_read_still_stops_the_run_with_the_alert_named(self):
         for answer in (None, "", "not json", "{}", json.dumps(["not a window", {"app": "Finder"}])):
@@ -257,13 +257,13 @@ class PlacementTests(HostTest):
 
     def test_remote_foreground_reads_where_each_alert_sits(self):
         def answer(command, *rest, **options):
-            return json.dumps(COVERED) if command[-1] == offload_host.ORDER_SCRIPT else ""
-        with patch.object(offload_host, "system_alerts", return_value=[WARN]), \
-                patch.object(offload_host, "crash_dialog", return_value="basic"), \
-                patch.object(offload_host, "output", side_effect=answer):
-            found = offload_host.crash_dialogs()
-        self.assertEqual((found["alerts"], window_placement.windows(found["windows"])), ([WARN], COVERED))
-        said = ReportTests.report(self, {**found, "value": "basic", "record": None})
+            return json.dumps(COVERED) if command[-1] == readiness.ORDER_SCRIPT else ""
+        with patch.object(readiness, "system_alerts", return_value=[WARN]), \
+                patch.object(readiness, "crash_dialog", return_value="basic"), \
+                patch.object(readiness, "output", side_effect=answer):
+            found = readiness.crash_dialogs()
+        self.assertEqual((found["alerts"], readiness.windows(found["windows"])), ([WARN], COVERED))
+        said = "\n".join(readiness.alert_lines({**found, "value": "basic", "record": None}, False))
         self.assertIn("; it is fully hidden behind 5 windows: Xcode, Safari, Mail, Terminal, Finder, so it cannot be "
                       "seen there; a foreground run", said)
 
@@ -750,8 +750,16 @@ class LaneTests(HostTest):
 
 class ReportTests(unittest.TestCase):
     def report(self, crash, entry=None):
-        found = {"mac": "Worker-MacBook-Air", "problems": [], "entry": entry, "crashDialogs": crash}
-        with patch.object(remote, "ask", return_value=found), contextlib.redirect_stdout(StringIO()) as output:
+        """What qk remote foreground prints of a ready Mac on which crash is what readiness.crash_dialogs read."""
+        def ask(host, request, program=None):
+            if program is None: return {"mac": "Worker-MacBook-Air", "entry": entry}
+            with patch.object(readiness, "observations", return_value={"systemEventsAccessibility": True}), \
+                    patch.object(readiness, "settings", return_value={}), \
+                    patch.object(readiness, "judge", return_value=[]), \
+                    patch.object(readiness, "crash_dialogs", return_value=crash), \
+                    patch.object(readiness, "screen_capture_approvals", return_value=[]):
+                return json.loads(json.dumps(readiness.report(**request["foreground"])))
+        with patch.object(remote, "ask", ask), contextlib.redirect_stdout(StringIO()) as output:
             self.assertEqual(remote.foreground_report("worker"), 0)
         return output.getvalue()
 
@@ -781,8 +789,6 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("crash-report", self.report({"value": "none", "record": {"before": "basic"}, "alerts": []},
                                                      held))
         self.assertIn("cannot be read", self.report({"value": "basic", "record": None, "alerts": None}))
-        # Another Mac whose toolkit predates them says nothing of them.
-        self.assertNotIn("alert", self.report(None))
 
 
 if __name__ == "__main__":

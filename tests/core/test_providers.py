@@ -156,11 +156,11 @@ class Processes(Fixture):
         self.assertFalse(self.ran.exists(), "a decoy provider ran")
 
     def test_the_keychain_check_runs_the_toolkits_module(self):
+        (self.own / "readiness.py").write_text("print('{\"problems\": []}')\n")
         console = {"login": 1, "user": "pilot", "uid": os.getuid(), "state": "unlocked"}
         with patch.object(farm_restart, "console", return_value=console), \
                 patch.object(farm_restart, "check_return"), patch.object(farm_restart, "boot", return_value="boot"), \
                 patch.object(farm_restart.pwd, "getpwuid", return_value=type("User", (), {"pw_name": "pilot"})), \
-                patch.object(farm_restart.host, "foreground", return_value={"problems": []}), \
                 patch.object(farm_restart.host, "memory_level", return_value=1), \
                 patch.object(farm_restart.os, "getloadavg", return_value=(0, 0, 0)):
             found = farm_restart.ready({}, {"account": "pilot", "uid": os.getuid()})

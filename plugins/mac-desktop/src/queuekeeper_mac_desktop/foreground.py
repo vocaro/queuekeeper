@@ -127,7 +127,7 @@ def problems():
     """readiness.py's judgment of this Mac, as (problem, fix) pairs; none when it is ready."""
     # A core from before readiness.py observes and judges in one (offload_host.foreground_problems).
     older = getattr(offload_host, "foreground_problems", None)
-    found = older() if older else readiness.problems(offload_host.foreground_observations())
+    found = older() if older else readiness.problems()
     return [tuple(item) for item in found]
 
 

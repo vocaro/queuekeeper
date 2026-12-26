@@ -940,8 +940,7 @@ class RestartTests(FarmCase):
                 patch.object(farm_restart, "checkout_root", return_value=Path(os.environ["HEAVY_SLOT_DIR"]) / "checkouts"), \
                 patch.object(farm_restart, "LIMIT", 0), \
                 patch.object(farm_restart.subprocess, "run", return_value=SimpleNamespace(returncode=0,
-                    stdout=json.dumps({"keychain": {"status": "unlocked"}}))) as run, \
-                patch.object(offload_host, "foreground", return_value={"problems": []}), \
+                    stdout=json.dumps({"problems": [], "keychain": {"status": "unlocked"}}))) as run, \
                 patch.object(offload_host, "memory_level", return_value=1), \
                 patch.object(os, "getloadavg", return_value=(0.0, 0.0, 0.0)):
             expired = farm_restart.receiver(request)
@@ -966,7 +965,8 @@ class RestartTests(FarmCase):
             self.assertEqual(farm_restart.receiver(verify)["status"], "complete")
             self.assertFalse(offload_host.maintenance_pending())
             self.assertEqual(farm_restart.receiver(request)["status"], "complete")
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 3)
+            self.assertIn("readiness.py", run.call_args_list[1].args[0][1])
             self.assertIn("restart_check()", run.call_args.args[0][-1])
 
     def test_new_pause_during_maintenance_survives_verify(self):
