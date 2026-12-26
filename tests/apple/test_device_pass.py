@@ -10,9 +10,9 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401  (first: keeps every test out of the host's admission)
-from queuekeeper import budgets, cli, offload_host
+from queuekeeper import cli, offload_host
 from queuekeeper_apple import app_builds, core_device, device_notifications
-from queuekeeper_mobile import device_pass, devices
+from queuekeeper_mobile import device_lanes, device_pass, devices
 from test_support.devices import BANNER, Devicectl, PHONE, TABLET, Watches, approval, later, scratch
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
@@ -445,19 +445,19 @@ class Placement(unittest.TestCase):
         budgeted = {"budgetMinutes": 30, "timeout": 60}
         gate = {"command": ["true"], **budgeted}
         heavy = {"command": command, "resource": "heavy", "timeout": 60}
-        [warning] = budgets.doctor_warnings({"lanes": {"gate": gate, "device": heavy}})
+        [warning] = device_lanes.warnings(None, {"lanes": {"gate": gate, "device": heavy}})
         self.assertIn("device runs a device pass with no \"here\"", warning)
         # A lane that gives no resource, or light, is admitted and goes to another Mac first too (the owner,
         # 2026-11-07).
         for lane in ({"command": command}, {"command": command, "resource": "light"}):
-            [warning] = budgets.doctor_warnings({"lanes": {"gate": gate, "device": lane}})
+            [warning] = device_lanes.warnings(None, {"lanes": {"gate": gate, "device": lane}})
             self.assertIn("device runs a device pass with no \"here\"", warning)
         # The negative controls: a lane that says here, and a self lane, which runs where it starts.
-        self.assertEqual(budgets.doctor_warnings({"lanes": {"gate": gate, "device": {**heavy, "here": "a device"}}}), [])
-        self.assertEqual(budgets.doctor_warnings({"lanes": {"gate": gate, "device": {"command": command,
-                                                                                     "resource": "self"}}}), [])
+        self.assertEqual(device_lanes.warnings(None, {"lanes": {"gate": gate, "device": {**heavy, "here": "a device"}}}), [])
+        self.assertEqual(device_lanes.warnings(None, {"lanes": {"gate": gate, "device": {"command": command,
+                                                                                           "resource": "self"}}}), [])
         # A gate that runs a device pass takes a physical device, which makes it a release check.
-        warned = budgets.doctor_warnings({"lanes": {"gate": {**gate, "command": command}}})
+        warned = device_lanes.warnings(None, {"lanes": {"gate": {**gate, "command": command}}})
         self.assertTrue(any("gate takes a physical device" in warning for warning in warned), warned)
 
 
