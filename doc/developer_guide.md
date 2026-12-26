@@ -4561,15 +4561,16 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
 
 ### Foreground internals
 
-- **Readiness: observed by the core, judged by Mac desktop.** `offload_host.foreground_observations` reads what any
-  Mac can say of itself (the console's and this account's names, the front app, the accessibility, System Events and
-  screen-capture grants) and judges none of it. The Mac desktop plugin's `readiness.py` adds the desktop's own
-  settings (XCTest's automation mode, the VoiceOver welcome and the Dictation offer) and alone decides what is wrong
-  and what the owner has to change. It is one standard-library file that Python 3.9 runs, like the Apple plugin's
+- **Readiness: the lease from the core, the screen from Mac desktop.** The Mac desktop plugin's `readiness.py` reads
+  everything about a Mac's screen: the console's and this account's names, the front app, the accessibility, System
+  Events and screen-capture grants, the desktop's own settings (XCTest's automation mode, the VoiceOver welcome and
+  the Dictation offer), the system alerts and where each sits among the windows, the crash-report setting and the
+  direct screen-capture approvals. It alone decides what is wrong, what the owner has to change and how an alert is
+  described. It is one standard-library file that Python 3.9 runs, like the Apple plugin's
   `runtime_host.py`. This Mac imports it (`foreground.problems`). For another Mac, `qk remote foreground` asks
-  `offload_host.py` for the reading and the observations, then `remote.ask` with `program` sends `readiness.py` with
-  those observations to the same Mac, so both halves are the sending Mac's revision and the other Mac needs no
-  toolkit. The return check of `qk farm restart` runs it as a process there. The toolkit names the file
+  `offload_host.py` for the `mac-foreground` entry and the runs waiting for it, then `remote.ask` with `program` sends
+  `readiness.py` to the same Mac, saying whether a run holds its foreground, so both halves are the sending Mac's
+  revision and the other Mac needs no toolkit. The return check of `qk farm restart` runs it as a process there. The toolkit names the file
   (`providers.readiness_program`), never a project's plugins or configuration, so a project that loads no plugin is
   judged the same. An installation without the Mac desktop plugin has no rules: `qk remote foreground` then says
   readiness was not checked and exits 78, and the return check refuses; neither reports ready. A Mac desktop plugin

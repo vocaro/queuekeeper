@@ -73,7 +73,7 @@ import uuid
 import zlib
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
-from . import count_history, window_placement, toolchains, toolchain_plan, toolchain_safety, worktree_links
+from . import count_history, toolchains, toolchain_plan, toolchain_safety, worktree_links
 from . import placement
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
@@ -3775,22 +3775,12 @@ def offering_here(here, send):
                                         f"`{here}`") from None
 
 
-def local_network_prompt(dialogs):
-    """Whether the receiver reported the Local Network consent prompt, without guessing the requester."""
-    return any(alert.get("app") == "UserNotificationCenter"
-               and {"allow", "don't allow"} <= {button.casefold().replace("’", "'") for button in alert["buttons"]}
-               and any(re.search(r"\blocal networks?\b", words, re.IGNORECASE) for words in alert["texts"])
-               for alert in (dialogs or {}).get("alerts") or ())
-
-
-def readiness_problems(found, probe):
-    """The [problem, the owner's fix] pairs of found, offload_host.foreground's reading of a Mac, or None when they
-    cannot be judged here (providers.readiness_program). probe(program, request) runs the program on the Mac that was read and
-    returns its answer. A reading with no observations carries its problems already judged."""
-    observed = found.get("observations")
-    if observed is None: return found.get("problems", [])
+def foreground_readiness(probe, held=False):
+    """What the Mac desktop plugin's readiness program says of a Mac's screen (its report), or None when no such
+    program is here (providers.readiness_program). probe(program, request) runs the program on that Mac and returns
+    its answer; held says whether a run holds that Mac's foreground."""
     program = providers.readiness_program()
-    return None if program is None else probe(program, {"observations": observed})["problems"]
+    return None if program is None else probe(program, {"foreground": {"held": held}})
 
 
 # Said instead of readiness where no rules can judge it, so that nothing reads as ready.
@@ -3803,8 +3793,9 @@ def foreground_report(host, capture_runner=None):
     holds its foreground. A lease needing attended recovery is refused as it is by admission.
     A caller can also require an approval record, lapsed or not, for its exact stable capture runner."""
     found = ask(host, {"foreground": True})
-    problems = readiness_problems(found, lambda program, request: ask(host, request, program=program))
     entry = found.get("entry")
+    held = bool(entry) and entry.get("state") not in (None, "released")
+    screen = foreground_readiness(lambda program, request: ask(host, request, program=program), held)
     condition = found.get("condition")
     if condition is None:  # older replies identify a holder without checking its PID there
         condition = offload_host.reservation_condition(entry, lambda _pid, _start: "held")
@@ -3838,62 +3829,31 @@ def foreground_report(host, capture_runner=None):
         failed = (entry.get("automaticRecovery") or {}).get("failed")
         if failed: print(f"- its automatic recovery failed: {failed}")
         print(f"- only if it cannot, after checking what the run left, recover that Mac's lease with `{command}`")
-    dialogs = found.get("crashDialogs")
-    for line in crash_dialog_report(dialogs, entry): print(line)
-    if "captureApprovals" in found:  # another Mac whose toolkit predates them says nothing
-        for line in plugins.FOREGROUND.capture_lines(found["captureApprovals"]): print(line)
-    for problem, fix in problems or ():
-        print(f"- {problem}: {fix}")
-    if problems is None:
+    if screen is None:
         print(f"- {UNJUDGED}")
         return MISCONFIGURED
-    if problems:
+    for line in screen["alertLines"]: print(line)
+    for line in plugins.FOREGROUND.capture_lines(screen["captureApprovals"]): print(line)
+    for problem, fix in screen["problems"]:
+        print(f"- {problem}: {fix}")
+    if screen["problems"]:
         print(f"These are the owner's settings to change, on {called(host)}; "
               "foreground work there stops until they are.")
         return MISCONFIGURED
     if condition in ("orphan", "uncertain", "unknown"):
         return 2
     if capture_runner is not None:
-        problem = plugins.FOREGROUND.capture_runner_problem(found.get("captureApprovals"), capture_runner)
+        problem = plugins.FOREGROUND.capture_runner_problem(screen["captureApprovals"], capture_runner)
         if problem is not None:
             print(f"- {problem}")
             return MISCONFIGURED
-    if local_network_prompt(dialogs):
-        print("SSH setup is ready. A Local Network consent prompt blocks foreground work. "
+    if screen["blocked"]:
+        print(f"SSH setup is ready. {screen['blocked']}. "
               f"Have the owner review it on {called(host)} before trying again.")
         return 0
     print("Ready for foreground work started over SSH." if condition == "released" else
           "Configured for foreground work started over SSH. New runs wait for the holder to release it.")
     return 0
-
-
-def crash_dialog_report(found, entry):
-    """What `qk remote foreground` says of another Mac's crash-report dialogs and system alerts: a DialogType
-    left off with no run holding the foreground, and every alert over the screen (crash_alerts.py). Another Mac
-    whose toolkit predates them says nothing."""
-    if not found: return []
-    lines = []
-    held = bool(entry) and entry.get("state") not in (None, "released")
-    kept = found.get("record")
-    if kept is not None and not held:
-        before = kept.get("before") if "error" not in kept else None
-        lines.append(f"- a foreground run that no longer runs left crash-report dialogs off; the next queuekeeper command "
-                     f"there puts back com.apple.CrashReporter DialogType {before or 'unset'}"
-                     if "error" not in kept else f"- {kept['error']}")
-    elif found.get("value") == "none" and not held:
-        lines.append("- crash-report dialogs are off with no run going (com.apple.CrashReporter DialogType none), "
-                     "and no run left a value to put back: the owner keeps them on between runs, with "
-                     "`defaults delete com.apple.CrashReporter DialogType` there")
-    alerts = found.get("alerts")
-    if alerts is None:
-        lines.append("- its system alerts cannot be read (System Events needs accessibility)")
-    for alert in window_placement.place_alerts(alerts, found.get("windows")) or []:
-        x, y, width, height = alert["frame"]
-        lines.append(f"- a system alert is over the screen: {alert['app']}'s window at x {x}, y {y}, "
-                     f"{width}×{height}: {next(iter(alert['texts']), 'no text')!r}"
-                     f"{window_placement.placed(alert.get('placement'))}; a foreground run dismisses a "
-                     "crash report itself and stops, unmeasured, on any other")
-    return lines
 
 
 def formulae():

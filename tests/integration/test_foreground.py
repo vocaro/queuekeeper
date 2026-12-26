@@ -1159,6 +1159,10 @@ class DeadlineTests(unittest.TestCase):
         self.assertIn("--hold-reason", foreground.long_hold(foreground.MAX_HOLD + 1))
 
 
+# What readiness.report says of a Mac that lacks nothing.
+READY = {"problems": [], "alertLines": [], "blocked": None, "captureApprovals": []}
+
+
 class ReadinessTests(unittest.TestCase):
     def problems(self, console="user", trusted=True, capture=True, settings=None, system_events=True):
         settings = {"lsappinfo front": "ASN:0x0-0x2:", "lsappinfo info -only name ASN:0x0-0x2:": '"Safari" ASN',
@@ -1166,12 +1170,11 @@ class ReadinessTests(unittest.TestCase):
                     "defaults read com.apple.VoiceOverTraining doNotShowSplashScreen": "1",
                     "defaults read com.apple.HIToolbox AppleDictationAutoEnable": "0", **(settings or {})}
         user = type("User", (), {"pw_name": "user"})
-        with patch.object(offload_host, "console_user", return_value=console), \
-             patch.object(offload_host, "accessibility_trusted", return_value=trusted), \
-             patch.object(offload_host, "system_events_accessibility", return_value=system_events), \
-             patch.object(offload_host, "screen_capture_allowed", return_value=capture), \
-             patch.object(offload_host.pwd, "getpwuid", return_value=user), \
-             patch.object(offload_host, "output", side_effect=lambda command, *_: settings.get(" ".join(command))), \
+        with patch.object(readiness, "console_user", return_value=console), \
+             patch.object(readiness, "accessibility_trusted", return_value=trusted), \
+             patch.object(readiness, "system_events_accessibility", return_value=system_events), \
+             patch.object(readiness, "screen_capture_allowed", return_value=capture), \
+             patch.object(readiness.pwd, "getpwuid", return_value=user), \
              patch.object(readiness, "output", side_effect=lambda command: settings.get(" ".join(command))):
             return [problem for problem, _fix in foreground.problems()]
 
@@ -1206,23 +1209,29 @@ class ReadinessTests(unittest.TestCase):
         return {"user": "user", "consoleUser": "user", "frontApp": '"Safari" ASN', "accessibilityTrusted": True,
                 "systemEventsAccessibility": True, "screenCaptureAllowed": True, **changes}
 
-    def test_remote_foreground_has_the_other_mac_judge_what_it_observed_with_the_toolkits_probe(self):
-        asked = []
-        def ask(host, request, program=None):
-            asked.append((request, program))
-            if program is None:
-                return {"mac": "Second", "entry": None, "condition": "released",
-                        "observations": self.observed(consoleUser="other")}
-            settings = {"automationMode": "DOES NOT REQUIRE", "voiceOverSkipsWelcome": "1", "dictationOffer": "0"}
-            return {"problems": readiness.judge({**request["observations"], **settings})}
-        with patch.object(remote, "ask", ask), contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
-        self.assertEqual(asked[0], ({"foreground": True}, None))
-        self.assertEqual(asked[1], ({"observations": self.observed(consoleUser="other")}, Path(readiness.__file__)))
-        self.assertIn("- other is logged in on the screen, not user: log in as user", output.getvalue())
+    def test_remote_foreground_has_the_other_mac_read_and_judge_its_screen_with_the_toolkits_probe(self):
+        held = {"state": "reserved", "ownerChatID": "queuekeeper 7", "purpose": "P", "expectedReleaseBy": "later"}
+        settings = {"automationMode": "DOES NOT REQUIRE", "voiceOverSkipsWelcome": "1", "dictationOffer": "0"}
+        for entry, expected in ((None, False), ({"state": "released"}, False), ({"error": "unreadable"}, False), (held, True)):
+            asked = []
+            def ask(host, request, program=None):
+                asked.append((request, program))
+                if program is None: return {"mac": "Second", "entry": entry, "condition": "released"}
+                with patch.object(readiness, "observations", return_value=self.observed(consoleUser="other")), \
+                        patch.object(readiness, "settings", return_value=settings), \
+                        patch.object(readiness, "crash_dialogs", return_value={"value": None, "record": None,
+                                                                               "alerts": [], "windows": []}), \
+                        patch.object(readiness, "screen_capture_approvals", return_value=[]):
+                    return readiness.report(**request["foreground"])
+            with self.subTest(entry), patch.object(remote, "ask", ask), \
+                    contextlib.redirect_stdout(StringIO()) as output:
+                self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
+                self.assertEqual(asked, [({"foreground": True}, None),
+                                         ({"foreground": {"held": expected}}, Path(readiness.__file__))])
+                self.assertIn("- other is logged in on the screen, not user: log in as user", output.getvalue())
 
     def test_remote_foreground_without_the_probe_says_nothing_was_judged_rather_than_ready(self):
-        answer = {"mac": "Second", "entry": None, "condition": "released", "observations": self.observed()}
+        answer = {"mac": "Second", "entry": None, "condition": "released"}
         with patch.object(remote.providers, "readiness_program", return_value=None), \
                 patch.object(remote, "ask", return_value=answer), contextlib.redirect_stdout(StringIO()) as output:
             self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
@@ -1235,7 +1244,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_system_events_checks_only_its_own_accessibility_grant_in_a_read_only_database(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "TCC.db"
-        self.assertIsNone(offload_host.system_events_accessibility(path))
+        self.assertIsNone(readiness.system_events_accessibility(path))
         self.assertFalse(path.exists())
         with contextlib.closing(sqlite3.connect(path)) as database:
             database.execute("CREATE TABLE access (service TEXT, client TEXT, auth_value INTEGER)")
@@ -1243,32 +1252,32 @@ class ReadinessTests(unittest.TestCase):
                                  [("kTCCServiceAccessibility", "/usr/libexec/sshd-keygen-wrapper"),
                                   ("kTCCServiceAppleEvents", "com.apple.systemevents")])
             database.commit()
-            self.assertIs(offload_host.system_events_accessibility(path), False)
+            self.assertIs(readiness.system_events_accessibility(path), False)
             database.execute("INSERT INTO access VALUES ('kTCCServiceAccessibility', 'com.apple.systemevents', 0)")
             database.commit()
-            self.assertIs(offload_host.system_events_accessibility(path), False)
+            self.assertIs(readiness.system_events_accessibility(path), False)
             database.execute("UPDATE access SET auth_value = 2 WHERE service = 'kTCCServiceAccessibility' "
                              "AND client = 'com.apple.systemevents'")
             database.commit()
-            self.assertIs(offload_host.system_events_accessibility(path), True)
+            self.assertIs(readiness.system_events_accessibility(path), True)
             database.execute("DROP TABLE access")
             database.commit()
-            self.assertIsNone(offload_host.system_events_accessibility(path))
+            self.assertIsNone(readiness.system_events_accessibility(path))
 
-    def test_remote_foreground_only_queries_system_events_when_its_grant_is_confirmed(self):
+    def test_system_events_is_only_asked_for_alerts_when_its_grant_is_confirmed(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "missing"
         for grant in (None, False, True):
-            with self.subTest(grant), patch.object(offload_host, "system_events_accessibility", return_value=grant), \
-                    patch.object(offload_host, "foreground_observations", return_value={}) as observations, \
-                    patch.object(offload_host, "record_path", return_value=path), \
-                    patch.object(offload_host, "crash_dialog_record", return_value=path), \
-                    patch.object(offload_host, "crash_dialog", return_value="basic"), \
-                    patch.object(offload_host, "screen_capture_approvals", return_value=[]), \
-                    patch.object(offload_host, "system_alerts", return_value=[]) as alerts:
-                report = offload_host.foreground()
-            observations.assert_called_once_with(grant)
-            self.assertEqual(alerts.call_count, int(grant is True))
-            self.assertEqual(report["crashDialogs"]["alerts"], [] if grant is True else None)
+            with self.subTest(grant), \
+                    patch.object(readiness, "observations", return_value=self.observed(systemEventsAccessibility=grant)), \
+                    patch.object(readiness, "settings", return_value=dict.fromkeys(
+                        ("automationMode", "voiceOverSkipsWelcome", "dictationOffer"))), \
+                    patch.object(readiness, "crash_dialog_record", return_value=path), \
+                    patch.object(readiness, "crash_dialog", return_value="basic"), \
+                    patch.object(readiness, "screen_capture_approvals", return_value=[]), \
+                    patch.object(readiness, "system_alerts", return_value=[]) as alerts:
+                found = readiness.report(False)
+                self.assertEqual(alerts.call_count, int(grant is True))
+                self.assertEqual("cannot be read" in "".join(found["alertLines"]), grant is not True)
 
     def test_remote_foreground_reads_waiting_order_without_changing_the_record(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device-handoff.json"
@@ -1278,11 +1287,7 @@ class ReadinessTests(unittest.TestCase):
                                     "queues": {"mac-foreground": queue}}))
         before = path.read_bytes()
         with patch.object(offload_host, "record_path", return_value=path), \
-                patch.object(offload_host, "census", return_value={11: "started", 33: None, 44: "started"}), \
-                patch.object(offload_host, "system_events_accessibility", return_value=False), \
-                patch.object(offload_host, "foreground_observations", return_value={}), \
-                patch.object(offload_host, "crash_dialogs", return_value={}), \
-                patch.object(offload_host, "screen_capture_approvals", return_value=[]):
+                patch.object(offload_host, "census", return_value={11: "started", 33: None, 44: "started"}):
             report = offload_host.foreground()
         self.assertEqual(report["condition"], "released")
         self.assertEqual([(item["owner"], item["process"]) for item in report["waiters"]],
@@ -1290,9 +1295,9 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
 
     def test_eng_remote_foreground_reports_the_owner_fixes_and_the_holder(self):
-        answers = [{"mac": "Second", "problems": [["the screen is locked", "unlock it"]], "voiceover": True,
+        answers = [{**READY, "mac": "Second", "problems": [["the screen is locked", "unlock it"]],
                     "entry": None},
-                   {"mac": "Second", "problems": [], "entry": {"state": "reserved", "ownerChatID": "queuekeeper 7 on Second",
+                   {**READY, "mac": "Second", "entry": {"state": "reserved", "ownerChatID": "queuekeeper 7 on Second",
                                                                 "purpose": "P lane", "expectedReleaseBy": "later",
                                                                 "activeRun": True, "hostProcessIdentifier": 7,
                                                                 "hostProcessStart": "Tue Nov 17 08:00:00 2026"}}]
@@ -1306,7 +1311,7 @@ class ReadinessTests(unittest.TestCase):
             self.assertIn(words, output.getvalue())
 
     def test_remote_foreground_reports_waiting_order(self):
-        response = {"mac": "Second", "problems": [], "condition": "released", "entry": None,
+        response = {**READY, "mac": "Second", "condition": "released", "entry": None,
                     "waiters": [{"owner": "old", "purpose": "ad hoc", "joinedAt": "first", "process": "running"},
                                 {"owner": "new", "purpose": "lane", "joinedAt": "second", "process": "unknown"}]}
         with patch.object(remote, "ask", return_value=response), contextlib.redirect_stdout(StringIO()) as output:
@@ -1335,13 +1340,9 @@ class ReadinessTests(unittest.TestCase):
                 path.write_text(record)
                 with patch.object(offload_host, "record_path", return_value=path), \
                      patch.object(offload_host, "mac_name", return_value="Second"), \
-                     patch.object(offload_host, "system_events_accessibility", return_value=True), \
-                     patch.object(offload_host, "foreground_observations", return_value={}), \
-                     patch.object(offload_host, "crash_dialogs", return_value=None), \
-                     patch.object(offload_host, "screen_capture_approvals", return_value=[]), \
                      patch.object(offload_host, "census", return_value=processes) as census, \
                      patch.object(remote, "ask", side_effect=lambda _host, request, program=None:
-                                  {"problems": []} if program else offload_host.answer(request)), \
+                                  READY if program else offload_host.answer(request)), \
                      contextlib.redirect_stdout(StringIO()) as output:
                     self.assertEqual(remote.foreground_report("worker"), status)
                 said = output.getvalue()

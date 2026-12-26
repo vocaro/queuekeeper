@@ -67,7 +67,6 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import unquote, urlparse
 
 # Seconds between reports while every checkout is in use, and before waiting for one gives up.
 REPORT_SECONDS, CLAIM_TIMEOUT = 300, 5400
@@ -132,14 +131,6 @@ DEVICE = re.compile(r"[0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12}", re.IGNORECAS
 DEVICE_RECORD = "Library/Application Support/queuekeeper/device-handoff.json"
 DEFERRED = "physicalDevicesRecordedOn"
 PHYSICAL_DEVICE = "physicalDevice"
-# The setting that shows an app's "quit unexpectedly" alert, and where a foreground run that has it off
-# keeps its value from before the run, relative to the home (crash_alerts.py).
-CRASH_DIALOG = ("com.apple.CrashReporter", "DialogType")
-CRASH_DIALOG_RECORD = "Library/Application Support/queuekeeper/crash-dialog.json"
-# The processes whose windows are system alerts over a foreground run's windows: macOS's crash-report and
-# other user notification alerts, and the password, keychain and permission prompts that stay the owner's.
-ALERT_PROCESSES = ("UserNotificationCenter", "Problem Reporter", "CrashReporter", "SecurityAgent", "coreautha",
-                   "universalAccessAuthWarn", "CoreServicesUIAgent")
 # Legacy Apple records do not mark their physical devices.
 PHYSICAL = re.compile(r"[0-9A-F]{8}-[0-9A-F]{16}|[0-9A-F]{40}")
 # Where a Mac keeps its users' keychain files, relative to the home, and its login keychain's file there.
@@ -1380,202 +1371,6 @@ def console_user():
     except (OSError, KeyError): return None
 
 
-def accessibility_trusted():
-    """Whether this process, and with it the command that started it, is trusted for accessibility."""
-    try:
-        services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-        services.AXIsProcessTrusted.restype = ctypes.c_bool
-        return bool(services.AXIsProcessTrusted())
-    except (OSError, AttributeError):
-        return False
-
-
-def system_events_accessibility(path="/Library/Application Support/com.apple.TCC/TCC.db"):
-    """True when System Events may post events, False when the grant is missing, None when it cannot be read.
-    Read only its Accessibility entry. In particular, do not ask System Events to do anything."""
-    found = output(["/usr/bin/sqlite3", "-batch", "-init", "/dev/null", "-readonly", str(path),
-                    "SELECT DISTINCT auth_value FROM access WHERE service = 'kTCCServiceAccessibility' "
-                    "AND client = 'com.apple.systemevents'"])
-    if found == "2":
-        return True
-    if found in ("", "0"):
-        return False
-    return None
-
-
-def screen_capture_allowed():
-    """Whether this process, and with it the command that started it, may capture the screen, asked without a
-    prompt (CGPreflightScreenCaptureAccess)."""
-    try:
-        graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-        graphics.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
-        return bool(graphics.CGPreflightScreenCaptureAccess())
-    except (OSError, AttributeError):
-        return False
-
-
-def foreground_observations(system_events=...):
-    """What this Mac says of itself to a command started over SSH, for its foreground readiness, which the Mac
-    desktop plugin's readiness.py judges; None where a reading fails. It reads and changes nothing else: nothing
-    here prompts, activates or sends a key."""
-    front = output(["lsappinfo", "front"])
-    if system_events is ...:
-        system_events = system_events_accessibility()
-    return {"user": pwd.getpwuid(os.getuid()).pw_name, "consoleUser": console_user(),
-            "frontApp": output(["lsappinfo", "info", "-only", "name", front]) if front else None,
-            "accessibilityTrusted": accessibility_trusted(), "systemEventsAccessibility": system_events,
-            "screenCaptureAllowed": screen_capture_allowed()}
-
-
-CAPTURE_APPROVALS = "Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
-CAPTURE_RUNNERS = "Library/Application Support/queuekeeper/foreground-runners"
-# The programs a command started over SSH runs under: Remote Login's commands' own captures prompt for them.
-CAPTURE_SSH_HOSTS = ("/usr/libexec/sshd-keygen-wrapper", "/usr/libexec/sshd-session", "com.apple.sshd-session")
-
-
-def capture_approval_name(key):
-    """An approval's key as a path where it is a file URL, else as recorded."""
-    if key.startswith("file://"):
-        return unquote(urlparse(key).path).rstrip("/")
-    return key
-
-
-def screen_capture_approvals(home=None, path=None):
-    """macOS's direct screen-capture approvals that queuekeeper's runs depend on (capture_approvals.py): the stable
-    runner paths' and the SSH command host's, each as {"app", "allowed", "lapses"} with ISO 8601 UTC times,
-    soonest first; None when the record cannot be read, [] when it holds none of them. It reads the record and
-    nothing else, and never writes it."""
-    home = Path(home if home is not None else Path.home())
-    try:
-        entries = plistlib.loads(Path(path or home / CAPTURE_APPROVALS).read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException):
-        return None
-    runners = str(home / CAPTURE_RUNNERS) + "/"
-    found = []
-    for key, entry in entries.items() if isinstance(entries, dict) else ():
-        name = capture_approval_name(key)
-        if not isinstance(entry, dict) or not (name.startswith(runners) or name in CAPTURE_SSH_HOSTS):
-            continue
-        times = [entry.get(field) for field in ("kScreenCaptureApprovalLastAlerted", "kScreenCapturePrivacyHintDate")]
-        if not all(isinstance(value, datetime) for value in times):
-            continue
-        allowed, lapse = (value.replace(tzinfo=value.tzinfo or timezone.utc).astimezone(timezone.utc)
-                          .isoformat(timespec="seconds") for value in times)
-        found.append({"app": name, "allowed": allowed, "lapses": lapse})
-    return sorted(found, key=lambda item: item["lapses"])
-
-
-def crash_dialog(run=output):
-    """com.apple.CrashReporter's DialogType, or None when it is unset, macOS's default, which shows an app's
-    "quit unexpectedly" alert."""
-    return run(["defaults", "read", *CRASH_DIALOG])
-
-
-def crash_dialog_record():
-    """The file a foreground run keeps DialogType's value from before it in while the run has it off, as
-    crash_alerts.py writes it, which QUEUEKEEPER_CRASH_DIALOG_RECORD overrides for a test's."""
-    return Path(os.environ.get("QUEUEKEEPER_CRASH_DIALOG_RECORD")
-                or Path(pwd.getpwuid(os.getuid()).pw_dir) / CRASH_DIALOG_RECORD)
-
-
-# Both the alert listing and the crash-report press read a window's text in the same order.
-ALERT_TEXT_SCRIPT = """on joined(found)
-    set out to ""
-    repeat with item_ in found
-        try
-            set value_ to item_ as text
-            if value_ is not "" and value_ is not "missing value" then
-                set out to out & value_ & (ASCII character 31)
-            end if
-        end try
-    end repeat
-    return out
-end joined
-
-on alertText(window_)
-    set texts to ""
-    tell application "System Events"
-        try
-            set texts to my joined(value of static texts of window_)
-        end try
-        try
-            set texts to texts & my joined({name of window_})
-        end try
-    end tell
-    return texts
-end alertText
-"""
-
-# Lists each window of the processes that raise system alerts as one line: the process, the window's
-# x, y, width and height, its texts and its buttons, the last two separated by the unit separator.
-ALERTS_SCRIPT = ALERT_TEXT_SCRIPT + """\
-set out to ""
-tell application "System Events"
-    repeat with name_ in {%s}
-        if exists process (name_ as text) then
-            tell process (name_ as text)
-                repeat with window_ in windows
-                    set place to position of window_
-                    set extent to size of window_
-                    set texts to my alertText(window_)
-                    set labels to ""
-                    try
-                        set labels to my joined(name of buttons of window_)
-                    end try
-                    set out to out & (name_ as text) & tab & (item 1 of place) & tab & (item 2 of place) & tab & (item 1 of extent) & tab & (item 2 of extent) & tab & texts & tab & labels & linefeed
-                end repeat
-            end tell
-        end if
-    end repeat
-end tell
-return out""" % ", ".join(f'"{name}"' for name in ALERT_PROCESSES)
-
-
-def system_alerts(run=output):
-    """The windows of the processes that raise system alerts, each as {"app", "frame": [x, y, width, height],
-    "texts", "buttons"}, read through System Events, which needs accessibility; None when they cannot be read.
-    It reads and changes nothing else: nothing here presses, activates or sends a key."""
-    found = run(["osascript", "-e", ALERTS_SCRIPT])
-    if found is None: return None
-    alerts = []
-    for line in found.splitlines():
-        fields = line.split("\t")
-        if len(fields) != 7: continue
-        try: frame = [int(float(value)) for value in fields[1:5]]
-        except ValueError: continue
-        # A window with no extent covers nothing.
-        if not frame[2] or not frame[3]: continue
-        texts, labels = ([part for part in field.split("\x1f") if part and part != "missing value"]
-                         for field in fields[5:7])
-        alerts.append({"app": fields[0], "frame": frame, "texts": texts, "buttons": labels})
-    return alerts
-
-
-# On-screen windows front to back, by owner, layer and bounds alone, which needs no permission; read as
-# window_placement.windows (#14).
-ORDER_SCRIPT = """ObjC.import('CoreGraphics');
-var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(
-    $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID))) || [];
-JSON.stringify(list.filter(function (w) { return !(w.kCGWindowAlpha === 0); }).map(function (w) {
-  var b = w.kCGWindowBounds || {};
-  return {app: w.kCGWindowOwnerName, layer: w.kCGWindowLayer, frame: [b.X, b.Y, b.Width, b.Height]};
-}));"""
-
-
-ORDER = ["osascript", "-l", "JavaScript", "-e", ORDER_SCRIPT]
-
-
-def crash_dialogs(*, read_alerts=True):
-    """DialogType, the record a run that has it off keeps, and the system alerts on the screen, for
-    `qk remote foreground`."""
-    path = crash_dialog_record()
-    try: kept = json.loads(path.read_text())
-    except FileNotFoundError: kept = None
-    except (OSError, ValueError) as error: kept = {"error": f"{path} cannot be read: {error}"}
-    alerts = system_alerts() if read_alerts else None
-    return {"value": crash_dialog(), "record": kept, "alerts": alerts, "windows": alerts and output(ORDER)}
-
-
 def reservation_condition(entry, run_state):
     """released, held, active, orphan, uncertain or unknown, as admission and foreground readiness read it.
     run_state(pid, start) reads the recorded process on the Mac that owns the reservation."""
@@ -1597,8 +1392,8 @@ def foreground_run_state(pid, start):
 
 
 def foreground():
-    """The Mac's name, readiness observations and mac-foreground entry, for `qk remote foreground`.
-    VoiceOver is read under the lease only."""
+    """The Mac's name, its mac-foreground entry and the runs that wait for it, for `qk remote foreground`. The Mac
+    desktop plugin's readiness.py reads the screen itself."""
     try:
         record = device_record_whole()
         entries, queues = record["devices"], record.get("queues", {})
@@ -1615,13 +1410,7 @@ def foreground():
         listed = census([item["pid"] for item in queued]) if queued else {}
         waiters = [{**item, "process": process_state(item, listed)} for item in queued
                    if process_state(item, listed) != "ended"]
-    # VoiceOver may belong to the current holder. Even its baseline is read only after a
-    # run acquires the lease; on is a valid baseline, preserved by the foreground state guard.
-    system_events = system_events_accessibility()
-    return {"mac": mac_name(), "observations": foreground_observations(system_events),
-            "voiceoverManagedUnderLease": True,
-            "entry": entry, "condition": condition, "waiters": waiters, "crashDialogs": crash_dialogs(read_alerts=system_events is True),
-            "captureApprovals": screen_capture_approvals()}
+    return {"mac": mac_name(), "entry": entry, "condition": condition, "waiters": waiters}
 
 
 def python_crash_reports(directory=None, now=None):

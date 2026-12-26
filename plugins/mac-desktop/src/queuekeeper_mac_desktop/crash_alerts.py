@@ -24,9 +24,10 @@ import sys
 import threading
 import time
 
-from queuekeeper import lane_results, offload_host, resources, window_placement
+from . import readiness
+from queuekeeper import lane_results, offload_host, resources
 
-DOMAIN, KEY = offload_host.CRASH_DIALOG
+DOMAIN, KEY = readiness.CRASH_DIALOG
 OFF = "none"
 # Seconds between looks at the screen's system alerts while a run holds the foreground: the wait from one look's
 # end to the next one's start, not their cadence. An alert came about 1 s after its app's crash on another Mac,
@@ -37,7 +38,7 @@ WATCH = 2
 # Seconds after which a look asks System Events even when the window list shows no such window, in case a
 # process's window-list owner name differs from the name System Events knows it by.
 RECHECK = 30
-# The on-screen windows of the processes that raise system alerts (offload_host.ALERT_PROCESSES), each as its
+# The on-screen windows of the processes that raise system alerts (readiness.ALERT_PROCESSES), each as its
 # owner, layer and bounds, which CGWindowListCopyWindowInfo gives without any permission (#204); a crash report is
 # UserNotificationCenter's window at layer 8. Never a window's name.
 GLANCE_SCRIPT = """ObjC.import('CoreGraphics');
@@ -47,7 +48,7 @@ var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.k
 JSON.stringify(list.filter(function (w) { return names.indexOf(w.kCGWindowOwnerName) >= 0; }).map(function (w) {
   var b = w.kCGWindowBounds || {};
   return {app: w.kCGWindowOwnerName, layer: w.kCGWindowLayer, frame: [b.X, b.Y, b.Width, b.Height]};
-}));""" % json.dumps(list(offload_host.ALERT_PROCESSES))
+}));""" % json.dumps(list(readiness.ALERT_PROCESSES))
 # Failed or repeated presses allowed in one clearing. Successful dismissals that make progress have no limit.
 ATTEMPTS = 10
 # The buttons that dismiss a crash-report alert, in preference order. Reopen starts the app again and
@@ -98,7 +99,7 @@ def glance():
         except (KeyError, TypeError, ValueError):
             continue
         # A window with no extent covers nothing.
-        if app in offload_host.ALERT_PROCESSES and len(frame) == 4 and frame[2] and frame[3]:
+        if app in readiness.ALERT_PROCESSES and len(frame) == 4 and frame[2] and frame[3]:
             windows.append({"app": app, "layer": layer, "frame": frame})
     return windows
 
@@ -111,7 +112,7 @@ def press(alert, button):
     if "\0" in expected:
         return False
     x, y, width, height = alert["frame"]
-    script = offload_host.ALERT_TEXT_SCRIPT + f"""\
+    script = readiness.ALERT_TEXT_SCRIPT + f"""\
 set expectedText to system attribute "{PRESS_TEXT}"
 tell application "System Events" to tell process "{alert['app']}"
     repeat with window_ in windows
@@ -136,7 +137,7 @@ def describe(alert):
     x, y, width, height = alert["frame"]
     said = next(iter(alert["texts"]), "no text")
     return (f"{alert['app']}'s window at x {x}, y {y}, {width}×{height}: {said!r}"
-            f"{window_placement.placed(alert.get('placement'))}")
+            f"{readiness.placed(alert.get('placement'))}")
 
 
 def owners(alert):
@@ -156,7 +157,7 @@ def clear(said, windows=None, pressed=None):
     """Dismiss the screen's crash-report alerts, one at a time, saying each and telling pressed, when given, of
     each as its press returns; (cleared, left), left being the system alerts still there, or None when they cannot
     be read."""
-    windows = windows or (lambda: offload_host.system_alerts(run))
+    windows = windows or (lambda: readiness.system_alerts(run))
     cleared, missed, counts = [], [], {}
     attempts = 0
     while attempts < ATTEMPTS:
@@ -203,7 +204,7 @@ def stamp(when):
 def stopping(left):
     """Why left, the system alerts queuekeeper could not clear, stop a run, with where each sits among the
     screen's windows, so that the owner finds one hidden behind others (#14)."""
-    left = window_placement.place_alerts(left, run(offload_host.ORDER))
+    left = readiness.place_alerts(left, run(readiness.ORDER))
     prompts = [alert for alert in left if owners(alert)]
     others = [alert for alert in left if not owners(alert)]
     reasons = []
@@ -218,7 +219,7 @@ def stopping(left):
 
 
 def record_path():
-    return offload_host.crash_dialog_record()
+    return readiness.crash_dialog_record()
 
 
 def restore(kept, said):
@@ -226,7 +227,7 @@ def restore(kept, said):
     before = kept.get("before")
     # The value read back decides: deleting a key already gone fails, as it did on 2026-11-03.
     change(before)
-    if offload_host.crash_dialog(run) == before:
+    if readiness.crash_dialog(run) == before:
         record_path().unlink(missing_ok=True)
         said(f"queuekeeper: put back crash-report dialogs: {DOMAIN} {KEY} is {before or 'unset'} again")
         return True
@@ -279,7 +280,7 @@ class Run:
     def listed(self, started):
         """The screen's system alerts, each first seen, however many looks it then stands, at the start of the
         first look that listed it."""
-        alerts = (self.windows or (lambda: offload_host.system_alerts(run)))()
+        alerts = (self.windows or (lambda: readiness.system_alerts(run)))()
         with self.lock:
             for alert in alerts or []: self.seen.setdefault(key(alert), started)
         return alerts
@@ -386,7 +387,7 @@ def guarded(purpose, *, said=None, receipt=None, windows=None, watch=None, apps=
     said = said or (lambda text: print(text, file=sys.stderr, flush=True))
     watch = WATCH if watch is None else watch
     recover(said)
-    before = offload_host.crash_dialog(run)
+    before = readiness.crash_dialog(run)
     path = record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     # The record first, so that a run that dies after the change leaves what puts it back.

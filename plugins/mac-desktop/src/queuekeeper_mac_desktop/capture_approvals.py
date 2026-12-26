@@ -20,7 +20,7 @@ import shutil
 import subprocess
 
 # Another Mac reads them with its system Python, before the toolkit is checked out there.
-from queuekeeper.offload_host import CAPTURE_RUNNERS as RUNNERS, screen_capture_approvals as lapses
+from .readiness import CAPTURE_RUNNERS as RUNNERS, screen_capture_approvals as lapses
 
 
 def stable_runner_path(project, bundle, home=None):

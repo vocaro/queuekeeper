@@ -22,7 +22,7 @@ import re
 import sys
 import time
 
-from . import crash_alerts, foreground, reservations
+from . import crash_alerts, foreground, readiness, reservations
 from queuekeeper import lane_results, offload_host
 
 # The process whose windows these are, by its executable, which the window list's owner name (on macOS 27.2,
@@ -40,7 +40,7 @@ STEP = 0.5
 ROUNDS = 3
 # What the toolkit reads and changes on the Mac, through this alone, so that tests replace it (host_isolation).
 run = offload_host.output
-trusted = offload_host.accessibility_trusted
+trusted = readiness.accessibility_trusted
 
 # The on-screen windows, each as its number, owner process, layer, alpha and bounds, and never its name, which
 # can hold what a notification says. CGWindowListCopyWindowInfo needs no permission for these.

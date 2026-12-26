@@ -15,8 +15,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401  Keeps every test out of the host's heavy-work admission.
 from host_isolation import stretched
-from queuekeeper import offload_host, remote
-from queuekeeper_mac_desktop import capture_approvals
+from queuekeeper import remote
+from queuekeeper_mac_desktop import capture_approvals, readiness
 
 RUNNER = "AppForegroundTests-Runner.app"
 
@@ -101,36 +101,36 @@ class LapseTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        self.record = self.home / offload_host.CAPTURE_APPROVALS
+        self.record = self.home / readiness.CAPTURE_APPROVALS
         self.record.parent.mkdir(parents=True)
-        stable = (self.home / offload_host.CAPTURE_RUNNERS / "App" / RUNNER).as_uri() + "/"
+        stable = (self.home / readiness.CAPTURE_RUNNERS / "App" / RUNNER).as_uri() + "/"
         self.entries = {
             stable: approval(datetime(2026, 11, 7, 2, 46, 41), datetime(2026, 12, 7, 2, 46, 41)),
             "/usr/libexec/sshd-keygen-wrapper": approval(datetime(2026, 10, 30, 18, 36), datetime(2026, 11, 29, 18, 36)),
             # Negative controls: a checkout slot's old runner, another app, and a malformed entry.
             "file:///Users/x/checkouts/App/0/.build/Debug/" + RUNNER + "/": approval(datetime(2026, 10, 1), datetime(2026, 10, 31)),
             "com.example.other": approval(datetime(2026, 10, 1), datetime(2026, 10, 31)),
-            (self.home / offload_host.CAPTURE_RUNNERS / "Bad" / RUNNER).as_uri() + "/": {"kScreenCapturePrivacyHintDate": "soon"}}
+            (self.home / readiness.CAPTURE_RUNNERS / "Bad" / RUNNER).as_uri() + "/": {"kScreenCapturePrivacyHintDate": "soon"}}
 
     def write(self, value):
         self.record.write_bytes(plistlib.dumps(value))
 
     def test_lists_only_the_stable_runners_and_the_ssh_host_soonest_first(self):
         self.write(self.entries)
-        found = offload_host.screen_capture_approvals(home=self.home)
+        found = readiness.screen_capture_approvals(home=self.home)
         self.assertEqual(found, [
             {"app": "/usr/libexec/sshd-keygen-wrapper", "allowed": "2026-10-30T18:36:00+00:00",
              "lapses": "2026-11-29T18:36:00+00:00"},
-            {"app": str(self.home / offload_host.CAPTURE_RUNNERS / "App" / RUNNER), "allowed": "2026-11-07T02:46:41+00:00",
+            {"app": str(self.home / readiness.CAPTURE_RUNNERS / "App" / RUNNER), "allowed": "2026-11-07T02:46:41+00:00",
              "lapses": "2026-12-07T02:46:41+00:00"}])
-        self.assertIs(capture_approvals.lapses, offload_host.screen_capture_approvals)
+        self.assertIs(capture_approvals.lapses, readiness.screen_capture_approvals)
 
     def test_an_unreadable_record_is_none_and_an_unrelated_one_empty(self):
-        self.assertIsNone(offload_host.screen_capture_approvals(home=self.home))
+        self.assertIsNone(readiness.screen_capture_approvals(home=self.home))
         self.record.write_text("not a plist")
-        self.assertIsNone(offload_host.screen_capture_approvals(home=self.home))
+        self.assertIsNone(readiness.screen_capture_approvals(home=self.home))
         self.write({"com.example.other": self.entries["com.example.other"]})
-        self.assertEqual(offload_host.screen_capture_approvals(home=self.home), [])
+        self.assertEqual(readiness.screen_capture_approvals(home=self.home), [])
 
     def test_report_says_lapsed_or_lapses_and_when_it_cannot_read(self):
         found = [{"app": "/usr/libexec/sshd-keygen-wrapper", "allowed": "2026-10-30T18:36:00+00:00",
@@ -145,7 +145,7 @@ class LapseTests(unittest.TestCase):
 
     def test_remote_foreground_preflight_checks_only_the_requested_stable_runner(self):
         self.write(self.entries)
-        found = offload_host.screen_capture_approvals(home=self.home)
+        found = readiness.screen_capture_approvals(home=self.home)
         runner = str(capture_approvals.stable_runner_path("App", RUNNER, self.home))
         other_runner = str(capture_approvals.stable_runner_path("Another", RUNNER, self.home))
         before = datetime(2026, 11, 10, tzinfo=timezone.utc)
@@ -160,14 +160,15 @@ class LapseTests(unittest.TestCase):
             (None, runner, before, remote.MISCONFIGURED, "cannot read the direct screen-capture approval"),
         )
         for records, path, now, status, message in cases:
-            answer = {"mac": "Second", "problems": [], "entry": None, "captureApprovals": records}
+            answer = {"mac": "Second", "problems": [], "entry": None, "alertLines": [], "blocked": None,
+                      "captureApprovals": records}
             with self.subTest(path=path, date=now, records=records is not None), \
                  patch.object(remote, "ask", return_value=answer) as ask, \
                  patch.object(capture_approvals, "datetime", wraps=datetime) as clock, \
                  contextlib.redirect_stdout(StringIO()) as output:
                 clock.now.return_value = now
                 self.assertEqual(remote.foreground_report("worker", path), status)
-            ask.assert_called_once_with("worker", {"foreground": True})
+            self.assertEqual(ask.call_args_list[0].args, ("worker", {"foreground": True}))
             self.assertIn(message, output.getvalue())
 
     def test_cli_preflight_blocks_remote_run_before_its_build(self):
@@ -215,7 +216,7 @@ with patch.object(remote, "ask", return_value=json.loads(Path(reply).read_text()
         for lapse in (None, before, after):
             with self.subTest(lapse=lapse):
                 approvals = [] if lapse is None else [{"app": runner, "allowed": before, "lapses": lapse}]
-                reply.write_text(json.dumps({"mac": "Fake", "problems": [], "entry": None,
+                reply.write_text(json.dumps({"mac": "Fake", "problems": [], "entry": None, "alertLines": [], "blocked": None,
                                              "captureApprovals": approvals}))
                 result = subprocess.run(
                     ["/bin/sh", "-c", command, "preflight", sys.executable, str(harness), str(launcher), str(reply),
@@ -230,13 +231,14 @@ with patch.object(remote, "ask", return_value=json.loads(Path(reply).read_text()
     def test_eng_remote_foreground_lists_them_without_changing_its_verdict(self):
         found = [{"app": "/usr/libexec/sshd-keygen-wrapper", "allowed": "2026-10-30T18:36:00+00:00",
                   "lapses": "2026-11-29T18:36:00+00:00"}]
-        for answer in [{"mac": "Second", "problems": [], "entry": None, "captureApprovals": found},
-                       {"mac": "Second", "problems": [], "entry": None}]:  # an older other Mac says nothing
-            with self.subTest(keys=sorted(answer)), patch.object(remote, "ask", return_value=answer), \
+        for approvals in (found, []):
+            answer = {"mac": "Second", "problems": [], "entry": None, "alertLines": [], "blocked": None,
+                      "captureApprovals": approvals}
+            with self.subTest(approvals), patch.object(remote, "ask", return_value=answer), \
                  contextlib.redirect_stdout(StringIO()) as output:
                 self.assertEqual(remote.foreground_report("worker"), 0)
             self.assertEqual("direct screen-capture approval for /usr/libexec/sshd-keygen-wrapper" in output.getvalue(),
-                             "captureApprovals" in answer)
+                             bool(approvals))
 
 
 if __name__ == "__main__":
