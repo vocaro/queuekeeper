@@ -423,13 +423,17 @@ qk pr check 42
   Without a number it checks the current branch's pull request.
 - **What it runs.** Each lane runs as `qk run LANE` in that checkout, so it waits for admission
   and goes to whichever Mac has room. The default is `gate`; name others with `--lane LANE`,
-  repeated.
+  repeated. No Git hook runs while the merge is prepared, so a lane must do itself any setup that a
+  hook such as `post-checkout` does in your own checkouts.
 - **What it posts.** On the pull request's head commit, a commit status named `queuekeeper/LANE`
   for each lane: `pending` when it starts, then `success` or `failure`. A head that conflicts with
-  its base fails without running. A run with no verdict, such as an unmeasured one, stays
-  `pending`, never `success`; run the check again.
+  its base fails without running. A lane that requires a [clean user or VM](#requiring-a-clean-user-or-vm)
+  ends the check with exit 78 before the merge's files are written, and posts nothing. A merge that
+  Git cannot prepare for any other reason posts `error`, and the check prints Git's reason. A run with
+  no verdict, such as an unmeasured one, stays `pending`, never `success`; run the check again.
 - **Exit status.** 0 when every lane passed, 1 when one failed or the check could not start,
-  and 75 when a lane gave no verdict or the same pull request is being checked already.
+  75 when a lane gave no verdict or the same pull request is being checked already, and 78 when a
+  lane requires isolation.
 
 To make GitHub wait for it, add `queuekeeper/gate` (or each `queuekeeper/LANE`) as a required
 status check in the branch's ruleset.

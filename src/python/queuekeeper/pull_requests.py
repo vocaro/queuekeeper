@@ -9,12 +9,15 @@ the owner's Macs, not a hosted runner, run its checks. This command is that chec
 - It asks `gh` for the pull request (the current branch's when no number is given): its head commit and its base.
 - It fetches both and merges the head into the base in a checkout of its own under the repository's Git directory,
   kept per pull request so that its builds stay warm. What lands is that merge, so that is what the lanes test.
+- No Git hook runs while it does so, and a lane's isolation requirement is decided before the merge's files are
+  written to that checkout.
 - Each lane runs as `qk run LANE` in that checkout, so it takes admission and placement as any lane does, with the
   merged tree's own queuekeeper.json, as the merge queue runs a batch's.
 - Before each lane it posts `pending` on the head commit under the context `queuekeeper/LANE`, and after it `success`
   or `failure`. A run with no verdict, such as an unmeasured one or one the Mac had no room for, leaves the status
   pending, never success, so a required check holds the merge until a run gives a verdict.
-- A head that conflicts with its base fails every lane's status, since nothing that would land can be tested.
+- A head that conflicts with its base fails every lane's status, since nothing that would land can be tested. A merge
+  that Git cannot prepare for another reason posts `error`.
 
 Statuses are posted on the commit tested, so a push after the check started leaves the new head with no status of
 this run's. The kept checkout of a pull request that is merged or closed is removed at the next check (dispose). Each pull request's check runs once at a time: a second run while one runs exits 75, as a held command
@@ -68,7 +71,13 @@ def run(command, directory, env=None):
 
 
 def git(directory, *words, env=None):
-    return run(["git", "-C", str(directory), *words], directory, env)
+    """run's answer for Git in directory, with every hook off: those of core.hooksPath, those that the configuration
+    defines as hook.NAME.command (Git 2.54), and the file system monitor. A relative path in any of them names a file of
+    the tree checked out, so a pull request's own copy would run here, before admission and isolation."""
+    off = ["core.hooksPath=/dev/null", "core.fsmonitor=false"]
+    named = run(["git", "-C", str(directory), "config", "--name-only", "--get-regexp", r"^hook\..*\.command$"], directory)[1]
+    off += [key.removesuffix("command") + "enabled=false" for key in dict.fromkeys(named.splitlines())]
+    return run(["git", *(word for setting in off for word in ("-c", setting)), "-C", str(directory), *words], directory, env)
 
 
 def pull_request(root, number):
@@ -89,6 +98,14 @@ class NotApproved(ValueError):
     def __init__(self, why, unsure=False):
         super().__init__(why)
         self.unsure = unsure
+
+
+class Unmergeable(ValueError):
+    """Git could not make or check out a pull request's merge, for a reason other than a conflict. status is Git's."""
+
+    def __init__(self, why, status):
+        super().__init__(why)
+        self.status = status
 
 
 class AlreadyMerged(ValueError):
@@ -347,12 +364,12 @@ def common_dir(root):
     return Path(out)
 
 
-def checkout_for(root, number):
-    """The checkout kept for pull request number, made on first use."""
+def checkout_for(root, number, base):
+    """The checkout kept for pull request number, made on first use at origin's base: root's own HEAD may be the pull
+    request's branch."""
     path = common_dir(root) / FOLDER / str(number)
     if not (path / ".git").exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        status, _, err = git(root, "worktree", "add", "-q", "--detach", str(path), "HEAD")
+        status, _, err = git(root, "worktree", "add", "-q", "--detach", str(path), f"origin/{base}")
         if status: raise ValueError(f"could not make the pull request's checkout at {path}: {err}")
     return path
 
@@ -393,9 +410,8 @@ def dispose(root, keep=None, say=say):
     return removed
 
 
-def merged(root, checkout, request):
-    """The merge of the pull request's head into its base, checked out in checkout: (commit, None), or (None, why
-    it conflicts). Raises ValueError when the commits cannot be fetched."""
+def fetch(root, request):
+    """Fetch the pull request's base and head from origin, or raise ValueError saying why not."""
     base, head, number = request["baseRefName"], request["headRefOid"], request["number"]
     status, _, err = git(root, "fetch", "-q", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}",
                          f"refs/pull/{number}/head")
@@ -403,17 +419,27 @@ def merged(root, checkout, request):
     if git(root, "cat-file", "-e", f"{head}^{{commit}}")[0]:
         raise ValueError(f"origin has no commit {head[:12]}, the pull request's head: it was pushed over since gh "
                          "was asked, so check again")
+
+
+def merged(checkout, request):
+    """The merge of the pull request's head into its base, both fetched: (commit, None), or (None, why it conflicts).
+    Only the base is checked out in checkout: Git works the merge out as objects, so that isolation can be decided from
+    the merge's data before its files are written there. Raises Unmergeable when Git cannot merge them."""
+    base, head, number = request["baseRefName"], request["headRefOid"], request["number"]
     for words in (("reset", "-q", "--hard"), ("clean", "-fdq"), ("checkout", "-q", "--detach", f"origin/{base}")):
         status, _, err = git(checkout, *words)
         if status: raise ValueError(f"could not prepare {checkout}: git {words[0]}: {err}")
-    status, out, err = git(checkout, "merge", "-q", "--no-ff", "--no-edit", "-m",
-                           f"Merge pull request #{number} for qk pr check", head, env=IDENTITY)
-    if status:
-        files = git(checkout, "diff", "--name-only", "--diff-filter=U")[1].split()
-        git(checkout, "merge", "--abort")
+    # In checkout, so that the base's .gitattributes choose how files merge, as they do for git merge.
+    status, out, err = git(checkout, "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", head)
+    tree, *files = out.splitlines() or [""]
+    if status == 1 and tree:
         where = f" in {', '.join(files[:5])}{' and more' if len(files) > 5 else ''}" if files else ""
         return None, f"pull request {number} conflicts with {base}{where}: rebase its branch onto {base} and push it"
-    return git(checkout, "rev-parse", "HEAD")[1], None
+    if not status:
+        status, commit, err = git(checkout, "commit-tree", tree, "-p", "HEAD", "-p", head, "-m",
+                                  f"Merge pull request #{number} for qk pr check", env=IDENTITY)
+        if not status: return commit, None
+    raise Unmergeable(f"could not merge pull request {number} into {base}: {err or f'exit {status}'}", status)
 
 
 def run_lane(checkout, lane):
@@ -457,22 +483,43 @@ def check(root, number, named, *, start_project=None):
         return 0
     dispose(root, keep=number)
     context = check_context(root)
-    checkout = checkout_for(root, number)
-    with open(checkout.parent / f"{number}.lock", "w") as lock:
+    selected, base = named or ["gate"], request["baseRefName"]
+    folder = common_dir(root) / FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / f"{number}.lock", "w") as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print(f"qk pr check: pull request {number} is being checked already; wait for that run", file=sys.stderr)
             return WAITING
-        say(f"pull request {number} ({request.get('url') or 'no URL'}): head {head[:12]} into {request['baseRefName']}")
-        commit, conflict = merged(root, checkout, request)
-        if conflict:
-            for lane in named or ["gate"]: post(root, head, lane, "failure", context=context, description=conflict)
-            say(conflict)
-            return FAILED
-        say(f"testing the merge {commit[:12]} in {checkout}")
+        say(f"pull request {number} ({request.get('url') or 'no URL'}): head {head[:12]} into {base}")
+        fetch(root, request)
         from .merge_queue import isolation_data
-        protected = isolation_data(root, "refs/remotes/origin/" + request["baseRefName"])
-        isolation.check(isolation.working_tree(checkout), named or ["gate"], isolation.operator(root), protected=protected)
+        policy, protected = isolation.operator(root), isolation_data(root, f"refs/remotes/origin/{base}")
+        # What the base or this Mac's operator requires is decided before the kept checkout is touched, since it may
+        # still hold an earlier check's merge; what the pull request adds, before the merge's files are written. Git
+        # can run a file of the tree there, through a filter that its configuration names by a relative path.
+        isolation.check(protected, selected, policy, protected=protected)
+        checkout = checkout_for(root, number, base)
+        try:
+            commit, conflict = merged(checkout, request)
+            if conflict:
+                for lane in selected: post(root, head, lane, "failure", context=context, description=conflict)
+                say(conflict)
+                return FAILED
+            isolation.check(isolation_data(root, commit), selected, policy, protected=protected)
+            say(f"testing the merge {commit[:12]} in {checkout}")
+            status, _, err = git(checkout, "checkout", "-q", "--detach", commit)
+            if status:
+                raise Unmergeable(f"could not check the merge out in {checkout}: {err or f'exit {status}'}", status)
+        except Unmergeable as error:
+            # A status, so that the launcher's look does not try this head again every time. Git's own words may name
+            # folders of this Mac, so they are only printed here.
+            for lane in selected:
+                post(root, head, lane, "error", context=context, description=f"Git could not prepare the merge with "
+                     f"{base} (exit {error.status}): run qk pr check {number} to see why")
+            raise
+        # Again on the file that the lanes will read, which a link or a filter can make differ from the commit's data.
+        isolation.check(isolation.working_tree(checkout), selected, policy, protected=protected)
         if start_project: start_project()
         lanes = lanes_of(checkout, named)
         worst = 0

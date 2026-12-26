@@ -185,6 +185,162 @@ class PullRequestCheck(unittest.TestCase):
             / pull_requests.FOLDER / "7"
         self.assertEqual(self.git(checkout, "status", "--porcelain"), "")
 
+    HOOKS = ("post-checkout", "post-index-change", "reference-transaction", "pre-merge-commit", "prepare-commit-msg",
+             "commit-msg", "post-merge", "post-commit")
+
+    def tracked_hooks(self):
+        """Give the pull request hooks of its own, in the folder a relative core.hooksPath names, and return the file
+        that each writes its name to when it runs."""
+        ran = self.root / "hooks-ran"
+        self.git(self.project, "config", "core.hooksPath", "hooks")
+        (self.project / "hooks").mkdir()
+        for name in self.HOOKS:
+            host_isolation.executable(self.project / "hooks" / name, f"#!/bin/sh\necho {name} >> '{ran}'\n")
+        self.git(self.project, "add", "-A")
+        self.git(self.project, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "Hooks")
+        self.head = self.git(self.project, "rev-parse", "HEAD")
+        self.git(self.project, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", f"{self.head}:refs/pull/7/head")
+        self.pull_request()
+        ran.unlink(missing_ok=True)
+        return ran
+
+    def on_main(self, name, text):
+        """Commit and push a file on main, running no hook, and return to the pull request's branch."""
+        quiet = ("-c", "core.hooksPath=/dev/null")
+        self.git(self.project, *quiet, "checkout", "-q", "main")
+        self.write(name, text)
+        self.git(self.project, *quiet, "add", "-A")
+        self.git(self.project, *quiet, "commit", "-q", "-m", f"Change {name}")
+        self.git(self.project, *quiet, "push", "-q", "origin", "main")
+        self.git(self.project, *quiet, "checkout", "-q", "feature")
+
+    def kept(self):
+        return Path(self.git(self.project, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / pull_requests.FOLDER / "7"
+
+    def test_preparing_the_merge_runs_no_hook_of_the_pull_request(self):
+        ran = self.tracked_hooks()
+        # The second check starts from the first one's merge, which holds the hooks already.
+        for _ in range(2):
+            with self.lane(0): status, said = self.qk("7")
+            self.assertEqual(status, 0, said)
+            self.assertIn("hooks", self.ran[-1][1])
+            self.assertFalse(ran.exists(), ran.exists() and ran.read_text())
+
+    def test_a_conflicting_head_runs_no_hook_and_leaves_none_of_its_files(self):
+        ran = self.tracked_hooks()
+        self.on_main("feature", "main's own\n")
+        with self.lane(): status, said = self.qk("7")
+        self.assertEqual(status, 1, said)
+        self.assertIn("conflicts with main in feature:", said)
+        self.assertFalse(ran.exists(), ran.exists() and ran.read_text())
+        self.assertFalse((self.kept() / "hooks").exists())
+
+    def test_isolation_is_decided_before_any_file_of_the_pull_request_is_written(self):
+        """Whether main, the pull request or this Mac's operator requires it: a filter that the checkout's Git
+        configuration names by a relative path would otherwise run the pull request's copy."""
+        plain = json.loads((self.project / "queuekeeper.json").read_text())
+        required = json.loads(json.dumps(plain))
+        requirement = {"kind": "clean-vm", "profile": "cli-v1"}
+        required["lanes"]["gate"]["isolation"] = requirement
+        ran = self.tracked_hooks()
+
+        def refused():
+            for _ in range(2):
+                with self.lane(): status, said = self.qk("7")
+                self.assertEqual(status, 78, said)
+                self.assertIn("Nothing ran", said)
+                self.assertFalse(ran.exists(), ran.exists() and ran.read_text())
+                self.assertEqual({name for name in ("feature", "hooks") if (self.kept() / name).exists()}, set())
+                self.assertEqual(self.posted(), [])
+        with self.subTest("operator"):
+            policy = {"gate": pull_requests.isolation.requirement("gate", requirement)}
+            with patch.object(pull_requests.isolation, "operator", return_value=policy): refused()
+        with self.subTest("pull request"):
+            before = self.head
+            self.write("queuekeeper.json", json.dumps(required))
+            self.git(self.project, "-c", "core.hooksPath=/dev/null", "commit", "-qam", "Require a fresh guest")
+            self.head = self.git(self.project, "rev-parse", "HEAD")
+            self.git(self.project, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", f"{self.head}:refs/pull/7/head")
+            self.pull_request()
+            ran.unlink(missing_ok=True)
+            refused()
+            self.git(self.project, "-c", "core.hooksPath=/dev/null", "reset", "-q", "--hard", before)
+            self.git(self.project, "-c", "core.hooksPath=/dev/null", "push", "-q", "-f", "origin", f"{before}:refs/pull/7/head")
+            self.head = before
+            self.pull_request()
+        with self.subTest("main"):
+            self.on_main("queuekeeper.json", json.dumps(required))
+            ran.unlink(missing_ok=True)
+            refused()
+
+    def test_a_merge_git_cannot_attempt_is_not_called_a_conflict(self):
+        real = pull_requests.git
+
+        def broken(directory, *words, env=None):
+            return (128, "", "fatal: out of memory") if words[0] == "merge-tree" else real(directory, *words, env=env)
+        with patch.object(pull_requests, "git", broken), self.lane(): status, said = self.qk("7")
+        self.assertEqual(status, 1, said)
+        self.assertIn("could not merge pull request 7 into main: fatal: out of memory", said)
+        # Posted once, so that the launcher's look leaves the head alone, and without Git's own words.
+        self.assertEqual(self.posted(), [("error", "queuekeeper/gate", "Git could not prepare the merge with main "
+                                          "(exit 128): run qk pr check 7 to see why")])
+
+    def test_a_history_unrelated_to_the_base_posts_an_error(self):
+        self.git(self.project, "checkout", "-q", "--orphan", "elsewhere")
+        self.head = self.commit("Unrelated")
+        self.git(self.project, "push", "-q", "-f", "origin", f"{self.head}:refs/pull/7/head")
+        self.pull_request()
+        with self.lane(): status, said = self.qk("7")
+        self.assertEqual(status, 1, said)
+        self.assertIn("unrelated histories", said)
+        self.assertEqual([state for state, _, _ in self.posted()], ["error"])
+
+    def test_programs_git_is_configured_to_run_from_the_tree_wait_for_isolation(self):
+        """A relative path in Git's configuration names a file of the tree checked out: the pull request's copy, on a
+        first check from its own branch and in a checkout that an earlier check left on its merge."""
+        ran = self.root / "program-ran"
+
+        def program(who):
+            host_isolation.executable(self.project / "program", f"#!/bin/sh\necho {who} $1 >> '{ran}'\n"
+                                      "[ \"$1\" = smudge ] && cat\nexit 0\n")
+        self.git(self.project, "checkout", "-q", "main")
+        program("base")
+        self.write(".gitattributes", "*.dat filter=tracked\n")
+        self.write("a.dat", "1\n")
+        self.commit("A program")
+        self.git(self.project, "push", "-q", "origin", "main")
+        self.git(self.project, "checkout", "-q", "feature")
+        self.git(self.project, "merge", "-q", "main")
+        program("theirs")
+        self.write("a.dat", "2\n")
+        self.head = self.commit("Their program")
+        self.git(self.project, "push", "-q", "origin", f"{self.head}:refs/pull/7/head")
+        self.pull_request()
+        policy = {"gate": pull_requests.isolation.requirement("gate", {"kind": "clean-vm", "profile": "cli-v1"})}
+        for name, settings, hook in (
+                ("filter", {"filter.tracked.smudge": "./program smudge"}, False),
+                ("monitor", {"core.fsmonitor": "./program"}, True),
+                ("hook", {"hook.own.command": "./program hook", "hook.own.event": "post-checkout"}, True)):
+            with self.subTest(name):
+                for key, value in settings.items(): self.git(self.project, "config", key, value)
+                theirs = lambda: "theirs" in (ran.read_text() if ran.exists() else "")
+                with patch.object(pull_requests.isolation, "operator", return_value=policy):
+                    with self.lane(): status, said = self.qk("7")
+                    self.assertEqual(status, 78, said)
+                    self.assertFalse(theirs(), "a first check")
+                with self.lane(0): status, said = self.qk("7")
+                self.assertEqual(status, 0, said)
+                if hook: self.assertFalse(theirs(), "a check without isolation")
+                ran.unlink(missing_ok=True)
+                with patch.object(pull_requests.isolation, "operator", return_value=policy):
+                    with self.lane(): status, said = self.qk("7")
+                    self.assertEqual(status, 78, said)
+                    self.assertFalse(ran.exists(), "a check of a kept checkout")
+                for key in settings: self.git(self.project, "config", "--unset", key)
+                self.git(self.project, "worktree", "remove", "--force", str(self.kept()))
+                ran.unlink(missing_ok=True)
+
     def test_the_kept_checkout_of_a_merged_or_closed_pull_request_is_removed(self):
         """At the next check, of another pull request, once GitHub no longer lists it as open (vocaro/queuekeeper#393)."""
         with self.lane(0): self.qk("7")
