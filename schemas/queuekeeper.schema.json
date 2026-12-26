@@ -112,14 +112,26 @@
       }
     },
     "android": {
-      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the Gradle build whose app and instrumented tests qk android emulator-tests builds and runs",
+      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the Gradle build whose app and instrumented tests qk android emulator-tests builds and runs, and what qk android cargo builds with",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "directory": {"description": "The Gradle project's folder, the one with gradlew, relative to the checkout; the checkout itself when left out", "type": "string", "minLength": 1},
         "module": {"description": "The application module, as a Gradle project path without its leading colon, such as 'app' or 'feature:reader'; app when left out", "type": "string", "pattern": "^[\\w.-]+(:[\\w.-]+)*$"},
         "variant": {"description": "The build variant, such as 'debug' or 'freeDebug'; debug when left out", "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$"},
-        "gradleArguments": {"description": "Words added to every Gradle command, never shell source", "type": "array", "items": {"type": "string", "minLength": 1}}
+        "gradleArguments": {"description": "Words added to every Gradle command, never shell source", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "cargo": {
+          "description": "What qk android cargo builds Rust with, and what the programs it runs need on the emulator",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ndk": {"description": "The Android NDK's whole version, such as '29.0.14206865', looked for in every SDK folder on the Mac; ANDROID_NDK_HOME's or the newest installed when left out", "type": "string", "pattern": "^\\d+(\\.\\d+){2}$"},
+            "api": {"description": "The API level to build for; 24 when left out", "type": "integer", "minimum": 1, "default": 24},
+            "files": {"description": "Files and folders of the checkout to copy to the emulator, each relative to the checkout", "type": "array", "items": {"type": "string", "minLength": 1}},
+            "pass": {"description": "Variables the programs get from this Mac, each a name or the start of names and *, such as 'EXAMPLE_*'. One that holds the path of a file or folder has it copied to the emulator, and names the copy", "type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\*?$"}},
+            "environment": {"description": "Variables the programs always get, by name; {checkout} in a value is the copy of the checkout on the emulator", "type": "object", "additionalProperties": {"type": "string"}, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}}
+          }
+        }
       }
     },
     "unity": {

@@ -5,15 +5,19 @@ import shlex
 import subprocess
 
 from queuekeeper import plugins, remote
-from . import sdk
+from . import sdk, settings
 
 
 def warnings(root, config):
-    """A warning for each missing piece a project that builds an Android app or keeps an emulator pool needs."""
+    """A warning for each missing piece a project that builds for Android or keeps an emulator pool needs."""
     if "android" not in config and "emulatorPool" not in config: return []
     found = []
     for name in ("adb", "emulator", "avdmanager"):
         try: sdk.tool(name)
+        except sdk.Missing as error: found.append(f"android: {error}")
+    pinned = settings.cargo(config)["ndk"]
+    if pinned:
+        try: sdk.ndk(pinned)
         except sdk.Missing as error: found.append(f"android: {error}")
     if sdk.java_home() is None:
         found.append(f"android: no JDK {sdk.JAVA_RELEASE} or later, which Gradle and avdmanager need: "

@@ -2,7 +2,7 @@
 shared device record holds (queuekeeper_mobile; android_platform)."""
 from queuekeeper import command_list, plugins
 from queuekeeper_mobile import platforms
-from . import adb, android_platform, coverage, emulator_tests, gradle_tests
+from . import adb, android_platform, cargo, coverage, emulator_tests, gradle_tests
 from .emulators import pool as emulator_pool
 
 
@@ -21,5 +21,6 @@ def register():
     plugins.add_group("android", "test Android apps, and manage the project's emulators", command_list.TEST, {
         "gradle-tests": ("run a Gradle JVM Test task", gradle_tests.main),
         "emulator-tests": ("run an Android app's tests on several emulators at once", emulator_tests.main),
+        "cargo": ("build and test Rust for Android with Cargo", cargo.main),
         "emulator-pool": ("list, take, release and prune the project's emulators", emulator_pool.main),
-    }, runners=("emulator-tests", "gradle-tests"))
+    }, runners=("cargo", "emulator-tests", "gradle-tests"))
