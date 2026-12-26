@@ -126,6 +126,17 @@ do {
     fatalError("desktop session accepted for a command-line profile")
 } catch ProbeFailure.fresh {}
 _ = try fresh.freshReport(desktop: true)
+// macOS gives a desktop login private keys of its own; a command-line profile has none.
+fresh.visibleFileKeysEmpty = false
+_ = try fresh.freshReport(desktop: true)
+fresh.primaryConsole = "loginwindow"
+do {
+    _ = try fresh.freshReport()
+    fatalError("visible private key accepted for a command-line profile")
+} catch ProbeFailure.fresh {}
+fresh.visibleFileKeysEmpty = nil
+// A login keychain that cannot be read never counts as empty.
+precondition(signingIdentity() == "unknown")
 fresh.primaryConsole = "user-present"
 do {
     _ = try fresh.freshReport(desktop: true)
@@ -281,6 +292,10 @@ print(String(decoding: result, as: UTF8.self))
             runner.fresh_probe(json.dumps(dict(logged_in, mode="fresh-provisioning")))
         self.assertEqual(runner.fresh_probe(json.dumps(dict(logged_in, mode="fresh-provisioning")),
                                             desktop=True), logged_in)
+        with_keys = dict(observed, visibleFileKeysEmpty="refused")
+        self.assertEqual(runner.fresh_probe(json.dumps(dict(with_keys, mode="fresh-provisioning")), desktop=True), with_keys)
+        with self.assertRaises(ValueError):
+            runner.fresh_probe(json.dumps(dict(with_keys, mode="fresh-provisioning")))
 
         scoped = dict(observed, mode="fresh-provisioning", visibleFileKeysEmpty="refused",
                       fileKeychains={"system": "private-key-present", "testLogin": "not-listed", "other": "not-listed"},

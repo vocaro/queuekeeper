@@ -88,7 +88,8 @@ def fresh_probe(raw, *, desktop=False, version=RUNNER_VERSION, system_keychain=F
         observed = diagnostic(json.dumps(value), version=version)
         if (any(observed[key] != "confirmed" for key in
                 ("testIdentity", "localMounts", "noRoutableAddresses", "transportParent"))
-                or (observed["visibleFileKeysEmpty"] == "refused" and
+                # macOS gives a desktop login private keys of its own. Its service looks for signing identities.
+                or (observed["visibleFileKeysEmpty"] == "refused" and not desktop and
                     (not system_keychain or categories["system"] != "private-key-present"))
                 or observed["primaryConsole"] == "user-present"
                 or (not desktop and observed["primaryConsole"] == "test-user-present")):

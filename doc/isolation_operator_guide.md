@@ -699,6 +699,13 @@ unattributed aggregate refusal prevent qualification. A category of `not-listed`
 provides no evidence of absence. System presence provides no evidence of key
 identity, origin, usability or safety. Guest-wide signing facts remain unknown.
 
+A desktop profile needs no such policy. macOS puts private keys of its own in the System
+keychain and, at the first sign-in, in `qk-test`'s login keychain. The protected service
+therefore looks, from inside the signed-in session, for a signing identity: a private key
+with its certificate. It refuses a guest that holds one, and one whose login keychain it
+cannot read is not ready. A private key without a certificate, such as an imported SSH key,
+is not detected.
+
 The strict path remains available for independent runners that can prove the
 original full contract. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits).
 Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/569).

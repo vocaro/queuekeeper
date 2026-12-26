@@ -821,7 +821,8 @@ class Baseline(PrivateMac):
             boot.assert_not_called()
 
     GRANTED = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
-               "accessibilityPreflight": "confirmed", "capturePreflight": "confirmed", "automationPreflight": "confirmed"}
+               "accessibilityPreflight": "confirmed", "capturePreflight": "confirmed", "automationPreflight": "confirmed",
+               "signingIdentity": "absent"}
 
     def attend(self, recipe, answers, clock, *, asked=True):
         from queuekeeper_mac_desktop import tart_desktop_service
@@ -854,6 +855,14 @@ class Baseline(PrivateMac):
         _, request, _, _ = self.attend(recipe, [bare, bare, self.GRANTED], [0, 1, 2, 3], asked=False)
         self.assertEqual(request.call_count, 2)
         self.assertEqual(tart_desktop_service.scoped_diagnostics({**self.GRANTED, "rawSpeech": "synthetic secret"}), self.GRANTED)
+
+    def test_a_login_keychain_that_cannot_be_read_is_named_last(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        recipe, locked = profile("ui"), {**self.GRANTED, "signingIdentity": "unknown"}
+        result, _, _, printed = self.attend(recipe, [locked, self.GRANTED], [0, 1, 2])
+        self.assertEqual(result, self.GRANTED)
+        self.assertIn("login keychain cannot be read", printed)
+        self.assertEqual(len(tart_desktop_service.missing(recipe, {**locked, "capturePreflight": "refused"})), 1)
 
     def test_attended_desktop_status_waits_for_books_and_returns_what_time_left_unknown(self):
         recipe = profile("books")
