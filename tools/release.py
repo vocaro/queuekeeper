@@ -5,7 +5,8 @@ guide's "Cutting a release").
     python3 tools/release.py check                 list the version references and unlisted modules; exit 1 on any problem
     python3 tools/release.py bump X.Y.Z            rewrite the references and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
-    python3 tools/release.py publish X.Y.Z --yes   ... and run them, then update the Homebrew tap
+    python3 tools/release.py publish X.Y.Z --yes   ... and run them if `try` passes, then update the Homebrew tap
+    python3 tools/release.py try [COMMIT]          install and test a commit with Homebrew here, publishing nothing
     python3 tools/release.py tap X.Y.Z             update the Homebrew tap alone, when publish could not
     python3 tools/release.py formula X.Y.Z         print the Homebrew formula that installs the published release
 
@@ -22,7 +23,12 @@ v1.0.0's notes with the new tag and the subjects of the commits since the previo
 commit, to --notes (by default a file in the temporary folder), and keeps a notes file that is already there, so that an
 edit made after a dry run is what --yes publishes. Without --yes it runs nothing and prints the commands it would run;
 with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354), and refuses, before it
-tags anything, when it cannot read the Homebrew tap, the repository homebrew-tap beside this one's origin.
+tags anything, when it cannot read the Homebrew tap, the repository homebrew-tap beside this one's origin, or when
+`try` fails.
+
+`try` installs a commit, by default origin/main, on this Mac as its release would be: from an archive and a formula made
+here, in a tap that only this Mac has. It runs the formula's test, `brew style` and `brew audit --strict`, and removes it
+all again. An installed queuekeeper is left alone. It needs no release, so it can be run at any time.
 
 `tap` is the last thing `publish --yes` does, since only a published release has the archive whose checksum a formula
 names. It downloads the tag's source archive from GitHub, fills in packaging/homebrew/queuekeeper.rb with its address and
@@ -79,6 +85,8 @@ FORMULA = "packaging/homebrew/queuekeeper.rb"  # The formula's template, with @U
 ARCHIVE = "https://github.com/vocaro/queuekeeper/archive/refs/tags/v{version}.tar.gz"
 TAP = "vocaro/homebrew-tap"  # What `brew install vocaro/tap/queuekeeper` installs from.
 TAP_FORMULA = "Formula/queuekeeper.rb"
+TRIAL_TAP = "queuekeeper/release-check"  # A tap on this Mac alone, there only while a formula is tried.
+TRIAL = "queuekeeper-release-check"  # The formula's name there, so that an installed queuekeeper is left alone.
 PACKAGED = "src/python/queuekeeper/packaged.py"  # What a release needs to run from a package manager's folder.
 # Drafts kept from older versions of the tool may still contain this marker.
 PLACEHOLDER = "(Summary to write before `publish --yes`"
@@ -458,12 +466,16 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
     print(("Running:" if yes else "Dry run; with --yes these run:"), file=out)
     for command in commands:
         print(f"  {shlex.join(command)}", file=out)
-    print(f"Then the Homebrew tap at {address} is updated to {version}.", file=out)
+    print(f"Before them, Homebrew installs and tests {version} on this Mac, and nothing is published if that fails.\n"
+          f"After them, the Homebrew tap at {address} is updated to {version}.", file=out)
     if not yes:
         if unread: print(f"Before --yes: {unread}", file=out)
         if unwritten:
             print(f"Before --yes, delete the old draft at {path} to regenerate it from {CHANGELOG}.", file=out)
         return
+    try: try_formula(root, main, out)
+    except Refused as refusal:
+        raise Refused(f"nothing is published, since trying {version} with Homebrew failed: {refusal}") from refusal
     for command in commands:
         out.flush()
         if subprocess.run(command, cwd=root).returncode:
@@ -492,8 +504,9 @@ def archived(data, path):
     return None
 
 
-def rendered(root, version, archive=None):
-    """The formula that installs a release from its published archive, or from the local one given."""
+def rendered(root, version, archive=None, template=None):
+    """The formula that installs a release from its published archive, or from the local one given.
+    The template is this checkout's unless given."""
     parse(version)
     url = Path(archive).resolve().as_uri() if archive else ARCHIVE.format(version=version)
     try:
@@ -506,7 +519,7 @@ def rendered(root, version, archive=None):
     if packaged is None:
         raise Refused(f"Queuekeeper {version} runs only from a Git checkout, so no formula can install it; "
                       f"use a release that has {PACKAGED}")
-    text = (Path(root) / FORMULA).read_text()
+    text = template or (Path(root) / FORMULA).read_text()
     for name, value in (("@URL@", url), ("@SHA256@", hashlib.sha256(data).hexdigest())):
         if text.count(name) != 1: raise Refused(f"{FORMULA} does not hold {name} once")
         text = text.replace(name, value)
@@ -521,6 +534,75 @@ def formula(root, version, archive=None, output=None, out=sys.stdout):
         print(f"Wrote the formula of {version} to {output}.", file=out)
     else:
         print(text, end="", file=out)
+
+
+class Homebrew:
+    """This Mac's Homebrew, kept from updating, upgrading or cleaning up anything else. Its logs and its list of trusted
+    taps go in folder, so that the account's own stay as they are."""
+
+    def __init__(self, folder):
+        self.env = {**os.environ, "HOMEBREW_LOGS": f"{folder}/logs", "XDG_CONFIG_HOME": str(folder),
+                    **{f"HOMEBREW_NO_{name}": "1" for name in (
+                        "ANALYTICS", "ASK", "AUTO_UPDATE", "ENV_HINTS", "INSTALL_CLEANUP", "INSTALL_UPGRADE",
+                        "INSTALLED_DEPENDENTS_CHECK")}}
+
+    def status(self, *words):
+        """A command's exit status and everything it printed."""
+        try:
+            done = subprocess.run(["brew", *words], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, errors="replace", env=self.env)
+        except OSError as error:
+            raise Refused(f"cannot run Homebrew, which tries a release before it is published: {error}") from error
+        return done.returncode, done.stdout.strip()
+
+    def run(self, *words):
+        status, output = self.status(*words)
+        if status: raise Refused(f"`{shlex.join(['brew', *words])}` failed (exit {status}):\n{output}")
+        return output
+
+    def remove_trial(self):
+        """Remove what a try, this one or an interrupted one, left on this Mac."""
+        if self.status("list", "--versions", TRIAL)[0] == 0: self.run("uninstall", "--force", TRIAL)
+        if TRIAL_TAP in self.run("tap").split(): self.run("untap", "--force", TRIAL_TAP)
+        for link in Path(self.run("--cache")).glob(f"{TRIAL}--*"):
+            link.resolve().unlink(missing_ok=True)
+            link.unlink(missing_ok=True)
+
+
+def try_formula(root, revision="origin/main", out=sys.stdout):
+    """Install a commit on this Mac with Homebrew as its release would be, test it and remove it again, or refuse.
+
+    Nothing leaves this Mac: the archive is made here, and the formula is in a tap that only this Mac has."""
+    commit = git(root, "rev-parse", "--verify", f"{revision}^{{commit}}")
+    tree = Revision(root, commit)
+    version = tomllib.loads(tree.read(CORE) or "").get("project", {}).get("version")
+    parse(version)
+    name = f"{TRIAL_TAP}/{TRIAL}"
+    print(f"Trying {version} ({commit[:12]}) with Homebrew on this Mac. Nothing is published by this.", file=out)
+    out.flush()
+    with tempfile.TemporaryDirectory() as folder:
+        archive = Path(folder) / f"queuekeeper-{version}.tar.gz"
+        git(root, "archive", "--format=tar.gz", f"--prefix=queuekeeper-{version}/", "-o", str(archive), commit)
+        text = rendered(root, version, archive, tree.read(FORMULA))
+        homebrew = Homebrew(folder)
+        developer = "is enabled" in homebrew.run("developer")
+        try:
+            homebrew.remove_trial()
+            homebrew.run("tap-new", "--no-git", TRIAL_TAP)
+            file = Path(homebrew.run("--repository", TRIAL_TAP)) / f"Formula/{TRIAL}.rb"
+            file.write_text(text.replace("class Queuekeeper <", "class QueuekeeperReleaseCheck <"))
+            # The install comes first and without `brew trust`, as for someone who runs the command the guide gives.
+            for words in (("install", "--build-from-source", "--skip-link", name), ("trust", "--formula", name),
+                          ("test", "--force", name), ("style", name), ("audit", "--strict", name)):
+                homebrew.run(*words)
+                if words[0] != "trust": print(f"  brew {words[0]}: passed", file=out)
+                out.flush()
+        finally:
+            try: homebrew.remove_trial()
+            except Refused as left: print(f"The try is still on this Mac: {left}", file=out)
+            # Commands such as `brew test` turn it on, and `brew update` then follows unreleased versions.
+            if not developer: homebrew.status("developer", "off")
+    print(f"Homebrew installs and runs {version}.", file=out)
 
 
 def tap_address(root):
@@ -588,6 +670,8 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     step.add_argument("version")
     step.add_argument("--yes", action="store_true", help="run the commands instead of printing them")
     step.add_argument("--notes", help="the release notes file to draft or keep")
+    step = steps.add_parser("try", help="install and test a commit on this Mac with Homebrew, publishing nothing")
+    step.add_argument("revision", nargs="?", default="origin/main", help="the commit to try (default: origin/main)")
     step = steps.add_parser("tap", help="update the Homebrew tap to a published release, when publish could not")
     step.add_argument("version")
     step = steps.add_parser("formula", help="write the Homebrew formula of a published release")
@@ -598,6 +682,7 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     try:
         if arguments.step == "check": check(root, out)
         elif arguments.step == "bump": bump(root, arguments.version, out)
+        elif arguments.step == "try": try_formula(root, arguments.revision, out)
         elif arguments.step == "tap": tap(root, arguments.version, out)
         elif arguments.step == "formula": formula(root, arguments.version, arguments.archive, arguments.output, out)
         else: publish(root, arguments.version, arguments.yes, arguments.notes, out)

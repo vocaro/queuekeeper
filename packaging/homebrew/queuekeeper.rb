@@ -14,8 +14,8 @@ class Queuekeeper < Formula
 
   def install
     # .gitignore too: Queuekeeper keeps these files as a commit, and Python writes bytecode beside them.
-    libexec.install ".gitignore", Dir["*"] - %w[AGENTS.md CONTRIBUTING.md SECURITY.md assets packaging queuekeeper.json
-                                              tests tools]
+    unused = %w[AGENTS.md CONTRIBUTING.md SECURITY.md assets packaging queuekeeper.json tests tools]
+    libexec.install ".gitignore", Dir["*"] - unused
     prefix.install_symlink Dir[libexec/"{CHANGELOG,LICENSE,NOTICE,README,THIRD_PARTY_NOTICES}*"]
 
     # Tells Queuekeeper that Homebrew installed this folder and will replace it (queuekeeper.packaged). `path` names
@@ -26,7 +26,7 @@ class Queuekeeper < Formula
 
     (bin/"qk").write <<~SH
       #!/bin/sh
-      exec "#{Formula["python@3.14"].opt_bin}/python3.14" "#{opt_libexec}/bin/qk" "$@"
+      exec "#{formula_opt_bin("python@3.14")}/python3.14" "#{opt_libexec}/bin/qk" "$@"
     SH
     chmod 0755, bin/"qk"
   end

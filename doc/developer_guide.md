@@ -1204,9 +1204,10 @@ So `queuekeeper.packaged` turns each installed release into the checkout everyth
 - **What must ship.** The formula leaves out the tests, tools and pictures. It keeps `.gitignore`,
   without which the bytecode in a copy counts as a change and every dispatch sends a snapshot.
 
-To try the formula before there is a release, give `tools/release.py formula` a local archive with
-`--archive`, and install the result from a tap made with `brew tap-new` in a Homebrew prefix of its
-own. Keep that prefix out of `/tmp`: Homebrew's build sandbox can write there, and refuses to build when
+To try the formula before there is a release, run
+[`tools/release.py try`](#trying-a-release-with-homebrew). To keep the install and work with it, give
+`tools/release.py formula` a local archive with `--archive`, and install the result from a tap made with
+`brew tap-new` in a Homebrew prefix of its own. Keep that prefix out of `/tmp`: Homebrew's build sandbox can write there, and refuses to build when
 it could change `brew` itself.
 
 **The shared checkout follows each Queuekeeper landing.** After each push, Queuekeeper's own worker
@@ -5746,6 +5747,8 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
    the previous tag, excluding the release's own bump. Review the draft and use `--yes` to run the
    printed tag, push and GitHub release commands and update the Homebrew tap. The script keeps an
    existing draft. Delete that file to regenerate it from the landed changelog.
+   Before it tags anything, `--yes` tries the release with Homebrew on this Mac, and publishes nothing
+   if that fails ([trying a release with Homebrew](#trying-a-release-with-homebrew)).
 4. **Check the Homebrew tap.** `brew install vocaro/tap/queuekeeper` installs from the repository
    `vocaro/homebrew-tap`. `publish --yes` ends by downloading the new tag's source archive and pushing
    the formula that installs it, with the archive's checksum, to that repository. Its last line says
@@ -5756,9 +5759,17 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
 
 **Creating the tap, once.** Before the first release after v2.0.0, the owner creates the repository with
 `gh repo create vocaro/homebrew-tap --public`. It may stay empty: `publish --yes` adds the formula.
-Until it exists, a dry run of `publish` says so and `--yes` refuses before it tags anything. After that
-first release, install from the tap on a Mac and run `brew audit --strict vocaro/tap/queuekeeper` and
-`brew style vocaro/tap/queuekeeper`, which nothing here has run yet. Fix what they find in the template.
+Until it exists, a dry run of `publish` says so and `--yes` refuses before it tags anything.
+
+<a id="trying-a-release-with-homebrew"></a>
+**Trying a release with Homebrew.** `python3 tools/release.py try [COMMIT]` installs a commit, by default
+`origin/main`, on this Mac as its release would be, runs the formula's test, `brew style` and
+`brew audit --strict`, and removes it again. It takes about a minute and publishes nothing: the archive is
+made from the commit, and the formula is in a tap, `queuekeeper/release-check`, that only this Mac has. The
+formula has another name there and is not linked, so an installed `queuekeeper` and the `qk` command are left
+alone. `publish --yes` runs it, and it can be run before a bump to find a problem early. Homebrew keeps
+two things the try needed: `python@3.14`, when it was missing, and the gems of its own style check. A try
+cannot show that GitHub's archive downloads or that the tap accepts a push, since both need the release.
 
 **Choosing the number.** Raise the major number (2.0.0) when a project must change to keep working:
 a setting, command, exit code, `--json` field or importable module removed or changed in meaning,
