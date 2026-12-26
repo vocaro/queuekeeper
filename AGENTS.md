@@ -135,7 +135,7 @@ are evidence, not caches.
 
 See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operation and [spelling](doc/developer_guide.md#spelling) for spelling.
 
-<!-- queuekeeper:agents begin sha256=34c38f36ec2a2f5e -- written by `qk agents setup`; `qk agents remove` takes it out -->
+<!-- queuekeeper:agents begin sha256=2bbe2a5aacbd759a -- written by `qk agents setup`; `qk agents remove` takes it out -->
 Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
 background command from your own session's folder, even when the branch is checked out in
 another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
@@ -156,4 +156,10 @@ When a landing comes back with a conflict, settle it by rebasing your own commit
 bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
 status already hold the result, and a permission rule that allows `qk land` matches only the bare
 command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
+Take every simulator from this project's pool, also for a quick check by hand:
+`qk admit --here -- qk simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+`qk simulator-pool release UDID` gives it back when you are done; `qk simulator-tests` takes its own. Never
+create or clone a simulator yourself, and never use one of another project, another session or Xcode's
+defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server
+included, before it attaches to a device or picks one itself; never a name or `booted`.
 <!-- queuekeeper:agents end -->
