@@ -16,7 +16,7 @@ process. Like a heavy-work guard, an entry is never released by a deadline or a 
 an active run whose recorded process is gone is an orphan. Queuekeeper recovers a physical device's orphaned run by
 itself once its end is proven, ending the run and putting back what its record says it changed while the reservation
 stays with its holder, and keeps attended recovery for what it cannot prove (upkeep.py; owner's decision,
-2026-11-19, vocaro/queuekeeper#230). A simulator pool's reservation is released when `qk simulator-pool reap` proves it dead, every process
+2026-11-19, vocaro/queuekeeper#230). A simulator pool's reservation is released when `qk apple simulator-pool reap` proves it dead, every process
 it records gone and its simulator shut down, which reap releases as a recovery by reap: once its
 expected release has passed, or before then when only its holder held it (ALONE) and nothing accounts
 for its owner, no live admission or other process naming the owner or the device (offload_host.release_dead;
@@ -148,7 +148,7 @@ HOLDER = "holderProcess"
 # The processes a take was started under, nearest first (offload_host.HOLDER_CALLERS).
 HOLDER_CALLERS = "holderCallers"
 # Set beside HOLDER when that process alone holds the reservation, as a run's pool records it and
-# `qk simulator-pool take` never does: reap may release such an entry before its expected release once
+# `qk apple simulator-pool take` never does: reap may release such an entry before its expected release once
 # its processes are gone and nothing accounts for its owner (offload_host.ALONE; historical issue 156).
 ALONE = offload_host.ALONE
 TIMES = ("leaseRevision", "releasedAt", "reservedAt", "leasedAt", "updatedAt")
@@ -1229,9 +1229,14 @@ def status(record, macs=None, owner=None, as_json=False):
             print(f"Legacy record {legacy} has entries not imported: import it, then stop writing it")
 
 
-def main(argv=None):
+def main(argv=None, project=None):
     # Run alone, as another Mac runs it before a dispatch, no plugin registered a platform.
     if not platforms.PLATFORMS: platforms.discover()
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # The pass holds and runs devices by this module, so it is loaded only when it is asked for.
+    if argv[:1] == ["pass"]:
+        from . import device_pass
+        return device_pass.main(argv[1:], project)
     parser = argparse.ArgumentParser(prog="qk devices",
                                      description="Read or change the shared device handoff record, or run a "
                                      "bounded command on a physical device it reserves.")
@@ -1295,6 +1300,8 @@ def main(argv=None):
         if name == "by-owner":
             action.add_argument("--by", required=True, help="who turned it on: the owner")
             action.add_argument("--at", required=True, help="when he said it was on, ISO 8601 with a time zone")
+    commands.add_parser("pass", help="run COMMAND once on each physical device named, in turn, as a release's device "
+                        "pass does; qk devices pass -h explains its options")
     bounded = commands.add_parser("run", usage="%(prog)s [-h] [--owner SESSION] [--revision N] [--limit SECONDS] "
                                   "[--restoration SECONDS] [--no-tests] key -- COMMAND ...",
                                   help="run COMMAND on KEY's physical device, held by the session, and stop it before "
@@ -1310,7 +1317,6 @@ def main(argv=None):
                          f"{TERMINATION}s for the run's termination (default {RESTORATION})")
     bounded.add_argument("--no-tests", action="store_true", help="let COMMAND exit 0 though it reports a test count "
                          "and ran no test; without it, such a run is unmeasured (exit 3)")
-    argv = sys.argv[1:] if argv is None else list(argv)
     # What follows run's -- is the command, whatever its options.
     command = None
     if argv[:1] == ["run"] and "--" in argv:

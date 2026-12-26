@@ -1,8 +1,8 @@
 """The Apple plugin's recorder for the function map (queuekeeper.function_map, vocaro/queuekeeper#491): which functions
-each unit of a `qk xctest` lane's tests enters, from LLVM's own profile of the unit's run. A unit is an XCTest class, a
+each unit of a `qk apple xctest` lane's tests enters, from LLVM's own profile of the unit's run. A unit is an XCTest class, a
 Swift Testing suite, or a Swift Testing function outside any suite (by itself, as `Module.function()`).
 
-`qk xctest --record-map DIR` builds the package's tests with profiling and runs each unit in a process of its own: an
+`qk apple xctest --record-map DIR` builds the package's tests with profiling and runs each unit in a process of its own: an
 XCTest class in `xcrun xctest`, a Swift Testing suite in a `swift test --filter` for its tests. Each writes its raw
 profile (xctest_shards.profiled; a `swift test` names its with %p, as it starts other processes, and all are merged).
 Here, once that run has passed, each unit's profile is merged (`llvm-profdata`) and read against the test bundle's
@@ -21,7 +21,7 @@ import subprocess
 
 from queuekeeper import config, plugins
 
-FOLDER = "function-map"          # in the run's results/: what `qk xctest --record-map` leaves
+FOLDER = "function-map"          # in the run's results/: what `qk apple xctest --record-map` leaves
 JOBS = 4                         # classes' profiles read at a time
 TOOL_SECONDS = 600
 # What profiles name that is not the project's own code.
@@ -79,10 +79,10 @@ def toplevel(package):
 
 
 class AppleRecorder(plugins.Recorder):
-    """The recorder of a lane that runs `qk xctest`."""
+    """The recorder of a lane that runs `qk apple xctest`."""
     def records(self, lane):
         command = lane.get("command") if isinstance(lane, dict) else None
-        return config.queuekeeper_at(command, "xctest") is not None \
+        return config.queuekeeper_at(command, "apple", "xctest") is not None \
             and not any(word.partition("=")[0] == "--record-map" for word in command)
 
     def arguments(self, lane, results):
@@ -130,7 +130,7 @@ class SimulatorRecorder(plugins.Recorder):
     """Record an ordinary simulator matrix on its first device, using Xcode coverage."""
     def records(self, lane):
         command = lane.get("command") if isinstance(lane, dict) else None
-        return config.queuekeeper_at(command, "simulator-tests") is not None and not any(
+        return config.queuekeeper_at(command, "apple", "simulator-tests") is not None and not any(
             word.partition("=")[0] in {"--record-map", "--skip-class", "--device-test-arg", "--shards", "--repeat",
                                         "--build-only", "--voiceover"}
             or word.startswith(("-only-testing", "-skip-testing")) for word in command)

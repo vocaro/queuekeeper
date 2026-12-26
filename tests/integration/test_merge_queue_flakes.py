@@ -1587,7 +1587,7 @@ class FlakyParts(unittest.TestCase):
         # One test alone has nothing to stop early: a gate's --fail-fast stays with the gate.
         self.assertEqual(mq.rerun_command(batched + ["-j", "8", "--fail-fast"]), batched + ["-j", "1", "-v"])
         # Negative controls: a lane that is not qk unittest, an option the rerun cannot carry, a value left out.
-        for command in (["python3", "lane.py"], ["python3", "scripts/qk", "xctest"], ["python3", "-m", "unittest"],
+        for command in (["python3", "lane.py"], ["python3", "scripts/qk", "apple", "xctest"], ["python3", "-m", "unittest"],
                         ["python3", "scripts/qk", "unittest", "--failfast"], ["python3", "scripts/qk", "unittest", "-s"],
                         None, "python3 scripts/qk unittest"):
             with self.subTest(command=command):

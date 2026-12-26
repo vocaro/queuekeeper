@@ -194,7 +194,7 @@ class BoundedRunTests(unittest.TestCase):
         (copy / ".git").write_text(f"gitdir: {git}\n")
         self.hold()
         with patch.dict(os.environ, {offload_host.PINS_DIRECTORY: str(pins)}):
-            # What `qk app run` runs on a device, from the copy.
+            # What `qk apple app run` runs on a device, from the copy.
             with patch.object(app_builds, "python_path", lambda module: f"{copy}/src/python:{copy}/plugins/apple/src"):
                 command = app_builds.device_command({"app": "/builds/Demo.app", "bundle": "com.example.demo"})
             self.assertIn(commit, " ".join(command))

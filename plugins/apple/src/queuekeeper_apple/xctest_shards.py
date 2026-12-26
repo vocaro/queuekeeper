@@ -275,7 +275,7 @@ def lost_lines(output, events):
 
 def keep_test_times(found, directory, configuration):
     """Write found, every process's test_times, where TEST_TIMES says, and return its path or None. A second
-    qk xctest in one lane writes beside the first, never over it."""
+    qk apple xctest in one lane writes beside the first, never over it."""
     results = os.environ.get(parallel.RESULTS_VARIABLE)
     path = Path(results) / TEST_TIMES if results else directory / LOCAL_TEST_TIMES.format(configuration=configuration)
     candidate, number = path, 1
@@ -450,7 +450,7 @@ def profiled(work, folder, options):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="qk xctest", description="Build Swift packages' tests once and run their "
+    parser = argparse.ArgumentParser(prog="qk apple xctest", description="Build Swift packages' tests once and run their "
         "XCTest classes in xctest processes of their own, JOBS at a time, and their Swift Testing tests beside them.")
     parser.add_argument("-C", "--package-path", action="append", default=[],
                         help="a package to test (default: this directory); repeat for several, which build in turn "

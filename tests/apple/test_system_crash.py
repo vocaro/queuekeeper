@@ -20,7 +20,7 @@ LOG = "Test Case '-[ReadingTests testRelaunch]' failed (3.000 seconds).\n"
 
 
 def kept(results, tests, udid=UDID, status=65, name="smoke"):
-    """A result qk simulator-tests keeps (simulators.matrix.kept), of tests run on the simulator udid."""
+    """A result qk apple simulator-tests keeps (simulators.matrix.kept), of tests run on the simulator udid."""
     folder = Path(results) / "simulator-tests"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{name}.json").write_text(json.dumps({

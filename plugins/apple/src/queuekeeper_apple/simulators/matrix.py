@@ -1,6 +1,6 @@
 """Build a scheme's tests once and run them on several members of the project's simulator pool side by side.
 
-    qk simulator-tests --scheme SCHEME --runtime iOS-27-0 --device iPhone-17-Pro \\
+    qk apple simulator-tests --scheme SCHEME --runtime iOS-27-0 --device iPhone-17-Pro \\
         --device iPad-Air-13-inch-M4 [--pool NAME] [--build-jobs 4] [--forward-env PREFIX] \\
         [-- TEST-ARGUMENTS such as -only-testing:T/C]
 
@@ -56,7 +56,7 @@ Under a lane, whose command finds its results/ in QUEUEKEEPER_RESULTS_DIR, each 
 also keeps there, in simulator-tests/, the lines of its log that give each test's and suite's outcome and
 seconds, KIND.log, and its result bundle's summary, timings and per-test issue messages, KIND.json. They
 come back from another Mac with the lane's dispatch, and are kept by commit beside its receipt, where
-the logs folder's are overwritten by the next run. `qk results keep` writes the
+the logs folder's are overwritten by the next run. `qk apple results keep` writes the
 same two files for a script that runs xcodebuild itself. A failed run's tests and
 issues also go into the lane's failure records, so the lane and queue summaries can name them. A --voiceover
 member's transcript is kept there too, as KIND.transcript.txt.
@@ -131,8 +131,8 @@ def lane_test_allowance(command, arguments):
     """Supply this runner's allowance when the lane directly calls it."""
     if command and re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(command[0]).name):
         command = command[1:]
-    if len(command) >= 2 and Path(command[0]).name == "qk" and command[1] == "simulator-tests":
-        return plugins.test_allowance([*command[2:], *arguments])
+    if command and Path(command[0]).name == "qk" and command[1:3] == ["apple", "simulator-tests"]:
+        return plugins.test_allowance([*command[3:], *arguments])
     return None
 
 
@@ -151,7 +151,7 @@ def default_test_allowance(argv):
 
 def parse(argv, *, parser_factory=argparse.ArgumentParser):
     split = argv.index("--") if "--" in argv else len(argv)
-    parser = parser_factory(prog="qk simulator-tests", description=__doc__.split("\n\n")[0])
+    parser = parser_factory(prog="qk apple simulator-tests", description=__doc__.split("\n\n")[0])
     parser.add_argument("-C", "--directory", type=Path, help="run in this directory, as for a package's scheme, "
                         "which xcodebuild finds in its working directory; other paths are relative to it")
     parser.add_argument("--scheme", required=True)
@@ -242,7 +242,7 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
     series_options(args, parser_factory)
     # qk run appends recorder and selection arguments, including after a lane's own --.
     if any(word.partition("=")[0] in ("--record-map", "--skip-class", "--device-test-arg") for word in args.passed):
-        map_options = parser_factory(prog="qk simulator-tests", add_help=False, allow_abbrev=False)
+        map_options = parser_factory(prog="qk apple simulator-tests", add_help=False, allow_abbrev=False)
         map_options.add_argument("--record-map", type=Path)
         map_options.add_argument("--skip-class", action="append", default=[])
         map_options.add_argument("--device-test-arg", action="append", default=[])
@@ -360,7 +360,7 @@ def series_options(args, parser_factory):
     and which reach this on any Mac as a lane's other arguments do. Their reset replaces the lane's own."""
     if "--repeat" not in args.passed: return
     at = args.passed.index("--repeat")
-    parser = parser_factory(prog="qk simulator-tests", add_help=False, allow_abbrev=False)
+    parser = parser_factory(prog="qk apple simulator-tests", add_help=False, allow_abbrev=False)
     parser.add_argument("--repeat", type=int)
     fresh = parser.add_mutually_exclusive_group()
     fresh.add_argument("--erase", action="store_true")
@@ -1728,7 +1728,7 @@ def folders_held(folders, say):
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 holder = path.read_text(errors="replace").strip() or "it has not said which"
-                say(f"WAIT: another qk simulator-tests run holds {folder} ({holder}); waiting for it to end")
+                say(f"WAIT: another qk apple simulator-tests run holds {folder} ({holder}); waiting for it to end")
                 waited = time.monotonic()
                 fcntl.flock(descriptor, fcntl.LOCK_EX)
                 say(f"HELD {folder} after waiting {round(time.monotonic() - waited)}s")
@@ -1869,7 +1869,7 @@ def series(run, pool, args, kinds):
         run.say("SERIES: --exact needs one --only TARGET/SUITE/METHOD, --erase or --template, no --workers and no "
                 "other test arguments, so no run can show that exact test alone: unmeasured, and nothing ran")
         return lane_results.UNMEASURED
-    purpose = f"qk simulator-tests {args.scheme}, repeat series"
+    purpose = f"qk apple simulator-tests {args.scheme}, repeat series"
     plan = {number: list(shards.parts(kinds, repeat=number)) for number in range(1, args.repeat + 1)}
     asked = [(number, kind, label) for number, parts in plan.items() for kind, label, _ in parts]
     run.kinds.update((label, kind) for _, kind, label in asked)
@@ -2004,7 +2004,7 @@ def main(argv, project=None):
                       f"{args.repeat}: {outcome(status)}", flush=True)
                 return status
             def take(kind):
-                purpose = f"qk simulator-tests {args.scheme}" + (", build only" if args.build_only else "")
+                purpose = f"qk apple simulator-tests {args.scheme}" + (", build only" if args.build_only else "")
                 return stack.enter_context(taken(pool, run, kind, args.runtime, purpose,
                                                  args.keep_state or args.build_only, args.erase))
 

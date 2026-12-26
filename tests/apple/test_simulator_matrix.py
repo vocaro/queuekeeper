@@ -455,7 +455,7 @@ class SimulatorMatrixTests(unittest.TestCase):
                             "FAKE_MEET_LIMIT": str(stretched(60))}
 
     def run_matrix(self, *arguments, wait_for_fake_boot=False, timed_out_boot=None, impatient=False, **environment):
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project", *arguments]
         if wait_for_fake_boot or timed_out_boot is not None or impatient:
             # Wait for the stand-in itself, bounded by the enclosing unittest run. The timeout
@@ -500,7 +500,7 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def run_series(self, *arguments, **environment):
         """A run of one device, the iPhone, so that its runs come in a known order."""
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--pool", "Project", *arguments]
         finished = subprocess.run(command, cwd=self.root, capture_output=True, text=True,
                                   env={**self.environment, **environment})
@@ -1375,7 +1375,7 @@ class SimulatorMatrixTests(unittest.TestCase):
     def test_a_stop_ends_each_members_voiceover_log_stream(self):
         iphone = self.add("Project iPhone 17 Pro 1")
         ipad = self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project",
                    "--voiceover", "--voiceover-log", "--", ONLY]
         # Three devices never meet, so both runs test until the stop.
@@ -1404,7 +1404,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         # on, and the simulator booted and reserved (vocaro/queuekeeper#545). Here a shutdown outlasts the grace.
         iphone = self.add("Project iPhone 17 Pro 1")
         ipad = self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project", "--voiceover", "--", ONLY]
         supervisor = textwrap.dedent("""\
             import sys
@@ -1440,7 +1440,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         # the sum of their shutdowns and the later ones stayed Booted and reserved (vocaro/queuekeeper#513).
         self.add("Project iPhone 17 Pro 1")
         self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project"]
         process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    env={**self.environment, "FAKE_MEET": "3", "FAKE_MEET_LIMIT": str(stretched(600)),
@@ -1637,7 +1637,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assert_every_device_returned()
 
     def test_a_stop_ends_every_device_run_and_returns_every_device_to_the_pool(self):
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project"]
         # Three devices never meet, so both runs wait until the stop, however long the other device takes to start.
         process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -1663,7 +1663,7 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def test_a_run_waits_for_another_that_holds_its_derived_data_and_logs_but_not_for_one_elsewhere(self):
         # A build beside another run's tests copied the resources they read again (historical issue 872).
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project"]
         def start(**environment):
             process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1678,7 +1678,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         second = start()
         # The second run asks for the folders before the first lets go of them, however slowly it starts.
         followed = Followed(second)
-        followed.wait_for("WAIT: another qk simulator-tests run holds", self)
+        followed.wait_for("WAIT: another qk apple simulator-tests run holds", self)
         # A run with folders of its own goes ahead while the first holds the defaults.
         status, output = self.run_matrix("--derived-data", "elsewhere/derived", "--logs", "elsewhere/logs")
         self.assertEqual(status, 0, output)
@@ -1694,7 +1694,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual([first.returncode, second.returncode], [0, 0], outputs)
         self.assertNotIn("WAIT:", outputs[0])
         derived = self.root / ".build/simulator-tests/derived"
-        self.assertRegex(outputs[1], rf"WAIT: another qk simulator-tests run holds {derived} \(PID {first.pid} since ")
+        self.assertRegex(outputs[1], rf"WAIT: another qk apple simulator-tests run holds {derived} \(PID {first.pid} since ")
         self.assertIn(f"HELD {derived} after waiting", outputs[1])
         # The second run built only once the first run's tests had ended.
         self.assertEqual([where(call) for call in self.calls()][4:],
@@ -1708,13 +1708,13 @@ class SimulatorMatrixTests(unittest.TestCase):
         lock = (logs / ".eng-simulator-tests.lock").open("w")
         self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX)
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project", "--logs", "logs"]
         process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    env=self.environment)
         self.addCleanup(lambda: process.poll() is None and process.kill())
         followed = Followed(process)
-        followed.wait_for(f"WAIT: another qk simulator-tests run holds {logs} (it has not said which)", self)
+        followed.wait_for(f"WAIT: another qk apple simulator-tests run holds {logs} (it has not said which)", self)
         self.assertIsNone(process.poll())
         self.assertFalse((self.state / "xcodebuild.log").exists(), "nothing builds while another run holds the logs")
         self.assertFalse((self.state / "simctl.log").exists() and "boot" in (self.state / "simctl.log").read_text(),
@@ -1722,7 +1722,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         fcntl.flock(lock, fcntl.LOCK_UN)
         output = followed.communicate(timeout=stretched(60))
         self.assertEqual(process.returncode, 0, output)
-        self.assertIn(f"WAIT: another qk simulator-tests run holds {logs} (it has not said which)", output)
+        self.assertIn(f"WAIT: another qk apple simulator-tests run holds {logs} (it has not said which)", output)
         self.assertIn(f"HELD {logs} after waiting", output)
         self.assert_every_device_returned()
 
@@ -2403,7 +2403,7 @@ class SimulatorMatrixTests(unittest.TestCase):
                 self.assertEqual((record["run"], record["log"], record["resultLines"]), (run, f"{run}.log", 4))
                 self.assertEqual(record["summary"]["totalTestCount"], 3)
                 self.assertIsInstance(record["suiteSeconds"], dict)
-                # Each test case's outcome, as `qk results keep` records it (#260).
+                # Each test case's outcome, as `qk apple results keep` records it (#260).
                 self.assertEqual(record["tests"], [{"test": "T/testA()", "outcome": "skipped", "seconds": None}])
                 self.assertIsNone(record["bundleUnread"])
                 self.assertIsInstance(record["seconds"], int)
@@ -2694,7 +2694,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual(status, 2, output)
 
     def test_a_lane_that_ends_with_its_separator_takes_a_filter_from_eng_run(self):
-        matrix = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        matrix = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                   "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4"]
         # The pool's name comes from the project's configuration, which switches on the plugin that reads it: the
         # --project given after the launcher's names the project whose plugins load (vocaro/queuekeeper#345).
@@ -2724,7 +2724,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertIn("Project unseparated", {json.loads(line)["label"] for line in records})
 
     def test_a_run_without_a_pool_name_refuses_before_taking_a_device(self):
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro"]
         # A project that names no pool, run by a launcher whose own checkout (the toolkit) names one: the
         # run's project decides, so it refuses rather than taking the toolkit's members.
@@ -2737,7 +2737,7 @@ class SimulatorMatrixTests(unittest.TestCase):
     def test_a_run_outside_a_project_root_takes_the_launchers_pool(self):
         # A directory with no queuekeeper.json, such as a project's subdirectory, has the launcher's project
         # name the pool: here Queuekeeper's own, which names Queuekeeper.
-        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+        command = [sys.executable, str(ENG), "apple", "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro"]
         finished = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=self.environment)
         self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)

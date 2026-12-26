@@ -1,14 +1,14 @@
 """Kept run results: each test's outcome and seconds, for a lane whose script runs xcodebuild itself.
 
-    qk results keep --log LOG --bundle BUNDLE --name NAME --status STATUS [--results DIRECTORY]
-    qk results history LANE TEST
+    qk apple results keep --log LOG --bundle BUNDLE --name NAME --status STATUS [--results DIRECTORY]
+    qk apple results history LANE TEST
 
-A script calls `keep` once per run, on a pass as on a failure. It writes what `qk simulator-tests` keeps of
+A script calls `keep` once per run, on a pass as on a failure. It writes what `qk apple simulator-tests` keeps of
 a run (matrix.kept), simulator-tests/NAME.log and NAME.json, in DIRECTORY, or else the lane's results/ that
 `qk run` names in QUEUEKEEPER_RESULTS_DIR and brings back from another Mac, and prints one line per test case.
 STATUS is the exit status of the script's xcodebuild. A lane's output goes to its log, so `qk run` prints
 these lines again from results/ when the lane ends, here or, for a run on another Mac, once its results
-have come back (report); it leaves out what `qk simulator-tests` kept, whose lanes print their own.
+have come back (report); it leaves out what `qk apple simulator-tests` kept, whose lanes print their own.
 Use --activity-timing-prefix PREFIX to keep activities titled "PREFIX N s" under each test. The number
 in the title measures the wait. An unreadable activity tree is reported separately from the test outcome.
 
@@ -116,7 +116,7 @@ def stated_total(match):
 
 
 # The totals line `lines` prints for one run, and how to count it (queuekeeper.plugins.LOG_TOTALS). A script that calls
-# qk results keep can run each device in a separate xcodebuild, so these include every device whether or not the lane's
+# qk apple results keep can run each device in a separate xcodebuild, so these include every device whether or not the lane's
 # script echoed xcodebuild's own totals.
 LOG_TOTAL = (re.compile(r"^\S[^\n]*: (\d+) passed, (\d+) failed, (\d+) skipped, "
                         r"(\d+) expected failure, (\d+) unmeasured \(xcodebuild status \-?\d+\)$", re.M), stated_total)
@@ -212,7 +212,7 @@ def history(root, lane, test, out=print):
 
 
 def main(argv, project=None):
-    parser = argparse.ArgumentParser(prog="qk results", description=__doc__.split("\n")[0],
+    parser = argparse.ArgumentParser(prog="qk apple results", description=__doc__.split("\n")[0],
                                      epilog=__doc__.split("\n\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True)
     keeping = actions.add_parser("keep", help="keep and print a test run's per-test outcomes and seconds")
@@ -226,7 +226,7 @@ def main(argv, project=None):
     historical = actions.add_parser("history", help="show a test's outcomes in a lane's retained Xcode results, and "
                                     "its flake history")
     historical.add_argument("lane", help="lane that kept the results")
-    historical.add_argument("test", help="exact test ID, as printed by qk results keep, identifierURL from kept JSON, "
+    historical.add_argument("test", help="exact test ID, as printed by qk apple results keep, identifierURL from kept JSON, "
                             "or TARGET/SUITE/METHOD, as the merge queue names a flaky Xcode test")
     args = parser.parse_args(argv)
     if args.action == "history": return history(Path(project or ".").resolve(), args.lane, args.test)

@@ -41,7 +41,7 @@ SKIP_ARTIFACT_BYTES = 2 * 1024 * 1024
 DEFAULT_JOBS = 4
 # unittest's own exit status for a run that found no tests (Python 3.12 and later).
 NO_TESTS = 5
-# Seconds one test process of `qk unittest` or `qk xctest` may run before it is stopped and left
+# Seconds one test process of `qk unittest` or `qk apple xctest` may run before it is stopped and left
 # unmeasured, unless --timeout says otherwise: a backstop for a hang, which would otherwise hold the
 # whole run until its lane's limit. More than twice the slowest of the toolkit's own, test_remote's
 # 817 s at one-minute load averages of 100 to 280 on this Mac (2026-10-31).

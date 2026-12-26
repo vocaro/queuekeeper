@@ -7,7 +7,7 @@ from queuekeeper import config, plugins
 APP_PLATFORMS = {"mac": True, "ios": False}
 
 def app(declared):
-    """The app `qk app` keeps and runs (app_builds.py)."""
+    """The app `qk apple app` keeps and runs (app_builds.py)."""
     if not isinstance(declared, dict) or set(declared) - {"project", "workspace", "directory", "configuration",
                                                           "prepare", "links", *APP_PLATFORMS}:
         raise ValueError("app supports only project or workspace, directory, configuration, prepare, links, mac and ios")
@@ -120,7 +120,7 @@ def remote_environment(lane, names):
     if re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(first).name):
         first = next(words, "")
     tool = Path(first).name
-    qk_simulators = tool == "qk" and next(words, "") == "simulator-tests"
+    qk_simulators = tool == "qk" and (next(words, ""), next(words, "")) == ("apple", "simulator-tests")
     xcode = tool == "xcodebuild" or (tool == "xcrun" and next(words, "") == "xcodebuild")
     xcode_tests = xcode and any(word in {"test", "test-without-building"} for word in words)
     if not (qk_simulators or xcode_tests or lane.get("idioms") is not None):

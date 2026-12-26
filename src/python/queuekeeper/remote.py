@@ -1503,7 +1503,7 @@ def kept_runs(folder):
 def pruned_runs(base, lane):
     """How many of a lane's runs in a store (store(root)) kept results that are gone now, which pruning
     (KEPT_RESULTS_RULE) or a hand removal took: a receipt, which is never pruned, that names keptResults beside no
-    results folder. The per-test outcomes of these runs can no longer be read (`qk results history` says so). A
+    results folder. The per-test outcomes of these runs can no longer be read (`qk apple results history` says so). A
     receipt that cannot be read is not counted."""
     gone = 0
     if not Path(base).is_dir(): return gone
@@ -2483,7 +2483,7 @@ PROGRESS_INTERVAL = 300
 PROGRESS_LINES = 200
 PROGRESS_WIDTH = 300
 # A lane's log line that says what it has reached: a project's iOS script's (ExampleApp's test-ios.sh, as of 2026-11-09)
-# and the toolkit's own simulator pool's and qk simulator-tests's.
+# and the toolkit's own simulator pool's and qk apple simulator-tests's.
 PROGRESS_LINE = re.compile(r"(?:Taking: |TOOK |Testing: |Passed: |Failed: |Unmeasured: |BUILD |BUILT |TEST |SHARD "
                            r"|PASS |FAIL |UNMEASURED )")
 # The group launcher writes these member endings to stdout (parallel.lanes); member commands log to separate files.
@@ -5924,7 +5924,7 @@ def reap_there(host, request, stop_leftovers=True):
 
 def reap_lines(where, report, listing=True, held=False):
     """What is said of offload_host.reap's report for a Mac: each stop, failure, release and problem, and with
-    listing, what it found and left running, as `qk simulator-pool reap` prints them. Nothing when it found
+    listing, what it found and left running, as `qk apple simulator-pool reap` prints them. Nothing when it found
     nothing. A held entry whose process is gone is named with listing or held, and otherwise only when this
     reap stopped its simulator; its recover command runs on where unless where is HERE."""
     if not isinstance(report, dict): return []
@@ -5992,7 +5992,7 @@ def leftover_lines(host, census, missing):
                      f"depends on it. Retain identity, start time, command line, ownership and dependency evidence. "
                      f"Recheck identity and ownership immediately before stopping and report the action and outcome. "
                      f"If attribution or dependencies remain uncertain, ask the owner before stopping. "
-                     f"Use `qk simulator-pool reap` for stale pool simulators. See "
+                     f"Use `qk apple simulator-pool reap` for stale pool simulators. See "
                      f"Processes left over from runs in the user guide:")
     for row in rows:
         written = row.get("written")

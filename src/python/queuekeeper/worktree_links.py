@@ -8,7 +8,7 @@ it looked for. `git worktree repair` run from the new place mends both links, bu
 worktree that moved too, and nothing brings back a registration that was pruned first.
 
 `doctor` reports the broken links of a project and changes nothing. `relink` mends the link of one checkout that
-Queuekeeper made itself, a queue's worker's or `qk app`'s source, when it is proven to be that checkout. Everything
+Queuekeeper made itself, a queue's worker's or `qk apple app`'s source, when it is proven to be that checkout. Everything
 is read from the files, since Git cannot run in a worktree whose link is broken.
 """
 import contextlib

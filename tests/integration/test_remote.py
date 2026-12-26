@@ -396,7 +396,7 @@ class RemoteReportingTests(unittest.TestCase):
         self.assertIsNone(progress.work_observation)
 
     def test_the_clock_line_names_a_lanes_timeout_and_only_a_stated_test_allowance(self):
-        command = ["python3", "scripts/qk", "simulator-tests", "--scheme", "A",
+        command = ["python3", "scripts/qk", "apple", "simulator-tests", "--scheme", "A",
                    "--runtime", "iOS-27-2", "--device", "iPhone-17-Pro"]
         lanes = {"plain": {"command": ["sh", "scripts/test-ios.sh", "simulator-tests"], "timeout": 12300},
                  "pool": {"command": command, "timeout": 900},
@@ -422,7 +422,7 @@ class RemoteReportingTests(unittest.TestCase):
             self.assertIn("its timeout is 900s;", said("pool", "--test-allowance"))
             self.assertIn(f"its timeout is {processes.DEFAULT_LIMIT:g}s;", said("forwarded", "--repeat", "invalid"))
         self.assertEqual(output.getvalue() + error.getvalue(), "")
-        with patch.object(plugins, "TEST_ALLOWANCE", [lambda words: 90 if words == command[3:] + ["--flag"] else None]):
+        with patch.object(plugins, "TEST_ALLOWANCE", [lambda words: 90 if words == command[4:] + ["--flag"] else None]):
             self.assertIn("the default test allowance is set to 90s;", said("pool", "--flag"))
 
     def test_the_clock_line_names_a_declared_allowance_and_the_slowest_measured_step(self):
@@ -3035,15 +3035,15 @@ class LeftoverCensusTests(unittest.TestCase):
         """A device record whose pool member udid is reserved, as simulators/pool.py reserves it."""
         self.record.write_text(json.dumps({"vocaroDeviceHandoff": 1, "revision": 1, "devices": {"Example iPhone 17 Pro 1": {
             "revision": 1, "device": udid, "ownerChatID": "simulator-tests-1", "state": "reserved", "activeRun": False,
-            "purpose": "qk simulator-tests Example", **entry}}}))
+            "purpose": "qk apple simulator-tests Example", **entry}}}))
 
     def ios_tests(self):
         """An ios-tests lane's run in the checkout, admitted at LATER, as another Mac runs one: qk
-        simulator-tests names its devices by their kind, and CoreSimulator starts the reserved member's
+        apple simulator-tests names its devices by their kind, and CoreSimulator starts the reserved member's
         launchd_sim under launchd, with the simulator's processes below it."""
         self.process(5000, 900, f"/usr/bin/python3 {self.checkout.parent}/example-project/bin/qk --project "
                      f"{self.checkout} run ios-tests", cwd=str(self.checkout), start=LATER)
-        self.process(5010, 5000, "/usr/bin/python3 scripts/qk simulator-tests --scheme Example --runtime "
+        self.process(5010, 5000, "/usr/bin/python3 scripts/qk apple simulator-tests --scheme Example --runtime "
                      "com.apple.CoreSimulator.SimRuntime.iOS-27-0 --device iPhone-17-Pro", cwd=str(self.checkout), start=LATER)
         devices = self.home / offload_host.DEVICES
         self.process(7000, 1, f"launchd_sim {devices}/{DEVICE}/data/var/run/launchd_bootstrap.plist", start=BOOTED)

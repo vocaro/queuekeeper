@@ -1,7 +1,7 @@
-"""Flaky Xcode tests: the merge queue's rerun of a failed `qk simulator-tests` lane's tests, one at a time, and the
-flakes it proved, which `qk results history` counts beside a test's kept outcomes (vocaro/queuekeeper#2).
+"""Flaky Xcode tests: the merge queue's rerun of a failed `qk apple simulator-tests` lane's tests, one at a time, and the
+flakes it proved, which `qk apple results history` counts beside a test's kept outcomes (vocaro/queuekeeper#2).
 
-A lane whose command is `qk simulator-tests` keeps each device's per-test outcomes, with Xcode's exact identifier URL,
+A lane whose command is `qk apple simulator-tests` keeps each device's per-test outcomes, with Xcode's exact identifier URL,
 in its results folder (matrix.kept). When its gate fails, reruns(lane) names the failed tests from those records as
 TARGET/SUITE/METHOD selectors and reruns each with the lane's own command and `--repeat 1 --erase --exact --only TEST`:
 on a freshly erased member of each of the lane's device types, a pass or failure counts only when that run's own result
@@ -20,10 +20,10 @@ import re
 import subprocess
 from urllib.parse import unquote, urlsplit
 
-from queuekeeper import lane_results
+from queuekeeper import config, lane_results
 from .simulators import matrix
 
-# The command that keeps the records a rerun reads (matrix.kept).
+# What names the command that keeps the records a rerun reads (matrix.kept), as records kept before `qk apple` name it.
 KEPT_BY = "qk simulator-tests"
 # What a landed tip's Flaky-test trailer and a test.flaky event begin with (merge_queue.flake_words).
 PROVEN = re.compile(r"^(\S+) failed the gate at ([0-9a-f]{7,40})\b")
@@ -50,7 +50,7 @@ def expected_runs(args):
 
 
 def failed(results, expected):
-    """([selector], None), the tests a failed run of a `qk simulator-tests` lane failed, in order, each once, from the
+    """([selector], None), the tests a failed run of a `qk apple simulator-tests` lane failed, in order, each once, from the
     records it kept in results, its results folder, for each of expected, its test runs; or (None, why it names none)."""
     folder = Path(results) / matrix.KEPT
     tests = []
@@ -59,7 +59,7 @@ def failed(results, expected):
         try:
             record = json.loads(path.read_text())
             if not isinstance(record, dict) or record.get("keptBy") != KEPT_BY:
-                return None, f"{path} is not a record qk simulator-tests kept"
+                return None, f"{path} is not a record qk apple simulator-tests kept"
         except FileNotFoundError:
             return None, f"{name} kept no record in {folder}, so whether its tests ran is not known"
         except (OSError, ValueError) as error:
@@ -90,16 +90,15 @@ def failed(results, expected):
 
 
 def reruns(lane):
-    """A plugins.Reruns for a lane whose command is `qk simulator-tests` and runs each device's tests whole, with no
+    """A plugins.Reruns for a lane whose command is `qk apple simulator-tests` and runs each device's tests whole, with no
     test argument but -only-testing and -skip-testing, so that one failed test can run alone; else None. Its exits
     follow qk's: an unmeasured rerun gives no verdict (no_verdict)."""
     from queuekeeper import plugins
     command = lane.get("command") if isinstance(lane, dict) else None
     if not isinstance(command, list) or not all(isinstance(word, str) for word in command): return None
-    at = next((index for index in range(len(command) - 1)
-               if Path(command[index]).name == "qk" and command[index + 1] == "simulator-tests"), None)
+    at = config.queuekeeper_at(command, "apple", "simulator-tests")
     if at is None: return None
-    words = command[at + 2:]
+    words = command[at + 1:]
     try: args = matrix.parse(words, parser_factory=matrix._ClockArguments)
     except (ValueError, SystemExit): return None
     if args.repeat is not None or args.only or args.build_only or args.workers \
@@ -137,7 +136,7 @@ def proven(root):
 
 
 def register():
-    """Have the merge queue rerun a failed qk simulator-tests lane's tests alone before a bisect."""
+    """Have the merge queue rerun a failed qk apple simulator-tests lane's tests alone before a bisect."""
     from queuekeeper import plugins
     known = getattr(plugins, "RERUNS", None)
     # An older core reruns no plugin's tests.

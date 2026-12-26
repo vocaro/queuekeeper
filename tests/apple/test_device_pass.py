@@ -1,4 +1,4 @@
-"""The release's device pass as a lane, `qk device-pass` (historical issue 148)."""
+"""The release's device pass as a lane, `qk devices pass` (historical issue 148)."""
 import contextlib
 from io import StringIO
 import json
@@ -354,7 +354,7 @@ class DevicePass(Fixture):
         parts, code, said = self.run_pass(["AndroidPhone 2"], self.command())
         self.assertEqual((code, parts["AndroidPhone 2"].outcome), (0, "passed"), said)
         with contextlib.redirect_stderr(StringIO()):
-            self.assertEqual(cli.main(["device-pass", "--device", "AndroidPhone 2", "--owner", "session-a",
+            self.assertEqual(cli.main(["devices", "pass", "--device", "AndroidPhone 2", "--owner", "session-a",
                                        "--wait", "0", "--", *self.command()]), 0)
 
     def test_a_mistyped_key_is_refused_before_any_device_is_taken_naming_the_keys_the_record_holds(self):
@@ -365,24 +365,24 @@ class DevicePass(Fixture):
 
     def test_the_command_line(self):
         with contextlib.redirect_stderr(StringIO()) as error:
-            code = cli.main(["device-pass", "--device", "iPad", "--owner", "session-a", "--wait", "0", "--",
+            code = cli.main(["devices", "pass", "--device", "iPad", "--owner", "session-a", "--wait", "0", "--",
                              *self.command()])
         self.assertEqual(code, 0, error.getvalue())
         self.assertIn("device-pass: iPad: passed: exit 0", error.getvalue())
         # An iPhone another session holds is not run.
         self.hold_iphone(owner="session-b")
         with contextlib.redirect_stderr(StringIO()) as error:
-            code = cli.main(["device-pass", "--device", "iPhone", "--owner", "session-a", "--wait", "0", "--",
+            code = cli.main(["devices", "pass", "--device", "iPhone", "--owner", "session-a", "--wait", "0", "--",
                              *self.command()])
         self.assertEqual(code, device_pass.UNMEASURED)
         # No command, no session, or a device that is no paired one: refused.
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            cli.main(["device-pass", "--device", "iPad"])
+            cli.main(["devices", "pass", "--device", "iPad"])
         with contextlib.redirect_stderr(StringIO()) as error:
-            self.assertEqual(cli.main(["device-pass", "--device", "Duo", "--owner", "session-a", "--", "true"]), 2)
+            self.assertEqual(cli.main(["devices", "pass", "--device", "Duo", "--owner", "session-a", "--", "true"]), 2)
         self.assertIn("Duo is not in this Mac's device record; it holds iPad, iPhone. Nothing was taken", error.getvalue())
         with contextlib.redirect_stderr(StringIO()) as error:
-            self.assertEqual(cli.main(["device-pass", "--device", "iPad", "--", "true"]), 2)
+            self.assertEqual(cli.main(["devices", "pass", "--device", "iPad", "--", "true"]), 2)
         self.assertIn("name the session", error.getvalue())
         self.assertEqual(len(self.ran()), 1)
 
@@ -441,7 +441,7 @@ class ReleaseLane(Fixture):
 
 class Placement(unittest.TestCase):
     def test_a_device_pass_lane_needs_here_and_a_gate_that_runs_one_warns(self):
-        command = ["python3", "scripts/qk", "device-pass", "--device", "iPad", "--", "run"]
+        command = ["python3", "scripts/qk", "devices", "pass", "--device", "iPad", "--", "run"]
         budgeted = {"budgetMinutes": 30, "timeout": 60}
         gate = {"command": ["true"], **budgeted}
         heavy = {"command": command, "resource": "heavy", "timeout": 60}

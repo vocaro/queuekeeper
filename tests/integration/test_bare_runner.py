@@ -76,9 +76,10 @@ class WhichCommands(Folder):
             with self.subTest(command): self.assertEqual(self.bare(*command), (command, False))
 
     def test_a_plugins_runner_is_bare_and_its_other_commands_are_not(self):
-        with patch.object(plugins, "RUNNERS", {("unity", "test"), ("xctest",)}):
+        with patch.object(plugins, "RUNNERS", {("unity", "test"), ("apple", "xctest")}):
             self.assertTrue(self.bare("unity", "test", "--platform", "PlayMode")[1])
-            self.assertTrue(self.bare("xctest", "-j", "4")[1])
+            self.assertTrue(self.bare("apple", "xctest", "-j", "4")[1])
+            self.assertFalse(self.bare("apple", "results", "history")[1])
             self.assertFalse(self.bare("unity", "open")[1])
             self.assertFalse(self.bare("unity")[1])
 
@@ -90,7 +91,7 @@ class WhichCommands(Folder):
                               env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))},
                               timeout=host_isolation.stretched(60))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual({("xctest",), ("simulator-tests",), ("unity", "test"), ("android", "emulator-tests"),
+        self.assertEqual({("apple", "xctest"), ("apple", "simulator-tests"), ("unity", "test"), ("android", "emulator-tests"),
                           ("android", "gradle-tests"), ("android", "cargo")}, set(ast.literal_eval(done.stdout)))
 
     def test_a_runner_inside_an_admission_is_not_bare(self):
@@ -124,15 +125,15 @@ class CommandSent(Folder):
                     self.assertEqual(cli.merge_queue.UNITTEST_SUMMARY.findall(output + said), ["OK"])
 
     def test_xctest_repeats_its_result_after_admission_notes_as_unittest_does(self):
-        """qk xctest prints the summary qk unittest does, and a run another Mac ran ends with the note that its
+        """qk apple xctest prints the summary qk unittest does, and a run another Mac ran ends with the note that its
         build products stayed there (#206)."""
         summary = "queuekeeper xctest: 7 tests (1 skipped) in 2 processes, 4 at a time, 3.0s: OK"
-        said, _ = self.repeated("xctest", summary, "queuekeeper: the command ran on another Mac, so its build "
+        said, _ = self.repeated("apple xctest", summary, "queuekeeper: the command ran on another Mac, so its build "
                                 "products stayed there", 0)
         self.assertEqual(said.splitlines()[-1], f"  {summary} (command exit 0)")
 
     def test_a_runner_with_no_such_summary_adds_nothing(self):
-        said, _ = self.repeated("simulator-tests", "queuekeeper unittest: 7 tests (0 skipped) in 1 processes, 4 at a "
+        said, _ = self.repeated("apple simulator-tests", "queuekeeper unittest: 7 tests (0 skipped) in 1 processes, 4 at a "
                                 "time, 1.0s: OK", "a note", 0)
         self.assertEqual(said, "")
 
@@ -144,9 +145,10 @@ class CommandSent(Folder):
         def admitted(command):
             yield {"status": None, "output": output}
         said = io.StringIO()
-        with patch.object(cli.run_progress, "admitted", admitted), \
+        with patch.object(plugins, "RUNNERS", {("apple", "xctest"), ("apple", "simulator-tests")}), \
+                patch.object(cli.run_progress, "admitted", admitted), \
                 patch.object(cli, "admitted_run", return_value=status), contextlib.redirect_stderr(said):
-            self.assertEqual(cli.admitted_runner(self.root, [runner], 0), status)
+            self.assertEqual(cli.admitted_runner(self.root, runner.split(), 0), status)
         return said.getvalue(), output.read_text()
 
     def test_a_project_with_a_launcher_is_run_again_by_its_path_from_here(self):
@@ -159,8 +161,8 @@ class CommandSent(Folder):
         self.assertEqual(cli.runner_command(self.root, ["unittest"]), ["python3", "../scripts/qk", "unittest"])
 
     def test_a_project_with_no_launcher_is_run_again_by_the_toolkits_command(self):
-        self.assertEqual(cli.runner_command(self.root, ["xctest"]),
-                         ["python3", str(cli.TOOLKIT_ROOT / "bin/qk"), "--project", ".", "xctest"])
+        self.assertEqual(cli.runner_command(self.root, ["apple", "xctest"]),
+                         ["python3", str(cli.TOOLKIT_ROOT / "bin/qk"), "--project", ".", "apple", "xctest"])
 
     def test_in_a_project_the_runner_goes_to_admit_with_the_project(self):
         self.project()

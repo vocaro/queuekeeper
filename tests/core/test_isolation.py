@@ -94,8 +94,8 @@ class Settings(unittest.TestCase):
 
     def test_only_admitted_top_level_commands(self):
         for invalid in ({"resource": "self"}, {"devices": ["phone"]}, {"deviceRunMinutes": 1},
-                        {"command": ["python3", "scripts/qk", "device-pass", "--device", "phone"]},
-                        {"compileFirst": ["qk", "device-pass"]}, {"foreground": True}, {"display": True},
+                        {"command": ["python3", "scripts/qk", "devices", "pass", "--device", "phone"]},
+                        {"compileFirst": ["qk", "devices", "pass"]}, {"foreground": True}, {"display": True},
                         {"unlockedScreen": True}):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "queue.lanes"):
                 config.parse(json.dumps(project(isolation=USER, **invalid)))

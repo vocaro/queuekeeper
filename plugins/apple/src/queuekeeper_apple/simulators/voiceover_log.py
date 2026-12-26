@@ -1,4 +1,4 @@
-"""VoiceOver's own log of a pool member a `qk simulator-tests --voiceover --voiceover-log` run holds, kept beside its
+"""VoiceOver's own log of a pool member a `qk apple simulator-tests --voiceover --voiceover-log` run holds, kept beside its
 xcodebuild log (vocaro/queuekeeper#358).
 
 XCTest's XCUIVoiceOverService.currentSpeech() gives only the latest utterance, so a phrase spoken and then replaced,

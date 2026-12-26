@@ -158,9 +158,9 @@ bare, with no `cd`, redirect or wrapper around it: the background command's outp
 status already hold the result, and a permission rule that allows `qk land` matches only the bare
 command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
 Take every simulator from this project's pool, also for a quick check by hand:
-`qk admit --here -- qk simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
-`qk simulator-pool release UDID` gives it back when you are done; `qk simulator-tests` takes its own. Never
-create or clone a simulator yourself, and never use one of another project, another session or Xcode's
-defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server
-included, before it attaches to a device or picks one itself; never a name or `booted`.
+`qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+`qk apple simulator-pool release UDID` gives it back when you are done; `qk apple simulator-tests` takes its
+own. Never create or clone a simulator yourself, and never use one of another project, another session or
+Xcode's defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP
+server included, before it attaches to a device or picks one itself; never a name or `booted`.
 <!-- queuekeeper:agents end -->

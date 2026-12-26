@@ -21,7 +21,7 @@ commit. Nothing else explains a fall away: without such a run the failure names 
 baseline, in the words the queue reads (MAIN_MOVED) to hold with no entry blamed when the sources show main removed
 tests and no entry did.
 
-A run whose parts, such as devices, select tests of their own (lane_record's countedApart, as qk simulator-tests
+A run whose parts, such as devices, select tests of their own (lane_record's countedApart, as qk apple simulator-tests
 --device-test-arg asks) records each part's counts too, under `parts`, and each is held the same way to the same
 baseline's count of that part, so that a test lost on one device is not hidden by one gained on another
 (vocaro/queuekeeper#663). A baseline that recorded no parts holds the total alone.

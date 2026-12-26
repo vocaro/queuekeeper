@@ -667,7 +667,7 @@ class OfflineGates(Recorded):
     def test_a_lane_queue_lanes_names_or_a_group_runs_warns_too(self):
         self.declare(iPhone={"reach": ["cable"], "absent": "offline"})
         config = {"lanes": {"checks": {"parallel": ["unit", "device"]}, "unit": {"command": ["true"]},
-                            "device": {"command": ["qk", "device-pass", "--device", "iPhone", "--", "true"]}},
+                            "device": {"command": ["qk", "devices", "pass", "--device", "iPhone", "--", "true"]}},
                   "queue": {"lanes": ["checks"]}}
         warnings = reach.offline_gates(self.path, config)
         self.assertEqual(len(warnings), 1)

@@ -1032,7 +1032,7 @@ class RecordTests(unittest.TestCase):
         self.assertIn(f"{reservations.FOREGROUND}: held; owner session-a", output)
         self.assertNotIn("iPad: held", output)
         self.assertNotIn("Duo: released", output)
-        # Without $QUEUEKEEPER_DEVICE_OWNER it is the agent session's, as `simulator-pool release --mine` resolves it.
+        # Without $QUEUEKEEPER_DEVICE_OWNER it is the agent session's, as `apple simulator-pool release --mine` resolves it.
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-b", "CODEX_THREAD_ID": ""}):
             output = self.cli("status", "--mine")[1]
         self.assertIn("iPad: held; owner session-b", output)

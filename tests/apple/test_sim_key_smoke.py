@@ -136,7 +136,7 @@ class SmokeTests(unittest.TestCase):
     def test_nothing_measured_is_unmeasured_not_failed(self):
         cases = [
             # No member could be taken: nothing to release.
-            (FakeSafari(take_why="qk simulator-pool take exited 3"), "no iPhone-17-Pro on iOS-27-0 could be taken", 0),
+            (FakeSafari(take_why="qk apple simulator-pool take exited 3"), "no iPhone-17-Pro on iOS-27-0 could be taken", 0),
             # The page never reported: openurl is tried twice.
             (FakeSafari(load=False, open_status=60), "never reported back", 1),
             # sim-key could not reach the HID service.

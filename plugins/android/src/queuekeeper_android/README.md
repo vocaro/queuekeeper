@@ -125,7 +125,7 @@ emulator, and the kinds run at the same time. For each kind it installs both APK
 reading each test's outcome as it streams.
 
 - `--shards N` spreads one kind's test classes across N emulators. Shards are packed by how long each class took in
-  the last run, the same way `qk simulator-tests --shards` packs them.
+  the last run, the same way `qk apple simulator-tests --shards` packs them.
 - `--repeat N` runs everything N times on fresh emulators from the one build.
 - `--class CLASS[#METHOD]` limits the run to particular tests, and `--argument KEY=VALUE` passes an instrumentation
   argument.
@@ -271,7 +271,7 @@ Clean builds of math-motif's tests for `aarch64-linux-android` took:
 ## Physical devices
 
 An Android phone is reserved in the same record as an iPhone, under its adb serial, and goes through the same
-`qk devices` and `qk device-pass` commands. The first reservation records the device:
+`qk devices` and `qk devices pass` commands. The first reservation records the device:
 
 ```sh
 qk devices reserve AndroidPhone --owner S --revision 0 --purpose "..." --release-by T --device 33041FDH2000QK
@@ -354,7 +354,7 @@ Tried on 2026-12-09 on a Redmi 14C (model 2409BRN2CY), HyperOS 3.0, Android 16 (
 attached beside it (vocaro/queuekeeper#243).
 
 - Its serial listed and was read as a physical device, `health` passed it and refused an absent serial, and
-  `devices reserve`, `devices run` and `qk device-pass` took it.
+  `devices reserve`, `devices run` and `qk devices pass` took it.
 - Reserving it set Do Not Disturb to priority and releasing it put `zen_mode` back to off.
 - A notification posted during a run made the run unmeasured and ran it once more.
 - TalkBack's two settings read `null` and `0`. Writing them was refused, and so was installing an app: see below.

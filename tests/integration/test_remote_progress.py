@@ -185,7 +185,7 @@ class RemoteProgressTests(RemoteCase):
         launcher.write_text("print('TEST simulated')\nprint('Repeat series: asked 3 repeats')\n")
         settings = self.project / "queuekeeper.json"
         config = json.loads(settings.read_text())
-        config["lanes"]["pool"] = {"command": [sys.executable, "scripts/qk", "simulator-tests", "--scheme", "A",
+        config["lanes"]["pool"] = {"command": [sys.executable, "scripts/qk", "apple", "simulator-tests", "--scheme", "A",
                                               "--runtime", "iOS-27-2", "--device", "iPhone-17-Pro"],
                                    "timeout": 900}
         settings.write_text(json.dumps(config))

@@ -52,7 +52,7 @@ XCTEST_ISSUE = re.compile(r"^([^\s:][^:\n]*):(\d+): error: -\[([^\]\n]+)\] : ", 
 SWIFT_TESTING_FAILED_RUN = re.compile(r"Test run with \d+ tests?(?: in \d+ suites?)? failed")
 SWIFT_TESTING_FAILED = re.compile(r"^\S+ Test (?!run with \d)(.+?) failed after ", re.M)
 SWIFT_TESTING_ISSUE = re.compile(r"^\S+ Test (?!run with \d)(.+?) recorded an issue at ([^:\n]+):(\d+)", re.M)
-# qk simulator-tests' line for a device, which counts the tests that failed on it apart, as the device's result bundle or
+# qk apple simulator-tests' line for a device, which counts the tests that failed on it apart, as the device's result bundle or
 # its console does: `Executed 5 tests, 1 skipped, 2 failed`. The lines that name them are in the device's log alone.
 DEVICE_FAILED = re.compile(r"Executed \d+ tests(?:, \d+ skipped)?, (\d+) failed\b")
 # unittest's heading for a failure or error, what ends its traceback, and a traceback's frame (lane_results.FRAME).
@@ -109,7 +109,7 @@ RUNS = ".runs"
 def failed_tests(text):
     """(the tests a log reports failed, or None when its totals say some failed but name none, the errors pytest
     counts apart from its tests). Within a qk unittest process's output only unittest's own totals count, as for the
-    tests that ran (lane_results.outside_unittest), and a device's log that qk simulator-tests quotes counts nothing
+    tests that ran (lane_results.outside_unittest), and a device's log that qk apple simulator-tests quotes counts nothing
     beside the device's own line (lane_results.unquoted)."""
     text, stated = lane_results.set_apart(text)
     total, errors = sum(said.get("failed", 0) for said in stated), 0
@@ -211,7 +211,7 @@ def pytest_failing(text):
 
 
 def failing(text):
-    """Each failing test a log names, once, as (name, FILE:LINE or None), the device logs qk simulator-tests quotes
+    """Each failing test a log names, once, as (name, FILE:LINE or None), the device logs qk apple simulator-tests quotes
     among them (lane_results.unquoted)."""
     text, stated = lane_results.set_apart(text)
     found, text = {}, lane_results.unquoted(text, keep=True)

@@ -646,7 +646,7 @@ def exclusive_refusal(config, command):
                 f"run it with `qk run {name}`, or, if its run "
                 f"really needs the host to itself, give the lane \"resource\": \"exclusive\"")
     return None
-# The platforms `qk app` builds an app for, and whether each is kept after every gated landing unless the
+# The platforms `qk apple app` builds an app for, and whether each is kept after every gated landing unless the
 # project says otherwise: the Mac build is, so that the newest landed app opens at once; a device build is
 # made when a device asks for it (app_builds.py).
 

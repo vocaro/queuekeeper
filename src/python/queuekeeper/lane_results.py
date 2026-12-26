@@ -13,12 +13,12 @@ import uuid
 SKIPPED = r"(?:, with (\d+) tests? skipped)?"
 SUITE_TOTAL = re.compile(r"^[ \t]*Test Suite '([^'\n]*)' (?:passed|failed) at [^\n]*\n\s*Executed (\d+) tests?\b" + SKIPPED, re.M)
 # A wrapper's own line counts like XCTest's, or names its skips beside a count that already leaves them out, as
-# qk simulator-tests's line for a device does: `PASS iPhone-17-Pro: Executed 57 tests, 5 skipped in 106s`
+# qk apple simulator-tests's line for a device does: `PASS iPhone-17-Pro: Executed 57 tests, 5 skipped in 106s`
 # (vocaro/queuekeeper#250). The second group is skips within the count, the third skips beside it.
 EXECUTED = re.compile(r"Executed (\d+) tests?\b(?:, with (\d+) tests? skipped|, (\d+) skipped\b)?")
 # A repeat series recaps each device's result after that result has already been printed.
 SERIES_RUN_RECAP = re.compile(r"^[ \t]*SERIES \S+ run \d+ of \d+:[^\n]*$", re.M)
-# qk simulator-tests' line for a device or build that failed, `FAIL KIND: DETAIL; log: PATH`, and the last lines of
+# qk apple simulator-tests' line for a device or build that failed, `FAIL KIND: DETAIL; log: PATH`, and the last lines of
 # that log it quotes under it, each indented by four spaces. The device's line counts its tests already: read again,
 # the quoted Swift Testing run line made one filtered test that failed `2 ran, and the log does not say how many of
 # them failed` (vocaro/queuekeeper#81).
@@ -29,7 +29,7 @@ GROUP_TAIL = re.compile(r"^((?:FAIL|UNMEASURED|NOT RUN) [^\n]+ \(\d+s, status -?
                         r"(?:    [^\n]*(?:\n|$))+", re.M)
 # Swift Testing's total counts a test it skipped or that canceled itself, and names neither: each
 # has a line of its own instead (Swift 6.4, October 2026). A case of a parameterized test that canceled
-# itself has none, and is printed as passed: qk xctest's Apple plugin writes its test such a line from the
+# itself has none, and is printed as passed: qk apple xctest's Apple plugin writes its test such a line from the
 # event stream (xctest_shards.canceled_cases, vocaro/queuekeeper#312). A reason is printed as written, its line
 # breaks and quotation marks among it, and other output can come between its lines, so nothing says where one ends.
 # Its first line alone is therefore read, which says that the test skipped and how its reason begins: no match runs
@@ -62,7 +62,7 @@ PYTEST_RAN = ("failed", "passed", "skipped", "xfailed", "xpassed")
 CARGO_TEST_RESULT = re.compile(r"^[ \t]*test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
                                r"\d+ measured; \d+ filtered out\b", re.M)
 # qk unittest's line over a process's output, `== NAME: OK (3 tests, 1.2s)`, and that output, up to the next
-# process's line or the run's summary (parallel.unittest_main). qk xctest's line names its skips before the seconds.
+# process's line or the run's summary (parallel.unittest_main). qk apple xctest's line names its skips before the seconds.
 UNITTEST_PROCESS = re.compile(r"^== \S[^\n]* \(\d+ tests, [\d.]+s\)\n.*?(?=^== |^queuekeeper unittest: )", re.M | re.S)
 
 
@@ -299,7 +299,7 @@ SHORT_OF_SPACE = "is short of disk space"
 # SKIPPED tests/test_x.py::test_y[1] - Skipped: Unmeasured: ... (pytest 8.4.2, with and without
 # pytest-xdist 3.8.0, November 2026). Its -v lines truncate the reason, and under xdist omit it.
 UNMEASURED_TEST = re.compile(r"^.*:\d+: -\[[^\]\n]+\] : Test skipped - Unmeasured:.*$"
-                             # qk simulator-tests' line for one a result bundle records: DEVICE: -[TEST] : ...
+                             # qk apple simulator-tests' line for one a result bundle records: DEVICE: -[TEST] : ...
                              r"|^\S+: -\[[^\]\n]+\] : Test skipped - Unmeasured:.*$"
                              r"|^\S+ Test .* (?:skipped|was cancelled after [^:\n]{0,200}): \"Unmeasured:.*$"
                              r"|^.* \.\.\. skipped (?:'Unmeasured:.*'|\"Unmeasured:.*\")$"
@@ -328,7 +328,7 @@ def repeats_asked(arguments):
 
 
 def series_reported(text):
-    """How many repeats a log's series says were asked for, from qk simulator-tests' summary, or None when the log
+    """How many repeats a log's series says were asked for, from qk apple simulator-tests' summary, or None when the log
     reports no series: a command that ignored --repeat ran it once at most, whatever its status says."""
     found = SERIES.findall(set_apart(text)[0])
     return int(found[-1]) if found else None

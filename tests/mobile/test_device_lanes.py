@@ -33,12 +33,12 @@ class DeviceLanes(unittest.TestCase):
                                                             "device": {"command": taking[0]}}}), [])
 
     def test_a_gate_that_names_only_simulator_types_does_not_warn(self):
-        # vocaro/queuekeeper#113: qk simulator-tests's --device names a simulator type the pool supplies.
+        # vocaro/queuekeeper#113: qk apple simulator-tests's --device names a simulator type the pool supplies.
         budgeted = {"budgetMinutes": 30, "timeout": 60}
-        simulators = [["python3", "scripts/qk", "simulator-tests", "--scheme", "S", "--runtime", "iOS-27-0",
+        simulators = [["python3", "scripts/qk", "apple", "simulator-tests", "--scheme", "S", "--runtime", "iOS-27-0",
                        "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--"],
-                      ["qk", "simulator-tests", "--device=iPhone-17-Pro", "--runtime", "iOS-27-0"],
-                      ["python3", "scripts/qk", "simulator-pool", "take", "--device", "iPhone-17-Pro",
+                      ["qk", "apple", "simulator-tests", "--device=iPhone-17-Pro", "--runtime", "iOS-27-0"],
+                      ["python3", "scripts/qk", "apple", "simulator-pool", "take", "--device", "iPhone-17-Pro",
                        "--runtime", "iOS-27-0"]]
         for command in simulators:
             with self.subTest(command=command):
@@ -48,13 +48,13 @@ class DeviceLanes(unittest.TestCase):
                            "gate": {"parallel": ["unit", "ios-tests"], "budgetMinutes": 30}}}
         self.assertEqual(device_lanes.warnings(None, group), [])
         # The positive controls: a physical device taken beside, or after, a simulator command's options.
-        for command in [["python3", "scripts/qk", "device-pass", "--device", "iPad", "--", "run"],
+        for command in [["python3", "scripts/qk", "devices", "pass", "--device", "iPad", "--", "run"],
                         ["python3", "scripts/qk", "remote", "run", "--device", "iPhone", "ui-tests"],
                         ["python3", "scripts/qk", "devices", "take", "iPad", "--", "python3", "scripts/qk",
-                         "simulator-tests", "--device", "iPhone-17-Pro"],
-                        ["python3", "scripts/qk", "simulator-tests", "--device", "iPhone-17-Pro", "--", "tool",
+                         "apple", "simulator-tests", "--device", "iPhone-17-Pro"],
+                        ["python3", "scripts/qk", "apple", "simulator-tests", "--device", "iPhone-17-Pro", "--", "tool",
                          "--device", "iPad"],
-                        ["simulator-tests", "--device", "iPad"]]:
+                        ["apple", "simulator-tests", "--device", "iPad"]]:
             with self.subTest(command=command):
                 self.assertTrue(device_lanes.takes_device(command))
                 warnings = device_lanes.warnings(None, {"lanes": {"gate": {"command": command, **budgeted}}})
@@ -64,12 +64,12 @@ class DeviceLanes(unittest.TestCase):
         self.assertEqual(len(device_lanes.warnings(None, mixed)), 1)
 
     def test_a_device_command_is_read_behind_any_launcher(self):
-        for command in (["qk", "device-tests", "--device", "x"], [sys.executable, "/kit/bin/qk", "xctest", "--device", "x"]):
+        for command in (["qk", "device-tests", "--device", "x"], [sys.executable, "/kit/bin/qk", "apple", "xctest", "--device", "x"]):
             with self.subTest(command=command): self.assertTrue(device_lanes.takes_device(command))
-        self.assertFalse(device_lanes.takes_device(["qk", "simulator-tests", "iphone", "--device", "x"]))
+        self.assertFalse(device_lanes.takes_device(["qk", "apple", "simulator-tests", "iphone", "--device", "x"]))
 
     def test_a_device_pass_that_would_go_to_another_mac_warns(self):
-        lane = {"command": ["python3", "scripts/qk", "device-pass", "--", "run"]}
+        lane = {"command": ["python3", "scripts/qk", "devices", "pass", "--", "run"]}
         [warning] = device_lanes.warnings(None, {"lanes": {"device": lane}})
         self.assertIn('device runs a device pass with no "here"', warning)
         for kept in ({"here": "the iPad is here"}, {"resource": "self"}):

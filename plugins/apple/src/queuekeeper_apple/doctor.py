@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import sys
 
-from queuekeeper import disk, plugins, remote
+from queuekeeper import budgets, disk, plugins, remote
 from queuekeeper.config import qk_said
 from queuekeeper_mobile import devices as device_record
 from . import disk as apple_disk, host_hooks
@@ -189,7 +189,7 @@ def unpooled_simulators(root, config):
 def idioms(command):
     """The idioms of the simulator types a command names with --device: iPhone, iPad or both. A device pass's
     --device names an entry of the device record, a physical device, so it has none here."""
-    if "device-pass" in command: return set()
+    if budgets.passes_devices(command): return set()
     named = [word.split("=", 1)[1] if word.startswith("--device=") else command[index + 1]
              for index, word in enumerate(command)
              if word.startswith("--device=") or (word == "--device" and index + 1 < len(command))]
@@ -203,7 +203,7 @@ def idiom_warnings(config):
     idiom is the project's split, not this. A lane of release.lanes, or of a group there, runs every class on
     every simulator as the control for platform divergence, and a lane whose "idioms" says why its whole
     selection depends on the idiom has said so. So has one that gives a device type a selection of its own, with
-    qk simulator-tests --device-test-arg (vocaro/queuekeeper#663)."""
+    qk apple simulator-tests --device-test-arg (vocaro/queuekeeper#663)."""
     lanes = config.get("lanes", {})
     release = {member for name in config.get("release", {}).get("lanes", [])
                for member in [name, *lanes.get(name, {}).get("parallel", [])]}

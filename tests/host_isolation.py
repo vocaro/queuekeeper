@@ -529,7 +529,7 @@ INHERITED = {
     **dict.fromkeys(("QUEUEKEEPER_APP_STORE", "QUEUEKEEPER_SCREEN_IOREG", "QUEUEKEEPER_JACOCO_CLI"), OWNER_PATH),
     **dict.fromkeys(("QUEUEKEEPER_VISIBILITY", "QUEUEKEEPER_PREPUSH", "QUEUEKEEPER_UNITY_OPEN", "QUEUEKEEPER_UNITY_QUIET"),
                     OWNER_SWITCH),
-    "LLVM_PROFILE_FILE": "qk xctest --record-map names where the instrumented test processes it starts write their "
+    "LLVM_PROFILE_FILE": "qk apple xctest --record-map names where the instrumented test processes it starts write their "
                          "profiles, for the function map (vocaro/queuekeeper#491); it is set for that command's own "
                          "children only, never for a run's, so no suite inherits it",
     cli.parallel.SHARD_VARIABLE: "qk unittest's mark on the test processes it starts, which this module reads above to "

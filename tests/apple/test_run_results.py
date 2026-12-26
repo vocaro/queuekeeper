@@ -1,4 +1,4 @@
-"""`qk results keep`: a passing run's per-test outcomes and seconds, for a lane that runs xcodebuild itself (#260)."""
+"""`qk apple results keep`: a passing run's per-test outcomes and seconds, for a lane that runs xcodebuild itself (#260)."""
 import contextlib
 from io import StringIO
 import json
@@ -63,7 +63,7 @@ CASES = [case("testOpens", "Passed", 1.25), case("testBroken", "Failed", 0.5), c
 
 
 def simulator_tests(root, scenario, *, shards=None, unreadable=(), stopped_by=None, crashed=(), unbooted=()):
-    """Run `qk simulator-tests`' main() over stand-ins for the pool, the build, the boots and xcodebuild, which
+    """Run `qk apple simulator-tests`' main() over stand-ins for the pool, the build, the boots and xcodebuild, which
     leaves each part of scenario the result bundle its tests give. Returns its status, or None for a stopped run.
     A part in unreadable ends with status 65, leaves no bundle and counts nothing in its log; one in crashed ends with
     status 65 and a bundle that names no failed test; a shard in unbooted does not boot."""
@@ -239,7 +239,7 @@ class KeepTests(unittest.TestCase):
     def keep(self, *extra, name="iPhone-17-Pro", status="0", bundle=None):
         out, error = StringIO(), StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(error):
-            result = cli.main(["results", "keep", "--log", str(self.log), "--bundle", str(bundle or self.bundle),
+            result = cli.main(["apple", "results", "keep", "--log", str(self.log), "--bundle", str(bundle or self.bundle),
                                "--name", name, "--status", status, *extra])
         return result, out.getvalue() + error.getvalue()
 
@@ -299,7 +299,7 @@ class KeepTests(unittest.TestCase):
         kept(newer, "ios-tests", "broken", "failed").write_text("[")
         sound = StringIO()
         with patch.object(run_results.remote, "store", return_value=store) as lookup, contextlib.redirect_stdout(sound):
-            self.assertEqual(cli.main(["--project", str(self.root), "results", "history", "ios-tests",
+            self.assertEqual(cli.main(["--project", str(self.root), "apple", "results", "history", "ios-tests",
                                        "Smoke/testOpens()"]), 0)
 
         lookup.assert_called_once_with(self.root)
@@ -558,7 +558,7 @@ class KeepTests(unittest.TestCase):
         self.assertIn("were not kept", output)
 
     def test_a_record_already_kept_is_left_alone(self):
-        # The negative control: a run `qk simulator-tests` kept writes this name itself, in this format.
+        # The negative control: a run `qk apple simulator-tests` kept writes this name itself, in this format.
         self.fixture()
         record = matrix.bundle_record(self.bundle)
         self.assertEqual(matrix.kept("iPhone-17-Pro-1", self.log, record, 0, 12, self.results), self.kept)
@@ -591,7 +591,7 @@ class KeepTests(unittest.TestCase):
 
     def test_a_lane_that_calls_it_shows_each_test_in_eng_runs_output_and_keeps_them_in_its_results(self):
         self.fixture([case("testOpens", "Passed", 1.25)])
-        finished, results = self.lane(sys.executable, str(ENG), "results", "keep", "--log", str(self.log), "--bundle", str(self.bundle),
+        finished, results = self.lane(sys.executable, str(ENG), "apple", "results", "keep", "--log", str(self.log), "--bundle", str(self.bundle),
                                       "--name", "iPhone-17-Pro", "--status", "0")
         self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
         self.assertIn("iPhone-17-Pro: passed 1.250s Smoke/testOpens()", finished.stdout + finished.stderr)
@@ -605,7 +605,7 @@ class KeepTests(unittest.TestCase):
         self.assertNotIn("per-test results", finished.stdout + finished.stderr)
 
     def test_eng_run_does_not_print_a_lanes_own_simulator_tests_records(self):
-        # The negative control: a lane through qk simulator-tests keeps its lines and JSON, and its gate's output is unchanged.
+        # The negative control: a lane through qk apple simulator-tests keeps its lines and JSON, and its gate's output is unchanged.
         self.fixture([case("testOpens", "Passed", 1.25)])
         matrix.kept("iPhone-17-Pro-1", self.log, matrix.bundle_record(self.bundle), 0, 12, self.results)
         out = StringIO()

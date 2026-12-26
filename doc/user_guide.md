@@ -297,7 +297,7 @@ configuration names one lane, `gate`, the command every change must pass:
 | `$comment` | Optional. A note for people who find the file in your repository and don't know what it is, since JSON has no comments. Queuekeeper ignores its text. Releases through v2.0.0 refuse the key, so leave it out there |
 | `schemaVersion` | Always `1` |
 | `name` | The project's name |
-| `plugins` | The [plugins](../README.md#plugins) to load. `[]`, or leaving it out, loads the core alone. Its name was `extensions` until vocaro/queuekeeper#48: a file that still says `extensions` loads no plugin, so a plugin's command, such as `qk simulator-pool`, is an invalid choice, and qk says to rename the key |
+| `plugins` | The [plugins](../README.md#plugins) to load. `[]`, or leaving it out, loads the core alone. Its name was `extensions` until vocaro/queuekeeper#48: a file that still says `extensions` loads no plugin, so a plugin's command, such as `qk apple simulator-pool`, is an invalid choice, and qk says to rename the key |
 | `disk` | `{"startFreeGB": N}`, the free space a lane that fills the disk waits for ([Free disk space](#free-disk-space)) |
 | `queuekeeper` | `{"minimum": "X.Y.Z"}`, the oldest Queuekeeper release the project needs ([The release a project needs](#the-release-a-project-needs)) |
 | `command` | An argument list, not a shell string |
@@ -743,11 +743,11 @@ A project that sets [`simulatorPool`](#the-simulator-pool) gets this at the end 
 
 ```markdown simulatorPool
 Take every simulator from this project's pool, also for a quick check by hand:
-`qk admit --here -- qk simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
-`qk simulator-pool release UDID` gives it back when you are done; `qk simulator-tests` takes its own. Never
-create or clone a simulator yourself, and never use one of another project, another session or Xcode's
-defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server
-included, before it attaches to a device or picks one itself; never a name or `booted`.
+`qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+`qk apple simulator-pool release UDID` gives it back when you are done; `qk apple simulator-tests` takes its
+own. Never create or clone a simulator yourself, and never use one of another project, another session or
+Xcode's defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP
+server included, before it attaches to a device or picks one itself; never a name or `booted`.
 ```
 
 [For agents](#for-agents) has the exit codes and output they can rely on.
@@ -1189,7 +1189,7 @@ The worker tries the cheap explanations before the expensive one:
 Steps 1 and 2 read test names from `qk unittest`, the bundled Python test runner, and are skipped
 when more than five tests failed. A lane whose command is `qk unity test` gets step 1 from the
 [Unity plugin](../plugins/unity/src/queuekeeper_unity/README.md#flaky-tests), and one whose command
-is `qk simulator-tests` gets it from the
+is `qk apple simulator-tests` gets it from the
 [Apple plugin](../plugins/apple/src/queuekeeper_apple/README.md#flaky-xcode-tests), for XCTest and
 Swift Testing tests alike; neither gets step 2. Any other lane, including an Xcode lane that runs
 xcodebuild from a script of its own, gets step 1 only if it declares `failedTests`, and never step 2:
@@ -1213,7 +1213,7 @@ xcodebuild from a script of its own, gets step 1 only if it declares `failedTest
   is bisected.
 
 A `qk unity test` lane's failed tests are named by the plugin from Unity's `results.xml` and rerun
-with `qk unity test --filter TEST`, and a `qk simulator-tests` lane's from the records it keeps and
+with `qk unity test --filter TEST`, and a `qk apple simulator-tests` lane's from the records it keeps and
 rerun as an exact series of that test alone, so each one's `failedTests` gives `paths` alone, such as
 `"failedTests": {"paths": ["lab/Assets/", "lab/Packages/"]}`. Without it, the lane's flakes are
 still recorded, and the batch is bisected.
@@ -1627,7 +1627,7 @@ Narrowed runs exclude classes using Gradle's test filter, so new classes still r
 the whole lane, including for Robolectric. If a class's coverage is missing or cannot be matched to compiled code,
 it always runs.
 
-**Swift lanes narrow the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
+**Swift lanes narrow the same way** (vocaro/queuekeeper#491). A lane whose command is `qk apple xctest` and
 that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:
 
 - **Recording** builds the package's tests with profiling in a build folder of their own
@@ -1648,7 +1648,7 @@ that sets `testMap` records by the Apple plugin, with the same keep, limit, fall
 - **These run the whole lane:** `Package.swift`, `Package.resolved`, `*.xcodeproj`, `*.xcworkspace`,
   `*.xcconfig`, `project.yml`, any `Resources` folder, asset catalogs, storyboards, nibs, property lists,
   entitlements, string catalogs and `.lproj` folders.
-- **Simulator lanes:** `qk simulator-tests` records an ordinary whole run on its first device, with Xcode code
+- **Simulator lanes:** `qk apple simulator-tests` records an ordinary whole run on its first device, with Xcode code
   coverage enabled and one invocation per enumerated test class or suite. Other devices still run their tests
   whole. A narrowed run adds `--skip-class Target/Class`, which applies `-skip-testing` on all devices.
   A missing profile or unreadable coverage makes its unit opaque. Lanes using shards, repeat, VoiceOver,
@@ -2126,7 +2126,7 @@ The most useful settings:
 | `unmovedMinutes` | How long the files the lane's admitted work writes may go unchanged before `qk queue doctor` notes its holder as unmoved, in place of the measured or default bound; report only ([Who holds and who waits](#who-holds-and-who-waits)) |
 | `testAllowance` | Seconds the lane's own script allows one test, shown in a direct run's clock on another Mac ([Following a direct run](#following-a-direct-run-on-another-mac)) |
 | `notice` | What an agent is shown when the lane's timeout, stall bound or timing threshold stops it |
-| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest`, `qk xctest` or supported `qk simulator-tests` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
+| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest`, `qk apple xctest` or supported `qk apple simulator-tests` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
 | `disk` | `{"startFreeGB": N}`, the lane's own free-space floor before admission ([Free disk space](#free-disk-space)) |
 
 [`schemas/queuekeeper.schema.json`](../schemas/queuekeeper.schema.json) lists every setting.
@@ -2232,7 +2232,7 @@ With no number in `queuekeeper.json`:
   `@Test`) and no entry of the batch does; add `Tests-Removed: LANE` to a commit, as the message says.
   Otherwise, or on any doubt, the entry that removes tests is sent back, or the batch bisected, as before.
 - **Devices with selections of their own are each held to their own count.** Where a lane uses
-  `qk simulator-tests --device-test-arg`, the total and each device's count are compared with the
+  `qk apple simulator-tests --device-test-arg`, the total and each device's count are compared with the
   same earlier run, so a test that stops running on one device is caught even if another device
   gained one. The message names the device, as in `ios-tests on iPhone-17-Pro executed 99 tests`.
   A `Tests-Removed: LANE` trailer covers every device, so moving a test from one device to another
@@ -2341,7 +2341,7 @@ too, retire it next. With no run below, the next whole pass on `main` sets the c
 SwiftPM reads that output 4,096 bytes at a time and discards a read that ends inside a character, such as the
 `➜` or `✔` that begins a Swift Testing line. SwiftPM's release branches from 6.0 to 6.4.4 have the defect
 ([swift-package-manager#10647](https://github.com/swiftlang/swift-package-manager/pull/10647) fixes it in 6.5).
-`swift --version` says which one a Mac has. `xcodebuild` and `qk simulator-tests` do not read tests' output
+`swift --version` says which one a Mac has. `xcodebuild` and `qk apple simulator-tests` do not read tests' output
 through SwiftPM.
 
 A lane that runs `swift test` directly is counted from that output, so there:
@@ -2351,7 +2351,7 @@ A lane that runs `swift test` directly is counted from that output, so there:
   `Unmeasured:` cancellation also reads as a pass.
 - **A lost run total leaves out every Swift Testing test**, so the run itself falls short. Run it again.
 
-**Use [`qk xctest`](#qk-xctest) for these lanes.** It puts back what `swift test` lost. A lane that must call
+**Use [`qk apple xctest`](#qk-apple-xctest) for these lanes.** It puts back what `swift test` lost. A lane that must call
 `swift test` can pass `--event-stream-output-path FILE --event-stream-version 0`, which makes the tests write
 every result to FILE without going through SwiftPM. Queuekeeper does not read FILE, so the lane's command has to
 print the missing lines itself: the `messages` of `testSkipped`, `testEnded` and `runEnded` events, each after
@@ -2379,8 +2379,8 @@ A lane whose tests need a build first names that build in `compileFirst`:
 It runs on the lane's Mac, in its one admission and within its `timeout`, before the command;
 arguments after `--` go to the command alone. A failed build ends the run as `build-failed`, and a
 passing build's output goes to `compile.log` so `run.log` holds only the tests. A `self` lane
-cannot have the step, and a group runs its members without theirs. `qk xctest` and
-`qk simulator-tests` compile first already. For `qk admit`, chain the two in one admitted job:
+cannot have the step, and a group runs its members without theirs. `qk apple xctest` and
+`qk apple simulator-tests` compile first already. For `qk admit`, chain the two in one admitted job:
 `qk admit -- bash -c 'BUILD && TESTS'`.
 
 ### Requiring a clean user or VM
@@ -2604,7 +2604,7 @@ sandbox, and its receipt says `{"inside": "OUTER"}`. For the same reason:
   (`sandbox_apply: Operation not permitted`), and the run's summary says which tool applied its own
   sandbox.
 - **Device lanes** reach phones over the network and usbmuxd's or adb's sockets, and write device
-  reservations outside the checkout. With the mobile plugin, a lane with `devices` or a `device-pass`
+  reservations outside the checkout. With the mobile plugin, a lane with `devices` or a `devices pass`
   command is refused a sandbox. With the Android plugin, so is one whose command or `compileFirst` runs
   `adb`, `emulator`, `avdmanager`, `emulator-tests` or `emulator-pool`. Run them unsandboxed.
 - **Gradle** is not refused. It runs given `"write": ["~/.gradle"]` and `"network": ["localhost"]` for
@@ -2618,7 +2618,7 @@ A lane whose `parallel` names other lanes runs them at once under one admission:
 ```json
 "lanes": {
   "mac-tests": {"command": ["swift", "test"], "resource": "heavy"},
-  "ios-tests": {"command": ["qk", "simulator-tests", "--scheme", "Package-Tests",
+  "ios-tests": {"command": ["qk", "apple", "simulator-tests", "--scheme", "Package-Tests",
                             "--runtime", "iOS-27-0", "--device", "iPhone-17-Pro", "--"], "resource": "heavy"},
   "tests": {"parallel": ["mac-tests", "ios-tests"], "resource": "heavy"}
 }
@@ -2666,8 +2666,8 @@ wait on its lock, and two `xcodebuild` runs need separate `-derivedDataPath`s.
 | Runner | Side by side | One at a time |
 | --- | --- | --- |
 | `qk unittest` | `qk unittest -s tests -j N`: a process per module, four by default | `-j 1` |
-| XCTest in a Swift package | `qk xctest -j N`: classes packed into xctest processes | `swift test` |
-| Simulators | `qk simulator-tests --device T --device T`: devices at once | `--jobs 1` |
+| XCTest in a Swift package | `qk apple xctest -j N`: classes packed into xctest processes | `swift test` |
+| Simulators | `qk apple simulator-tests --device T --device T`: devices at once | `--jobs 1` |
 | xcodebuild | `-parallel-testing-enabled YES -parallel-testing-worker-count N` | `-parallel-testing-enabled NO` |
 | Swift Testing | Concurrent in one process by default | `swift test --no-parallel`, or `.serialized` |
 | pytest | pytest-xdist: `-n N --dist loadgroup` | `-n 0` |
@@ -2713,9 +2713,9 @@ it reports skipped XCTest tests as passed and prints no total to count.
 - **Bytecode.** The run's processes, and any Python they start, keep their bytecode in a temporary cache that is
   deleted when the run ends. `PYTHONDONTWRITEBYTECODE` and `PYTHONPYCACHEPREFIX` in the environment do not reach them.
 
-#### `qk xctest`
+#### `qk apple xctest`
 
-`qk xctest` builds a Swift package's tests once, lists them, and packs the XCTest classes into
+`qk apple xctest` builds a Swift package's tests once, lists them, and packs the XCTest classes into
 `-j` processes, longest first by the last run's times. Each process runs one test at a time and
 reports its skips; the Swift Testing tests run once beside them.
 
@@ -2736,25 +2736,25 @@ A process that fails, or runs other than the tests it was given, fails the run. 
 begins `Unmeasured:` leaves a passing run unmeasured (exit 3). A filter that selects nothing exits 5.
 
 Swift Testing prints a case of a parameterized test that `Test.cancel` canceled as passed, and its
-test too; only its event stream records the cancellation. `qk xctest` reads each Swift Testing
+test too; only its event stream records the cancellation. `qk apple xctest` reads each Swift Testing
 process's event stream and prints, after its output, a line for each test with a canceled case,
 `➜ Test NAME was cancelled after S seconds in K of its N test cases: "REASON"`, with a line for each
 case under it. The test counts once as skipped, however many of its cases were canceled, and as
-unmeasured when a case's reason begins `Unmeasured:`. Use `qk xctest` for Swift package lanes
+unmeasured when a case's reason begins `Unmeasured:`. Use `qk apple xctest` for Swift package lanes
 that rely on parameterized cancellations. A lane that runs `swift test` directly only has its
 console output for counting, which reports those cases as passed.
 
 Swift Testing's tests run in `swift test`, whose output [can lose lines](#lines-that-swift-test-loses) before
-Swift 6.5. `qk xctest` compares it with the event stream and prints each lost skip, cancellation, failure and run
+Swift 6.5. `qk apple xctest` compares it with the event stream and prints each lost skip, cancellation, failure and run
 total under a line that says so, so the counts and the verdict are those of a complete log. XCTest classes run
 without SwiftPM and lose nothing.
 
-#### `qk simulator-tests`
+#### `qk apple simulator-tests`
 
-`qk simulator-tests` builds a scheme's tests once and runs them on every named device at once:
+`qk apple simulator-tests` builds a scheme's tests once and runs them on every named device at once:
 
 ```sh
-qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
+qk apple simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   --device iPhone-17-Pro --device iPad-Air-13-inch-M4 --build-jobs 4 -- -only-testing:TARGET/CLASS
 ```
 
@@ -2763,7 +2763,7 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   ends.
 - Devices boot while the build runs. Each then runs the same build with its own log, result bundle
   and derived data.
-- Arguments after `--` go to every device's test run. A lane that runs `qk simulator-tests` ends
+- Arguments after `--` go to every device's test run. A lane that runs `qk apple simulator-tests` ends
   its command with `--`, so `qk run LANE -- -only-testing:T/C` lands there.
   If a filter omits the parentheses of an unambiguous Swift Testing method and matches nothing,
   the failed run uses Xcode's test listing to print the shell-quoted selector to retry.
@@ -2834,7 +2834,7 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
 Repeat it for each argument:
 
 ```sh
-qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
+qk apple simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   --device iPhone-17-Pro --device iPad-Air-13-inch-M4 \
   --device-test-arg iPad-Air-13-inch-M4=-skip-testing:TARGET/PhoneLayoutTests \
   --device-test-arg iPad-Air-13-inch-M4=-skip-testing:TARGET/ModelTests \
@@ -2902,13 +2902,13 @@ TEST_RUNNER_MEASURE_DIR="$measure_dir" qk run --here ios-tests
 In the test, read `MEASURE_DIR` from `ProcessInfo.processInfo.environment` and write the measurements
 there. Xcode strips `TEST_RUNNER_` before passing the name to the test process. Use a separate
 filename for each test and simulator if they write concurrently. A lane configured with
-`qk simulator-tests --forward-env PREFIX` also passes variables that start with `PREFIX` to
+`qk apple simulator-tests --forward-env PREFIX` also passes variables that start with `PREFIX` to
 its tests, with their original names.
 
 A script that runs `xcodebuild test` itself keeps the same record by calling, once per run, pass or fail:
 
 ```sh
-qk results keep --log "$log" --bundle "$bundle" --name "$device" --status "$status"
+qk apple results keep --log "$log" --bundle "$bundle" --name "$device" --status "$status"
 ```
 
 It prints each test's outcome and seconds, exits 3 when the bundle cannot be read, and exits 1 when
@@ -2916,8 +2916,8 @@ NAME is already in this run's results. `--activity-timing-prefix PREFIX` also ke
 activities titled `PREFIX N s`. Keep a system trace in the results when a test reports a long wait,
 since the next run on that Mac replaces the logs.
 
-Use `qk results history LANE TEST` to see one exact test ID across that lane's retained Xcode
-results, and its flake history. Use the ID printed by `qk results keep`, the `identifierURL` in the
+Use `qk apple results history LANE TEST` to see one exact test ID across that lane's retained Xcode
+results, and its flake history. Use the ID printed by `qk apple results keep`, the `identifierURL` in the
 kept JSON when Xcode supplied one, or its `TARGET/SUITE/METHOD`, the name the merge queue gives a
 flaky Xcode test. The URL distinguishes tests with the same printed ID. When a printed ID matches
 different recorded identities, the totals list each URL and any observations without a URL
@@ -3000,7 +3000,7 @@ One passing run does not show that a test that failed under load is fixed. Run i
 qk run tests --repeat 10 --erase --only ExampleTests/QuickLookTests
 ```
 
-`--repeat N` runs the lane's `qk simulator-tests` tests N times on one build, each on a pool member
+`--repeat N` runs the lane's `qk apple simulator-tests` tests N times on one build, each on a pool member
 taken afresh. `--erase` erases the member before each run, and `--template` copies its kind's warmed
 template instead. `--only TEST`, repeated, replaces the lane's own selection; a wrapper script must
 pass its arguments on for this to work. The series holds one admission with N times the lane's
@@ -3011,15 +3011,15 @@ lane's results keeps them all. One failed run fails the series. A series is not 
 
 Every run has two limits, so a hang ends instead of holding a slot:
 
-- **Each test** has one, so a hung test fails by itself. `qk simulator-tests` gives XCTest a
+- **Each test** has one, so a hung test fails by itself. `qk apple simulator-tests` gives XCTest a
   per-test allowance (`--test-allowance`, 600 s). A script that runs `xcodebuild test` itself
   passes `-test-timeouts-enabled YES` and an allowance too, and declares it in the lane's
   `testAllowance` so that a run's clock can show it. A Swift Testing suite gives its tests a
   `.timeLimit`.
 - **Each command** has one: a lane's `timeout`, `qk admit --time-limit`,
-  `qk simulator-tests --test-timeout`, or `--timeout` for each process of `qk unittest` and
-  `qk xctest`. A lane or `qk admit` command that sets none stops after 2 hours, and a
-  `qk unittest` or `qk xctest` process after 30 minutes. At its limit the command and its whole
+  `qk apple simulator-tests --test-timeout`, or `--timeout` for each process of `qk unittest` and
+  `qk apple xctest`. A lane or `qk admit` command that sets none stops after 2 hours, and a
+  `qk unittest` or `qk apple xctest` process after 30 minutes. At its limit the command and its whole
   process group are stopped, and the run is unmeasured, never passed.
 
 `qk doctor` lists the lanes that rely on the default. Size each lane's `timeout` by this rule:
@@ -3074,7 +3074,7 @@ no default monitor; the admitted lanes doing its work are watched instead. This 
 `qk run`, a pre-push hook's lanes and the merge queue, on the Mac that runs the lane.
 
 Queuekeeper's own supervision is not the lane's progress. A runner below the lane that is waiting on a
-command and polling it, such as `qk simulator-tests`, counts only when it uses more than 15% of a core
+command and polling it, such as `qk apple simulator-tests`, counts only when it uses more than 15% of a core
 for each command it is waiting on, at most 50% in all; polling takes less, and work of its own, such as
 reading a large result, takes more. Every other process counts however little CPU it uses, and so does
 a runner that cannot register that it is supervising, so these stalls are missed rather than work
@@ -3368,7 +3368,7 @@ out of the project's test coverage.
 `qk doctor` reports `testLanes`: whether every Python test module in the tracked source, and with
 the Apple plugin every XCTest class and Swift Testing suite, is selected by some lane. It reads
 `qk unittest` and `python3 -m unittest discover` commands and their filters, and the Apple plugin
-reads `swift test`, `qk xctest`, `xcodebuild test` and `qk simulator-tests`. Without that plugin,
+reads `swift test`, `qk apple xctest`, `xcodebuild test` and `qk apple simulator-tests`. Without that plugin,
 Swift tests are not counted. Its result is `every-test-has-a-lane`, `tests-without-a-lane` (listed under
 `noLane`), `could-not-tell` (some lane runs a script it cannot read) or `no-tests-found`. Only the
 first is a pass, and none changes a gate.
@@ -3444,7 +3444,7 @@ command that actually runs and returns 75 has no admission timeout outcome. For 
 [bounded device run](#bounded-runs-on-a-device) that is already underway, waiting for admission
 still reduces the time left in the device reservation.
 
-Queuekeeper's own runners, `qk unittest`, `qk xctest`, `qk simulator-tests` and `qk unity test`,
+Queuekeeper's own runners, `qk unittest`, `qk apple xctest`, `qk apple simulator-tests` and `qk unity test`,
 take admission by themselves when started alone and reuse it when a lane or `qk admit` started
 them. Any other command, such as a bare `swift test`, takes no slot unless run with `qk admit`.
 
@@ -3822,7 +3822,7 @@ limit, and Queuekeeper follows every process it starts.
   green.
 - **A stop.** SIGTERM, SIGINT and SIGHUP stop the command and everything it started, with SIGKILL
   10 seconds later. A stop while still waiting for admission leaves nothing behind. A
-  `qk simulator-tests --voiceover` run has up to 120 seconds instead, to switch VoiceOver off and
+  `qk apple simulator-tests --voiceover` run has up to 120 seconds instead, to switch VoiceOver off and
   release its simulators, and the run ends as soon as it has.
 - **Uncertain runs.** After a failure, stop or timeout, Queuekeeper looks for anything still
   running in the command's process groups and sessions. If something survives, the run is marked
@@ -5272,7 +5272,7 @@ the settings. Use a runner argument after `--` to supply a setting on another Ma
 
 The Apple plugin names caller-set `TEST_RUNNER_` variables after an applicable remote lane runs.
 This covers lanes that invoke `xcodebuild test`, `xcodebuild test-without-building`, or
-`qk simulator-tests` directly and lanes that declare `idioms`. The notice gives names only.
+`qk apple simulator-tests` directly and lanes that declare `idioms`. The notice gives names only.
 A value set explicitly by the lane's command remains part of that command. Use
 `qk run --here LANE` when a lane needs this Mac's environment.
 
@@ -5304,7 +5304,7 @@ The receipt names both Macs' model, macOS and Xcode, and `ranOn` says where the 
 For a long `qk run` or `qk remote run`, save both streams to a file of its own
 (`qk run LANE > run.log 2>&1`) and read that file from another shell. The sending Mac writes
 `remote: clock`, `remote: progress` and `remote: heartbeat` lines to stderr. The clock gives the
-effective lane timeout and, for a direct simulator-tests command when known, its default XCTest
+effective lane timeout and, for a direct `qk apple simulator-tests` command when known, its default XCTest
 test allowance, or else the lane's declared `testAllowance`. Progress lines report stages the
 lane logs, such as the device it started testing. A heartbeat comes about every five minutes during quiet output and reports whether
 the log grew and how long ago the last recognized stage arrived.
@@ -5808,7 +5808,7 @@ qk devices release iPhone --owner SESSION --revision N --outcome "…" --restora
 - **`--owner` names your session.** Where it is optional (`take`, `run`, `check`, the notification
   commands), it defaults to `QUEUEKEEPER_DEVICE_OWNER`, then the agent's session.
 - **Find what a session holds** with `status --owner NAME`, or `status --mine` for that same default
-  owner, as `simulator-pool release --mine` resolves it. Either lists only the entries the owner holds,
+  owner, as `apple simulator-pool release --mine` resolves it. Either lists only the entries the owner holds,
   held, orphaned or uncertain, never a released one that names it as last owner, and says so when it
   holds none; the record's line and what each Mac reaches are printed as without it. A subagent that
   reserved under another name is found only by naming that name.
@@ -5835,7 +5835,7 @@ qk devices take iPad --purpose "…" --release-by 2026-10-31T09:00:00Z
   ([Declared devices](#declared-devices)). `take` prints it first, and `status` lists it. A device declared
   `standing` may be taken whenever it is free. For one declared `ask`, or one whose use he has not
   declared, `take` prints a one-line reminder instead: ask the owner first, and set `--release-by` to the
-  end of the time agreed. It takes the device either way. `qk device-pass` and `qk devices run` print the
+  end of the time agreed. It takes the device either way. `qk devices pass` and `qk devices run` print the
   same line, and the take's JSON carries the field `use`.
 
 **The reservation is the window.** A device is held until `--release-by` and no longer for running
@@ -6030,12 +6030,12 @@ of their own.
 
 #### The device pass
 
-A project's physical-device checks run as one release lane whose command is `qk device-pass`. It runs
+A project's physical-device checks run as one release lane whose command is `qk devices pass`. It runs
 the command once on each device named, in turn:
 
 ```json
 "device-voiceover": {
-  "command": ["python3", "scripts/qk", "device-pass", "--device", "iPad", "--device", "iPhone",
+  "command": ["python3", "scripts/qk", "devices", "pass", "--device", "iPad", "--device", "iPhone",
               "--", "python3", "scripts/run-device-voiceover.py", "--device", "{udid}"],
   "resource": "heavy", "here": "physical devices, reserved in this Mac's device record",
   "timeout": 7200, "minimumTests": 2
@@ -6043,7 +6043,7 @@ the command once on each device named, in turn:
 ```
 
 - **It runs here.** The lane is heavy and says `"here"`, since devices are reserved only in this Mac's
-  record. `qk doctor` warns of a device-pass lane without `"here"`, and of a `gate` that runs one.
+  record. `qk doctor` warns of a `devices pass` lane without `"here"`, and of a `gate` that runs one.
 - **Any device key.** `--device` takes any key in this Mac's device record, as `qk devices` does: `iPad`, `iPhone`, or a second phone's such as `"AndroidPhone 2"`. A key the record holds no device for is refused before any device is taken, with exit 2 and the keys the record holds.
 - **Devices in turn.** For each device, in order, the pass uses your own reservation if you hold one and
   leaves it held; otherwise it takes the device in turn, silencing notifications, and releases it
@@ -6107,7 +6107,7 @@ qk devices declare iPhone --by owner --clear
   It may be given alone or with the other options, replaces an earlier use, and is optional: a declaration
   without it stays valid. A device with no declared use is treated as `ask`, with a reminder.
   The use is shown and never enforced: `status` lists it (`status --json` carries it as `use`),
-  `take`, `device-pass` and `devices run` print it, and none of them refuses a device for it. `--clear`
+  `take`, `devices pass` and `devices run` print it, and none of them refuses a device for it. `--clear`
   removes the use with the rest. `qk doctor` notes, as information and not as a finding, a physical
   device in the record with no declared use.
 - A device is declared under its entry's key, once its first reservation has recorded its UDID, and only
@@ -6183,16 +6183,16 @@ as `Example iPhone 17 Pro 2`, where `simulatorPool` in `queuekeeper.json` names 
 *kind* is its device type and runtime. Each Mac has its own pool and record, so a lane on another Mac
 takes members there.
 
-`qk simulator-tests` takes one member per device type, builds the tests once while they boot, and runs
+`qk apple simulator-tests` takes one member per device type, builds the tests once while they boot, and runs
 them side by side. A project's own runner takes members itself:
 
 ```sh
-udid=$(qk admit --here -- qk simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2)
-qk simulator-pool extend UDID [--hold MINUTES]
-qk simulator-pool release UDID
-qk simulator-pool release --mine     # your members and unfinished reservations that ended
-qk simulator-pool check [--held] UDID
-qk simulator-pool list
+udid=$(qk admit --here -- qk apple simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2)
+qk apple simulator-pool extend UDID [--hold MINUTES]
+qk apple simulator-pool release UDID
+qk apple simulator-pool release --mine     # your members and unfinished reservations that ended
+qk apple simulator-pool check [--held] UDID
+qk apple simulator-pool list
 ```
 
 - **A take** reserves a shut-down member of the kind, or creates the next one, resets it, boots it and
@@ -6228,18 +6228,18 @@ simulator that has finished its first boot and first used VoiceOver and the syst
 and `xcodebuild`'s clones of it start in seconds rather than minutes. Resetting keeps the member's UDID,
 and with it the simulator tool's approval.
 
-- `--keep-state` (`qk simulator-tests --keep-state`) boots the member as its last holder left it: apps,
+- `--keep-state` (`qk apple simulator-tests --keep-state`) boots the member as its last holder left it: apps,
   data and settings included. Use it only for tests that depend on none of that, and still set what you
   rely on, such as appearance or volume.
 - To discard a member's apps and data as you release it, run
-  `qk admit --here -- qk simulator-pool release UDID --reclaim`. Copy any evidence you need first.
+  `qk admit --here -- qk apple simulator-pool release UDID --reclaim`. Copy any evidence you need first.
   The command resets the named member from its current warmed template and keeps its UDID. It
   releases the member and exits 1 if the template is unavailable. If a reset begins and cannot be
   confirmed, the reservation stays for recovery. A reclaimed member's next `--keep-state` take
   finds the template's state.
 - `--erase` gives pristine data instead of the template's. A take also falls back to erasing when no
   template can be copied, and says why.
-- `qk simulator-pool template --device TYPE --runtime RUNTIME [--refresh]` warms a kind's template with
+- `qk apple simulator-pool template --device TYPE --runtime RUNTIME [--refresh]` warms a kind's template with
   generous limits. Run it before lanes on a new runtime, or when a take reports that a template needs
   remaking. A take makes a missing template itself, within shorter limits.
 
@@ -6254,13 +6254,13 @@ that failed is never cloned into a new member or copied into a taken one, since 
 code did not cause. The member is erased or created instead, and the take says why. The next take or
 creation deletes the template and makes it again, once per take. After three failed warm-ups in a row
 on the same installed runtime builds, takes stop remaking it for 24 hours and say it needs remaking.
-`qk simulator-pool template` remakes it whenever you run it. New runtime builds start the count again,
-and a warm-up that passes clears it. `qk simulator-pool list`, `qk simulator-pool check` given the
+`qk apple simulator-pool template` remakes it whenever you run it. New runtime builds start the count again,
+and a warm-up that passes clears it. `qk apple simulator-pool list`, `qk apple simulator-pool check` given the
 template's UDID, and `qk disk` show a failed template as out of use, with the count, the time of the
 last failure and why it failed.
 
 **Checking a template after refresh.** On the affected Mac, read the command's result or the
-template's line in `qk simulator-pool list`. Check the reported runtime build, whether VoiceOver
+template's line in `qk apple simulator-pool list`. Check the reported runtime build, whether VoiceOver
 spoke, and whether the voice lists answered both before and after reboot. The command exits 1 when
 the warm-up fails, and the template stays out of use. To verify recovery, check that the next default
 take of an existing member reports a reset from that template. For a lane that exercises VoiceOver,
@@ -6268,7 +6268,7 @@ verify the speech probe separately.
 
 **App accessibility.** A hosted test that reads UIKit's and SwiftUI's own accessibility in process, such
 as an accessibility snapshot of system views, asks for it with `--app-accessibility` on
-`qk simulator-tests` or `qk simulator-pool take`. Queuekeeper sets it after each boot and reads it back,
+`qk apple simulator-tests` or `qk apple simulator-pool take`. Queuekeeper sets it after each boot and reads it back,
 trying again for up to a minute; each try that did not hold is an `APP ACCESSIBILITY` line with both
 commands' exit status, seconds and error. If it still does not read back, the device is unmeasured (exit 3),
 since no test ran. It does nothing for a hostless test bundle.
@@ -6277,10 +6277,10 @@ since no test ran. It does nothing for a hostless test bundle.
 background role, and every test process's first use of UIKit then waits for it, for minutes. Queuekeeper
 watches the member it boots and gives that member's own Spotlight its normal role back. The `SPOTLIGHT` line,
 which follows `BOOTED` by some seconds, says what was done; nothing it says changes a result.
-`qk simulator-pool take` waits for it before it prints the UDID, about 10 seconds on an idle Mac and at most 60.
+`qk apple simulator-pool take` waits for it before it prints the UDID, about 10 seconds on an idle Mac and at most 60.
 
 **VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on `qk
-simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s simulator
+apple simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s simulator
 runner (`axverify.voiceover.simulator_runner`). Name the tests with `-only-testing:` (or `--only` with `--repeat`).
 For one `TARGET/CLASS/METHOD` the runner confirms that exactly that test ran. Several tests, or
 a whole `TARGET/CLASS`, run together under the runner's `capture_tests`: every selected test must run and pass,
@@ -6324,24 +6324,24 @@ not build up. `--voiceover-log speech` keeps only the entries of speech requests
 `OutputRequest:`, `Action:` or the speech extension's `Processing markup for voice locale`, each with
 its continuation lines, and the stream's first lines.
 
-**Cleanup.** `qk simulator-pool reap [--dry-run] [--here]` shuts down a member or template left booted
+**Cleanup.** `qk apple simulator-pool reap [--dry-run] [--here]` shuts down a member or template left booted
 for two hours that nothing accounts for; it also runs before work goes to another Mac and in
 `qk doctor`. It also releases a reservation whose process is gone, by PID and start, and whose release
 time has passed, once its simulator is shut down, or once simctl lists other devices but not it and its
 CoreSimulator folder is gone. Anything it cannot prove, it leaves held and names with a `qk devices recover`
 command. A member unused for an hour may be deleted, except each kind's lowest-numbered one that can boot, which
-goes only when you ask (`qk simulator-pool prune` or `qk disk`) and every member of the kind has been
+goes only when you ask (`qk apple simulator-pool prune` or `qk disk`) and every member of the kind has been
 unused for 7 days, or for as little as a day when `qk disk` finds the volume
-[short of space](#when-space-is-short) (`prune --kind-idle-hours HOURS`). `qk simulator-pool list` shows each member and template and whether it may be pruned.
+[short of space](#when-space-is-short) (`prune --kind-idle-hours HOURS`). `qk apple simulator-pool list` shows each member and template and whether it may be pruned.
 
 When `simctl` cannot delete a member or template, the pruning command says so once, with the space it
 occupies, and records the failure. The take that found it goes on. A deletion refused for want of
 permission, with `NSCocoaErrorDomain` 513 or `Operation not permitted`, is not tried again by later takes,
 which only name the member in one line and never hand it out, since `simctl` then refuses to boot it,
 even after an erase. Any other failure, such as a time limit, is tried again by a take
-after an hour, then two, four and so on up to a day. `qk simulator-pool list` and `qk doctor` on this
+after an hour, then two, four and so on up to a day. `qk apple simulator-pool list` and `qk doctor` on this
 Mac, and `qk disk` as an owner decision when permission was refused, show the error, the time, the number of
-failures and the command that tries at once, `qk simulator-pool prune UDID`. The record clears when the
+failures and the command that tries at once, `qk apple simulator-pool prune UDID`. The record clears when the
 deletion succeeds, or when a take resets or erases a member whose deletion failed otherwise.
 
 A simulator in which an app registered a File Provider domain cannot be deleted or erased as it stands: macOS
@@ -6350,7 +6350,7 @@ deleted, so it never boots again. Before pruning deletes a member it has reserve
 take resets or erases one, Queuekeeper therefore removes the domain folders under the member's
 `data/Library/CloudStorage`, and says so. A take never hands out a member marked deleted. It leaves it to
 pruning, which deletes it after an hour unused even when it is its kind's lowest-numbered one, and
-`qk simulator-pool list` and `qk doctor` name it until then. A take that could not erase a member does not count as a use of it, so its hour runs on. Do not have
+`qk apple simulator-pool list` and `qk doctor` name it until then. A take that could not erase a member does not count as a use of it, so its hour runs on. Do not have
 the app remove its domain first (`NSFileProviderManager.remove`): that moves the folder to where Queuekeeper
 does not remove it, and the member then stays, shown as above. Uninstalling the app does not help either.
 
@@ -6358,7 +6358,7 @@ does not remove it, and the member then stays, shown as above. Uninstalling the 
 warmed templates on each Mac. The project owner can remove them once the rename has landed, no
 project or script still selects the old pool, and all runs that used it have finished.
 
-1. On each Mac that hosted the old pool, run `qk simulator-pool list --pool "OLD POOL"`. Identify the
+1. On each Mac that hosted the old pool, run `qk apple simulator-pool list --pool "OLD POOL"`. Identify the
    old pool's numbered members and its `OLD POOL LABEL template (RUNTIME)` templates by full name
    and UDID. Check ownership carefully if other pools share the same name prefix.
 2. Check each device is `Shutdown`. Read that Mac's device record (`qk devices path` gives its path)
@@ -6368,7 +6368,7 @@ project or script still selects the old pool, and all runs that used it have fin
    pool's list command again on each Mac and confirm that none of the old members or templates remain.
 
 **Stale explicit modules.** Derived data reused across a dependency change can fail with `has been
-modified since the module file`. `qk simulator-tests`, and any Apple lane's `xcodebuild` or `swift`
+modified since the module file`. `qk apple simulator-tests`, and any Apple lane's `xcodebuild` or `swift`
 called by name, removes the stale module cache inside the checkout and runs once more, saying `STALE
 MODULES`. It never runs a third time. A script that calls `/usr/bin/xcodebuild` by path, through `xcrun`,
 or with PATH cleared bypasses this.
@@ -6460,8 +6460,8 @@ qk run sim-key-smoke                                             # Queuekeeper's
 ```
 
 Its default runtime is the newest iOS runtime installed. A take of a kind the pool has no member of
-creates one and warms its template, so name `--runtime` to reuse a member `qk simulator-pool list` shows.
-It takes one pool member with `qk simulator-pool take` and serves a page with an autofocused text field
+creates one and warms its template, so name `--runtime` to reuse a member `qk apple simulator-pool list` shows.
+It takes one pool member with `qk apple simulator-pool take` and serves a page with an autofocused text field
 from 127.0.0.1 on a free port. It opens the page in the member's Safari with `simctl openurl`, then sends
 `q k pageup pagedown home end right left up down 0x4b shift+right` with `sim-key`, one key at a time. The
 page reports each `keydown` and `keyup` back to the server. Each key must arrive, down and up, within
@@ -6669,13 +6669,13 @@ and its line gives the date. The check reads recorded prompt dates and leaves th
 
 The keyboard command VO-Shift-F3 switches temporary cursor tracking independently of the
 stored VoiceOver Utility preference. A foreground driver must use an independently qualified
-standalone helper to observe the effective state. `qk cursor-tracking read --helper PATH` reads and
-records the original without changing tracking. `qk cursor-tracking set --helper PATH on|off`
+standalone helper to observe the effective state. `qk apple cursor-tracking read --helper PATH` reads and
+records the original without changing tracking. `qk apple cursor-tracking set --helper PATH on|off`
 registers that executable under the currently held Queuekeeper foreground lease, reads the
 original state and journals the intended change before invoking the helper. It requires an
 active run with the original VoiceOver enablement recorded. The helper accepts `read` and
 `set on|off`, reporting exactly `CURSOR TRACKING on` or `CURSOR TRACKING off` on success.
-Before each global input the helper calls `qk cursor-tracking check` using the exact loaded
+Before each global input the helper calls `qk apple cursor-tracking check` using the exact loaded
 Queuekeeper entry point and interpreter named in `QUEUEKEEPER_CURSOR_TRACKING_QK` and
 `QUEUEKEEPER_CURSOR_TRACKING_PYTHON`, with the owner and authorization inherited from Queuekeeper. It sends a toggle only when its effective-state
 observation proves a change is needed, and verifies the result. An unknown observation fails.
@@ -6695,13 +6695,13 @@ and qualified on actual tracking-on and tracking-off controls before using this 
 a shared Mac. The journal's offline tests do not qualify a particular helper.
 
 To run an experiment from a freshly enabled VoiceOver session, a different, qualified helper can
-observe and change the synchronization checkbox in VoiceOver Utility. `qk cursor-tracking
-configured-read --helper PATH` records the actual configured value; `qk cursor-tracking
+observe and change the synchronization checkbox in VoiceOver Utility. `qk apple cursor-tracking
+configured-read --helper PATH` records the actual configured value; `qk apple cursor-tracking
 configured-set --helper PATH on|off` requires original and current VoiceOver off, so a prior
 active transient setting is never destroyed. Its helper accepts `read` and `set on|off` and
 returns exactly `CURSOR TRACKING CONFIGURED on` or `CURSOR TRACKING CONFIGURED off` on success.
 Both configured and effective journals retain separate helper digests, tokens, original values,
-and transition intents. A configured helper calls `qk cursor-tracking configured-check` before
+and transition intents. A configured helper calls `qk apple cursor-tracking configured-check` before
 launching Utility, and `configured-check --utility-pid PID` before each action on that process.
 The foreground run must be on an unattended farm Mac, with a known app baseline that did not
 include Utility. The PID must identify the one running Apple Utility at its system bundle path.
@@ -6791,21 +6791,21 @@ qk devices release mac-foreground --owner SESSION --revision N \
 
 ### Kept app builds
 
-`qk app` keeps the last good build of a project's app on this Mac and runs it. After the merge queue
-pushes a gated batch, it starts `qk app keep --after-landing` in the background, which builds the pushed
+`qk apple app` keeps the last good build of a project's app on this Mac and runs it. After the merge queue
+pushes a gated batch, it starts `qk apple app keep --after-landing` in the background, which builds the pushed
 commit with `xcodebuild build` and keeps the product. The gate's own builds are test builds in a
 checkout that is reused, possibly on another Mac and never for a device, so none of them is kept. A
 build that fails keeps nothing, and a docs-only or ungated landing keeps no build.
 
 ```sh
-qk app run              # open the newest kept Mac build, building origin/main first if it is newer
-qk app run --device KEY # install and launch on a registered device
-qk app run --ipad       # install and launch the device build on the paired iPad (or --iphone)
-qk app keep [--commit SHA] [--platform mac]   # or ios
-qk app status           # the kept builds, and how far each is behind origin/main
+qk apple app run              # open the newest kept Mac build, building origin/main first if it is newer
+qk apple app run --device KEY # install and launch on a registered device
+qk apple app run --ipad       # install and launch the device build on the paired iPad (or --iphone)
+qk apple app keep [--commit SHA] [--platform mac]   # or ios
+qk apple app status           # the kept builds, and how far each is behind origin/main
 ```
 
-- `qk app run` refuses while another copy of the app runs from somewhere else, such as a gate's test
+- `qk apple app run` refuses while another copy of the app runs from somewhere else, such as a gate's test
   host, and names it; `--replace` quits it, which fails that gate's run. `--no-build` runs the kept build
   as it is. It uses the owner's screen, so run it only when asked.
 - `--device KEY`, `--ipad` and `--iphone` run as a device pass. The latter two select the keys `iPad` and
@@ -6819,12 +6819,12 @@ logging line or a dependency pointed at a local copy. Build and run it from the 
 the change:
 
 ```sh
-qk app build [--platform ios]      # build this working tree as it stands; prints the .app's path
-qk app run --ipad --app PATH       # install and launch that .app (or --iphone)
-qk app run --ipad --here           # both in one command
+qk apple app build [--platform ios]      # build this working tree as it stands; prints the .app's path
+qk apple app run --ipad --app PATH       # install and launch that .app (or --iphone)
+qk apple app run --ipad --here           # both in one command
 ```
 
-- `qk app build` runs the project's `prepare` steps and the platform's `settings`, such as
+- `qk apple app build` runs the project's `prepare` steps and the platform's `settings`, such as
   `DEVELOPMENT_TEAM`, in the environment `qk` gives its lanes (folders such as
   `APPLE_ENGINEERING_ROOT` included). The build runs through `qk admit --here` into a build folder of
   that checkout's own in the store, so it never touches the kept builds, and nothing is kept.
@@ -7133,7 +7133,7 @@ it. `tail -f` into a reader that keeps reading, such as `grep --line-buffered`, 
 
 In a project that sets [`simulatorPool`](#the-simulator-pool), it refuses `simctl create` and
 `simctl clone`, run through `xcrun` or not, since nothing reserves, accounts for or cleans up a
-simulator made outside the pool. The refusal gives the `qk simulator-pool take` command to use. It
+simulator made outside the pool. The refusal gives the `qk apple simulator-pool take` command to use. It
 also finds them after `qk admit --`, in a command substitution, and in a script that a
 here-document writes. Every other `simctl` command passes, as do Queuekeeper's own commands, which
 create pool members themselves. `boot`, `erase` and `delete` on a device your session does not hold
@@ -7806,7 +7806,7 @@ you repair them, since the ignored files go too. To remove one yourself, run
 `~/Development/queuekeeper` for the copy of Queuekeeper there.
 
 - **Queuekeeper repairs its own checkouts.** When the queue's checkout moved along, as when you rename the
-  folder that holds both, its worker links it again and says so in its log. `qk app` does the same for
+  folder that holds both, its worker links it again and says so in its log. `qk apple app` does the same for
   the source it keeps. Each does so only when Git's record of the worktree, its lock and its path prove
   that it is that checkout, and changes no other worktree. Otherwise the queue holds and names the repair.
 - **A copied project is not a renamed one.** Do not run the repair in a copy while the original is in use: Git
@@ -7896,7 +7896,7 @@ open file or an argument inside it. The rules for each category:
 
 | Category | A candidate when |
 |---|---|
-| Pool simulators | The pool's pruning rule allows it; removed by `qk simulator-pool prune`. One that `simctl` was refused permission to delete is an owner item |
+| Pool simulators | The pool's pruning rule allows it; removed by `qk apple simulator-pool prune`. One that `simctl` was refused permission to delete is an owner item |
 | Old disposable simulators (UUID in the name) | Shut down, idle, and named by no process and no device record |
 | Xcode's default devices, unavailable devices, orphaned device folders | Always (`qk doctor` deletes this Mac's defaults itself). Any other named device is kept, since it may belong to a pool Queuekeeper cannot see |
 | Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is pinned by the toolkit or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses its copy |
@@ -8080,7 +8080,7 @@ Queuekeeper cleans up two kinds of leftovers automatically:
 Any session may run this without asking:
 
 ```sh
-python3 scripts/qk simulator-pool reap [--dry-run] [--here] [--pool NAME]
+python3 scripts/qk apple simulator-pool reap [--dry-run] [--here] [--pool NAME]
 ```
 
 Queuekeeper also runs it before sending work to another Mac, in `qk doctor`, and once heavy work run
@@ -8102,8 +8102,8 @@ at a second check just before the stop:
 
 **A pool member with no live reservation goes after 2 hours, whoever booted it.** To keep one,
 boot a simulator outside the pool, or reserve it with `qk devices reserve`. A member taken with
-`qk simulator-pool take` is held for an hour (or `take --hold MINUTES`); extend it with
-`qk simulator-pool extend UDID [--hold MINUTES]`.
+`qk apple simulator-pool take` is held for an hour (or `take --hold MINUTES`); extend it with
+`qk apple simulator-pool extend UDID [--hold MINUTES]`.
 
 **It is cautious.** It erases, deletes and kills nothing. It stops nothing when anything it reads
 (processes, device record, admissions, simctl) is unreadable, or when its log, `simulator-reaps.jsonl`
@@ -8240,10 +8240,10 @@ toolkit`, the folder has gone, its HEAD is landed and the registration has not c
 hour. It removes exactly that registration's folder under `.git/worktrees`, and `--json` lists
 each under `gone`. One kept, for a HEAD not landed, makes `reclaim` exit 1.
 
-**The old store's app source.** Before Queuekeeper had its own names, `qk app` kept its source
+**The old store's app source.** Before Queuekeeper had its own names, `qk apple app` kept its source
 worktree under `~/Library/Application Support/vocaro-engineering/apps/NAME/source`. A Mac moved
-since lists that registration, locked, with its folder gone. From the project, `qk app status` names
-it, and `qk app retire-old-source [--dry-run]` forgets it once the store's own `source` worktree
+since lists that registration, locked, with its folder gone. From the project, `qk apple app status` names
+it, and `qk apple app retire-old-source [--dry-run]` forgets it once the store's own `source` worktree
 replaces it, registered and locked, and its HEAD is on origin/main. It touches nothing else of the
 old store, and exits 1 saying why when it keeps it.
 

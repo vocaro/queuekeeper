@@ -4,7 +4,7 @@
 
 Run it under admission (`qk admit --here -- scripts/sim-key-smoke`, or `qk run sim-key-smoke`) on
 each new Xcode or simulator runtime, since any of them can break the private API sim-key drives.
-It takes one member of the project's simulator pool with `qk simulator-pool take`, serves a page
+It takes one member of the project's simulator pool with `qk apple simulator-pool take`, serves a page
 with an autofocused text field from 127.0.0.1 on a free port, opens it in the member's Safari with
 `simctl openurl`, and sends KEYS with scripts/sim-key one at a time. The page reports each keydown
 and keyup back to the server, and every key must arrive, both down and up, within --deadline
@@ -168,7 +168,7 @@ class Tools:
         self.root, self.pool = Path(root), pool
 
     def qk(self, *arguments):
-        return [sys.executable, str(self.root / "bin/qk"), "simulator-pool",
+        return [sys.executable, str(self.root / "bin/qk"), "apple", "simulator-pool",
                 *(["--pool", self.pool] if self.pool else []), *arguments]
 
     def latest_runtime(self):
@@ -203,7 +203,7 @@ class Tools:
             raise
         udid = out.strip().splitlines()[-1].strip() if out.strip() else ""
         if process.returncode != 0 or not udid:
-            return None, f"qk simulator-pool take exited {process.returncode}"
+            return None, f"qk apple simulator-pool take exited {process.returncode}"
         return udid, ""
 
     def release(self, udid, outcome):

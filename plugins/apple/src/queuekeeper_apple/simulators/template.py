@@ -44,7 +44,7 @@ VOICES_LIMIT = 900
 # so the boot, VoiceOver and each use of the voices get shorter limits there: VoiceOver the probe's
 # default start limit. A template VoiceOver left cold, or whose voices did not settle, is out of use:
 # never cloned or copied into a member, and remade by the next take, a bounded number of times
-# (pool.REMAKE_LIMIT, vocaro/queuekeeper#203); `qk simulator-pool template` remakes it with the full limits.
+# (pool.REMAKE_LIMIT, vocaro/queuekeeper#203); `qk apple simulator-pool template` remakes it with the full limits.
 TAKE_BOOT = 300
 TAKE_VOICEOVER_LIMIT = 180
 # VoiceOver's wait stretches by the host's load per core, as other waits on a loaded Mac do (queuekeeper.waiting),

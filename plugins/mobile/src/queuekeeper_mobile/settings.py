@@ -1,5 +1,5 @@
 """The lane keys of the mobile plugins: the physical devices a lane's run uses and the minutes it may hold them."""
-from queuekeeper import config, plugins
+from queuekeeper import budgets, config, plugins
 
 
 def device_keys(name, lane):
@@ -16,12 +16,13 @@ def device_keys(name, lane):
 
 def lane_devices(lane):
     """The device-record entries a lane's run uses: its "devices", for a project's script
-    that calls device_pass.run, or each --device of an `qk device-pass` command, up to that command's own --, which
+    that calls device_pass.run, or each --device of a `qk devices pass` command, up to that command's own --, which
     the words of the command it runs follow. Any other lane uses none."""
     if lane.get("devices"): return list(lane["devices"])
     command = lane.get("command") or []
-    if "device-pass" not in command: return []
-    words = command[command.index("device-pass") + 1:]
+    at = budgets.device_pass_at(command)
+    if at is None: return []
+    words = command[at + 1:]
     if "--" in words: words = words[:words.index("--")]
     return [word.split("=", 1)[1] if word.startswith("--device=") else words[index + 1]
             for index, word in enumerate(words) if word.startswith("--device=")

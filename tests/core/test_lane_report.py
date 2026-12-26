@@ -180,7 +180,7 @@ class Parsing(unittest.TestCase):
         self.assert_counts(SWIFT_TESTING_BESIDE_EMPTY_XCTEST, 0, 1, 0)
 
     def test_a_simulator_runs_device_lines_count_the_tests_that_failed_on_each_device(self):
-        # What a sharded `qk simulator-tests` run of that test leaves in its lane's log; the lines that name the
+        # What a sharded `qk apple simulator-tests` run of that test leaves in its lane's log; the lines that name the
         # failure are in each device's log alone (vocaro/queuekeeper#81).
         text = ("FAIL iPhone-17-Pro: Executed 1 tests, 1 failed in 2 shards; iPhone-17-Pro-1 failed with status 65\n"
                 "FAIL iPad-Air-13-inch-M4: Executed 1 tests, 1 failed in 2 shards; iPad-Air-13-inch-M4-1 failed with status 65\n"
@@ -205,7 +205,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual((counts["ran"], counts["passed"], counts["failed"]), (8, None, None))
 
     def test_a_device_logs_tail_quoted_under_its_fail_line_counts_no_more_tests_and_names_the_failure(self):
-        # An unsharded `qk simulator-tests` run quotes the last lines of the device's log under its line. ExampleApp's
+        # An unsharded `qk apple simulator-tests` run quotes the last lines of the device's log under its line. ExampleApp's
         # one filtered Swift Testing test read `2 ran, and the log does not say how many of them failed` and named
         # no test, from the quoted run line (vocaro/queuekeeper#81).
         tail = """Test Suite 'ExampleAppTests.xctest' passed at 2026-11-13 10:00:00.001.

@@ -376,7 +376,7 @@ class RemoteCase(unittest.TestCase):
             "noted": {"command": [python, "-c", "import os, pathlib; folder = pathlib.Path(os.environ['QUEUEKEEPER_RESULTS_DIR']); "
                                   "print('results in', folder); (folder / 'note.txt').write_text('noted'); "
                                   "print('Ran 1 tests')"], "resource": "heavy", "minimumTests": 1},
-            # Leaves a record as `qk results keep` writes one, by a lane that runs xcodebuild itself (#260).
+            # Leaves a record as `qk apple results keep` writes one, by a lane that runs xcodebuild itself (#260).
             "kept-tests": {"command": [python, "-c", "import json, os, pathlib; "
                                        "folder = pathlib.Path(os.environ['QUEUEKEEPER_RESULTS_DIR']) / 'simulator-tests'; folder.mkdir(); "
                                        "(folder / 'iPhone.json').write_text(json.dumps({'run': 'iPhone', 'keptBy': 'qk results keep', "

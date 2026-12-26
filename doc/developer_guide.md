@@ -630,8 +630,8 @@ checks both.
 
 #### Mobile test results
 
-`qk simulator-tests` and `qk android emulator-tests` share `queuekeeper_mobile.results` and `RunBase`, and
-`qk results keep` shares its formatting and replay. Neither platform imports the other. The line between them:
+`qk apple simulator-tests` and `qk android emulator-tests` share `queuekeeper_mobile.results` and `RunBase`, and
+`qk apple results keep` shares its formatting and replay. Neither platform imports the other. The line between them:
 
 | A platform | The Mobile plugin |
 |---|---|
@@ -643,7 +643,7 @@ A part is a device kind, or one of its `--repeat` runs, and on Android each of i
 shards and recorded units are shares of its one record (`results.together`). Every part of a run is written
 incomplete before any work starts, so a run stopped early is not passed. A line that states a part's count or
 outcome goes through `RunBase.finish` or `say_part`, which keep it in the record's `echoed`. An Android shard
-with no class to run leaves no record. `qk results keep` writes no record: its script runs xcodebuild itself and
+with no class to run leaves no record. `qk apple results keep` writes no record: its script runs xcodebuild itself and
 can retry it, or run other tests beside it, so its lane is read from its log. With a toolkit from before the
 records, the runners write none.
 
@@ -783,13 +783,13 @@ together: `counted`, `unmeasured`, `gaps` and `totals`.
 A test the log itself reports unmeasured leaves the run unmeasured, record or none.
 
 **Per-device results.** A lane with no record may still hold results that a plugin kept in its
-results folder, such as those of `qk results keep`, which writes no record, or a run by an older
+results folder, such as those of `qk apple results keep`, which writes no record, or a run by an older
 toolkit. Their layout is the plugin's alone: `plugins.KEPT_COUNTS` readers return their `passed`,
 `failed`, `skipped` and `unmeasured` tests, and `qk run`'s summary takes these where they hold more
 than the log tells (`plugins.kept_counts`). The Apple plugin's reader is `run_results.counts`. A
 project that does not load the plugin that kept the files does not read them: its summary counts
 from the log and the failure records alone, and says when it has no counts. A totals line a plugin's runner prints,
-such as `qk results keep`'s, is read the same way, through `plugins.LOG_TOTALS`. That arises only where
+such as `qk apple results keep`'s, is read the same way, through `plugins.LOG_TOTALS`. That arises only where
 a lane starts Queuekeeper for another project, whose results come up into this one's, since the
 commands that keep such files come with the plugin.
 `tests/architecture/test_kept_results_layout.py` keeps the layout out of the core.
@@ -916,7 +916,7 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
   admission.
 - **Pushing.** On a pass the worker pushes exactly the commits it tested, each with its own message
   and author, after the pre-push hook (below). A project with `app` then starts
-  `qk app keep --after-landing` in the background.
+  `qk apple app keep --after-landing` in the background.
 - **Timing.** Each landed entry records the gate's wall time (`seconds`), its own work from
   admission to end (`workSeconds`), its wait for admission (`waitSeconds`), and the CPU busy share of
   the Mac it ran on (`cpuBusy`, read every minute after admission, with that Mac's `busyLimit`).
@@ -1391,7 +1391,7 @@ listing runs the device whole without recording. The map uses Xcode's `Target/Cl
 passes as `--skip-class`. The runner forwards these as `-skip-testing` to every device. Shards, repeat series,
 VoiceOver and explicitly filtered lanes run whole.
 
-**The Apple plugin's recorder** (`queuekeeper_apple/map_recorder.py`) records a `qk xctest` lane. `qk xctest
+**The Apple plugin's recorder** (`queuekeeper_apple/map_recorder.py`) records a `qk apple xctest` lane. `qk apple xctest
 --record-map DIR` (`xctest_shards.profiled`) builds with `-profile-generate -profile-coverage-mapping` in
 `.build/queuekeeper/recording`, runs each unit in a process of its own under `env LLVM_PROFILE_FILE=DIR/UNIT.profraw`
 and writes `DIR/manifest.json` (unit, profile, test bundle binary, package). A unit is an XCTest class
@@ -1530,7 +1530,7 @@ with `failedTests`. A plugin can stand in for a lane's `results` and `rerun`: a 
 reruns one test and a function that names the failed tests from the lane's results folder.
 `merge_queue.declared_failures` takes it when the lane's `failedTests` has no `results`, and
 `config.failed_tests_setting` then takes `paths` alone. The Unity plugin gives one for a
-`qk unity test` lane (vocaro/queuekeeper#109), and the Apple plugin one for a `qk simulator-tests`
+`qk unity test` lane (vocaro/queuekeeper#109), and the Apple plugin one for a `qk apple simulator-tests`
 lane (`queuekeeper_apple.flakes`, vocaro/queuekeeper#2). A `Reruns` whose `no_verdict` is true exits
 as qk's runners do, so that an unmeasured or unstarted rerun gives no verdict, as a `qk unittest`
 rerun's does, and is not taken for a real failure.
@@ -1952,7 +1952,7 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   between them, so `SWIFT_TESTING_SKIP` and `UNMEASURED_TEST` read only the line the reason begins on and never
   look for its end. A later line of a reason that looks like a result is read as one, as any printed
   line is (vocaro/queuekeeper#674). Swift Testing prints a canceled case of a
-  parameterized test as passed, so `qk xctest` adds a skip line for each test with one, from the
+  parameterized test as passed, so `qk apple xctest` adds a skip line for each test with one, from the
   process's event stream (`xctest_shards.canceled_cases`, vocaro/queuekeeper#312).
   It also puts back from that stream the result lines `swift test` dropped (`xctest_shards.lost_lines`). A bare
   `swift test` lane's log is not checked for lost lines: fewer finished tests than the run's total can also mean
@@ -3184,9 +3184,9 @@ the Apple plugin on the sending Mac come from the same revision:
   whole lane run here at a clean commit by a clean toolkit is kept too, with `ranOn` `this Mac`.
   The latest run's receipt replaces an earlier one's, but the earlier run's kept results move,
   with its receipt, into a numbered attempt, `LANE.attempts/N/`, which `remote.kept_runs` reads
-  for per-test history (`qk results history`). `remote.results_past_rule` says which of these
+  for per-test history (`qk apple results history`). `remote.results_past_rule` says which of these
   results may go, and `remote.pruned_runs` counts the runs whose receipt names results that are
-  gone, which `qk results history` reports as uncounted.
+  gone, which `qk apple results history` reports as uncounted.
 - **The receipt** records `commit` and `head` (different only for a snapshot), the toolkit's
   commits, `ranOn`, `mac`, and for a farm run `host`, `farmMac` and `macId` (the hardware UUID).
   The other Mac's own receipt is nested inside, naming the sender in `dispatchedFrom`. Older
@@ -3516,7 +3516,7 @@ command starts outlives it unseen.
   (`GUARD.self-stopping/PID`). Every supervisor above it then signals it and leaves the processes
   below it alone, and SIGKILL waits up to `SELF_STOP_WAIT` (120 s) for it, then for the ordinary
   grace from its end, so that what started it can end too. It must end its own commands: those still
-  running after it are signaled then. `qk simulator-tests --voiceover` does this, since a stop that
+  running after it are signaled then. `qk apple simulator-tests --voiceover` does this, since a stop that
   reached its own `simctl` and `devicectl` left VoiceOver on and the simulator booted and reserved
   (#545). Raising the grace alone would not help, because commands started after the stop are
   signaled too.
@@ -4260,7 +4260,7 @@ and the emulator's AVD creation and first boot.
   `deviceUse`, as `{KEY: {"use", "declaredBy", "declaredAt"}}`, never inside a declaration: `reach.problems`
   refuses a declaration that holds a key it does not know, so an older toolkit on another Mac that read a
   `use` there would take the device as undeclared and lose its reach. It ignores `deviceUse`. `reach.use_of`
-  reads it; `take`, `device-pass`, `devices run` and `status` show it, and nothing checks it (`reach.use_notice`
+  reads it; `take`, `devices pass`, `devices run` and `status` show it, and nothing checks it (`reach.use_notice`
   words the reminder). `doctor` notes a physical device without one through `plugins.DOCTOR_NOTES`, which
   adds to the report's `notes` and never to its warnings or errors.
 - **Legacy records.** The helper refuses a record in `/private/tmp`, where entries can be lost. `qk devices import PATH… --by SESSION` merges one once, by its SHA-256:
@@ -4511,13 +4511,13 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   a database in memory, which took 285 to 344 seconds per `xcodebuild` clone at rest and over 1,900 under
   load, leaving gates without a verdict.
 - **Limits.** A take warms within 300 seconds for the boot, 180 for VoiceOver and 300 per voice use; `qk
-  simulator-pool template` uses 600 and 900.
+  apple simulator-pool template` uses 600 and 900.
 - **A failed warm-up** (the boot, VoiceOver silent, sound cues not off, or voices unsettled: `warm_failure`)
   takes the template out of use: `template_current` refuses it, so it is neither cloned nor copied
   (owner's decision on #203, 2026-11-27). The record entry's `warmFailures` counts failures in a row on the
   same installed builds and is carried across reservations; a pass clears it. A take warms each template
   at most once (`Pool._warmed`), and after `REMAKE_LIMIT` (3) failures takes and creations stop remaking
-  it until `REMAKE_PAUSE` (24 hours) after the last; `qk simulator-pool template` is not bounded.
+  it until `REMAKE_PAUSE` (24 hours) after the last; `qk apple simulator-pool template` is not bounded.
   `out_of_use` words the count for `list`, `check` and `qk disk`.
 - **Currency.** A template is current while simctl lists the same installed builds of its runtime as when
   it was warmed and its record holds its voices. Otherwise, or if it never finished warming, or its
@@ -4531,7 +4531,7 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   written with `simctl spawn … defaults write` after each boot of a member whose lane asks and read back
   as `1`, again for `APP_ACCESSIBILITY_LIMIT` seconds while it does not hold, then unmeasured: why it read
   unset on a busy Mac is not known (vocaro/queuekeeper#542). It is not in the template, which serves every lane of a kind; a kept member whose lane does not
-  ask has it deleted. With it, `qk simulator-tests` passes
+  ask has it deleted. With it, `qk apple simulator-tests` passes
   `TEST_RUNNER_ACCESSIBILITY_SNAPSHOT_SYSTEM_VIEWS=1` so golden reads fail loudly in a process with no
   system views. `xcodebuild`'s parallel clones were not checked to carry it.
 - **Spotlight's role** (`spotlight.py`, with `host_processes.py` for the kernel's reads). Both boots,
@@ -4543,7 +4543,7 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   the simulator itself puts a launched Spotlight in role 6 after 3 to 8. A process
   spawned with no process type has its parent's; where neither has one, as under ssh, the kernel answers
   ENOTSUP to `PRIO_DARWIN_ROLE` (vocaro/queuekeeper#543).
-- **Hold log.** Each take, extend, release and reap of a member taken by `qk simulator-pool take` appends
+- **Hold log.** Each take, extend, release and reap of a member taken by `qk apple simulator-pool take` appends
   a line to `~/Library/Application Support/queuekeeper/simulator-holds.jsonl`, beside
   `simulator-reaps.jsonl` (`HEAVY_SLOT_DIR` moves both), rolling at 4 MiB, so the hour's hold can be
   sized from measurement.
@@ -4574,7 +4574,7 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   here and on another Mac, so `xcodebuild` and `swift` called by name go through a wrapper that removes
   the module cache named in the error (`SwiftExplicitPrecompiledModules`, `ModuleCache.noindex` or
   SwiftPM's `ModuleCache`) inside the checkout, reruns once, and records it in
-  `results/stale-modules.log`. Both this and `qk simulator-tests`' own recovery are tested only with
+  `results/stale-modules.log`. Both this and `qk apple simulator-tests`' own recovery are tested only with
   stand-ins so far.
 - **A replaced Metal Toolchain mount.** The same wrapper watches for `unable to spawn process '…' (No
   such file or directory)` naming a tool under cryptexd's mounts (`stale_toolchain`). It removes each
@@ -4715,12 +4715,12 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
 ### Kept app builds internals
 
 `queuekeeper_apple/app_builds.py`. After a gated push, `keep_app` (an `plugins.AFTER_LANDING` hook)
-spawns `qk app keep --after-landing`. Each build runs through `qk admit --here` on this Mac. The store's
+spawns `qk apple app keep --after-landing`. Each build runs through `qk admit --here` on this Mac. The store's
 `source/` is a detached worktree locked with the reason "qk app's source checkout for kept app builds"
 (so `qk disk` keeps it); `app.links`
 links checkouts the build names by relative path. `kept/PLATFORM/SHORT/` holds the newest two
 builds with `kept.json` (commit, bundle identifier, build time). A keep holds `lock` while it builds, and
-`qk app run` waits on it rather than building alongside. `prepare_steps` accepts one argument list or a
+`qk apple app run` waits on it rather than building alongside. `prepare_steps` accepts one argument list or a
 list of them, as `settings.app` and the schema's `oneOf` for `app.prepare` do; a test checks that the schema and the parser agree.
 
 ### Rules the Unity plugin keeps

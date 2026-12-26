@@ -113,8 +113,8 @@ class SimulatorTests(Fixture):
         self.assertEqual(items[gone["udid"]].status, disk.CANDIDATE)
         self.assertIn("its runtime gone; the next new member of the kind warms another", items[gone["udid"]].reason)
         # Its deletion goes through the pool's prune, which reserves it, checks it again and records it.
-        self.assertEqual(items[gone["udid"]].command[-6:],
-                         ["simulator-pool", "--pool", "Project", "--owner", "qk disk", "prune", gone["udid"]][-6:])
+        self.assertEqual(items[gone["udid"]].command[-8:],
+                         ["apple", "simulator-pool", "--pool", "Project", "--owner", "qk disk", "prune", gone["udid"]])
         for other in (stranger, mislabeled):
             self.assertNotIn("warmed template", items[other["udid"]].reason)
         self.assertNotIn("out of use", items[template["udid"]].reason)
@@ -147,8 +147,8 @@ class SimulatorTests(Fixture):
         items = self.simulators([lowest, stale, recent, released, booted, other], pools=frozenset({"Project"}),
                                 records={"/record.json": record})
         self.assertEqual(items[stale["udid"]].status, disk.CANDIDATE, items[stale["udid"]].reason)
-        self.assertEqual(items[stale["udid"]].command[-6:],
-                         ["simulator-pool", "--pool", "Project", "--owner", "qk disk", "prune", stale["udid"]][-6:])
+        self.assertEqual(items[stale["udid"]].command[-8:],
+                         ["apple", "simulator-pool", "--pool", "Project", "--owner", "qk disk", "prune", stale["udid"]])
         self.assertIn("eligible for pruning", items[stale["udid"]].reason)
         for member, reason in ((lowest, "lowest-numbered"), (recent, "within 1 hour"), (released, "was released"),
                                (booted, "Booted")):

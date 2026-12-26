@@ -1,5 +1,5 @@
 // swift-tools-version:6.0
-// The smallest package eng simulator-tests can build once and test on several simulators: the
+// The smallest package qk apple simulator-tests can build once and test on several simulators: the
 // positive control for a real run.
 import PackageDescription
 

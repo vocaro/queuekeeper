@@ -10,7 +10,7 @@ from queuekeeper_mobile import settings
 class Refusal(unittest.TestCase):
     def test_a_lane_with_devices_or_a_device_pass_is_refused(self):
         for lane in ({"command": ["scripts/release-pass"], "devices": ["iPhone"]},
-                     {"command": ["scripts/qk", "device-pass", "--device", "iPad", "--", "make", "check"]}):
+                     {"command": ["scripts/qk", "devices", "pass", "--device", "iPad", "--", "make", "check"]}):
             with self.subTest(lane=lane):
                 self.assertIn("physical devices", settings.sandbox_refusal(lane))
 

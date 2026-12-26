@@ -48,7 +48,7 @@ def main():
     receipt = results / "qualification.json"
     print(f"Settings template qualification: {receipt}", flush=True)
     receipt.write_text(json.dumps(metadata, indent=2) + "\n")
-    command = [sys.executable, str(ROOT / "scripts/qk"), "simulator-tests", "-C", str(project),
+    command = [sys.executable, str(ROOT / "scripts/qk"), "apple", "simulator-tests", "-C", str(project),
                "--scheme", "SettingsTemplateProbe", "--xcode-project", "SettingsTemplateProbe.xcodeproj",
                "--xcodegen", "project.yml", "--pool", args.pool, "--device", args.device,
                "--runtime", args.runtime, "--repeat", str(args.repeat), "--template",

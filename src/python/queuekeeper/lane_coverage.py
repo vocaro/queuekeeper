@@ -142,7 +142,9 @@ def eng_command(root, words):
     if words[0] == "--project": words = words[2:]
     elif words[0].startswith("--project="): words = words[1:]
     if not words: raise Unread("it runs queuekeeper with no command")
-    action, rest = words[0], words[1:]
+    # A platform's commands are named by two words, as qk apple xctest.
+    size = 2 if words[0] == "apple" else 1
+    action, rest = " ".join(words[:size]), words[size:]
     if action in ("docs", "run", "preflight"): return NOTHING
     if action == "unittest": return unittest_discovery(root, rest, False)
     found = plugin_selection(root, ["qk", *words])

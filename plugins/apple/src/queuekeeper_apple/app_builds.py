@@ -1,8 +1,8 @@
-"""The last good build of a project's app, kept on this Mac and run from there: `qk app run|keep|status`.
+"""The last good build of a project's app, kept on this Mac and run from there: `qk apple app run|keep|status`.
 
 A gate builds the app, but as a test build in the queue checkout's DerivedData, which the next batch replaces,
 sometimes on another Mac, and never for a physical device. So the merge queue, once it has pushed a gated
-batch, starts `qk app keep --after-landing` in the background (merge_queue.Worker.keep_app), which builds the
+batch, starts `qk apple app keep --after-landing` in the background (merge_queue.Worker.keep_app), which builds the
 pushed commit as an ordinary build and keeps the product here. "Good" is a commit that landed through the gate
 and then built: a build that fails keeps nothing, and the build kept before it stays the one that runs.
 
@@ -27,12 +27,12 @@ session and the queue share one store, outside every checkout and outside Xcode'
     apps/NAME/kept.json        what each kept build is: its commit, bundle identifier, product and when it built
     apps/NAME/logs/            each build's log
     apps/NAME/lock             held by a keep while it builds, so that one build at a time uses source and derived
-    apps/NAME/probes/CHECKOUT/ each checkout's probe builds (`qk app build`), with derived, logs, built.json and lock
+    apps/NAME/probes/CHECKOUT/ each checkout's probe builds (`qk apple app build`), with derived, logs, built.json and lock
                                of their own: a checkout's working tree as it stands, never kept and never landed
 
-A build runs through `qk admit --here`, on this Mac, since its product is this Mac's. `qk app run` opens the newest kept Mac
+A build runs through `qk admit --here`, on this Mac, since its product is this Mac's. `qk apple app run` opens the newest kept Mac
 build, or with --iphone or --ipad installs the newest kept device build on that paired device and launches it,
-under the device's reservation as `qk device-pass` takes one: in turn, first come first served, or under a
+under the device's reservation as `qk devices pass` takes one: in turn, first come first served, or under a
 reservation the session holds. It checks no approval: a session runs it on the owner's iPhone only when he has
 agreed, which is between the session and the owner (owner's decision, 2026-11-06). Before
 it runs one, it builds origin/main when the newest kept build is older, unless --no-build, and runs the newest
@@ -40,8 +40,8 @@ kept build, saying so, when that build fails. Opening an app on this Mac uses th
 owner's command, or a session's at his request.
 
 A probe build, such as an app with one more logging line for a diagnostic, never lands, so no kept build holds it
-(vocaro/queuekeeper#175). `qk app build` builds the working tree of the checkout it runs from, with the project's
-prepare steps, settings and the environment qk gives its commands, and prints the .app's path; `qk app run --iphone
+(vocaro/queuekeeper#175). `qk apple app build` builds the working tree of the checkout it runs from, with the project's
+prepare steps, settings and the environment qk gives its commands, and prints the .app's path; `qk apple app run --iphone
 --app PATH` runs such an .app, and `--here` builds and runs one, under the same reservation, silence, launched-app
 record and release as a kept build. A given .app runs only when it is a build for the platform, a device build for
 a device, and its bundle identifier is one the project's kept or probe builds have.
@@ -65,10 +65,10 @@ import time
 
 from queuekeeper_mobile import device_pass, devices
 from . import apple_platform  # noqa: F401 -- switches the Apple platform on
-from queuekeeper import processes, worktree_links, worktree_ownership
+from queuekeeper import __version__, processes, worktree_links, worktree_ownership
 from .settings import APP_PLATFORMS
 from queuekeeper.checkout import python_path
-from queuekeeper.config import TOOLKIT_ROOT, load
+from queuekeeper.config import TOOLKIT_ROOT, load, release_shortfall
 
 # Names an isolated store for tests; sessions use the default.
 OVERRIDE = "QUEUEKEEPER_APP_STORE"
@@ -99,14 +99,14 @@ INSTALL_LIMIT = 600
 LAUNCH_LIMIT = 120
 # Minutes a device reservation for an install and launch lasts.
 DEVICE_MINUTES = 20
-# Seconds `qk app run` waits for a keep under way before it gives up on a fresh build.
+# Seconds `qk apple app run` waits for a keep under way before it gives up on a fresh build.
 LOCK_WAIT = 3 * 3600
 # Seconds an app asked to quit has to end.
 QUIT_WAIT = 30
 
 
 class Failed(RuntimeError):
-    """What `qk app` could not do, said to the person who ran it."""
+    """What `qk apple app` could not do, said to the person who ran it."""
 
 
 def say(text):
@@ -239,7 +239,7 @@ def ensure_source(root, store):
                 "folder left behind")
         return store.source
     if store.source.exists():
-        raise Failed(f"{store.source} exists but is no worktree; move it aside to let qk app make its own there")
+        raise Failed(f"{store.source} exists but is no worktree; move it aside to let qk apple app make its own there")
     store.source.parent.mkdir(parents=True, exist_ok=True)
     git(repository(root), "worktree", "add", "--detach", "--lock", "--reason", SOURCE_REASON, str(store.source), "HEAD")
     return store.source
@@ -273,7 +273,7 @@ def retire_old_source(root, store, old_root=None, dry_run=False):
         return old, "it is the store's own source"
     if replacement is None or replacement["reason"] != SOURCE_REASON or not (store.source / ".git").exists():
         return old, (f"the store's own source, {store.source}, is not in place as its replacement yet: "
-                     "`qk app keep` makes it")
+                     "`qk apple app keep` makes it")
     if dry_run: return old, worktree_ownership.unlanded(main, found["head"])
     return old, worktree_ownership.forget_missing(main, old, OLD_SOURCE_REASONS)
 
@@ -505,7 +505,7 @@ def given_app(path, platform, store):
         if mac: raise Failed(f"{path} is a Mac build, which no iPhone or iPad installs")
         if named & {"iPhoneSimulator", "iphonesimulator"}:
             raise Failed(f"{path} is a Simulator build, which a device cannot install: build it for "
-                         f"{DESTINATIONS['ios']}, as `qk app build` does")
+                         f"{DESTINATIONS['ios']}, as `qk apple app build` does")
         if not named & {"iPhoneOS", "iphoneos"}:
             raise Failed(f"{path} names no device platform (CFBundleSupportedPlatforms iPhoneOS), so it is no device "
                          "build")
@@ -515,16 +515,16 @@ def given_app(path, platform, store):
     known = bundles(store, platform)
     if not known:
         raise Failed(f"no build of the project's {platform} app is kept or built here yet, so {path}'s bundle "
-                     f"identifier has nothing to match: run `qk app build --platform {platform}` or "
-                     f"`qk app keep --platform {platform}` first")
+                     f"identifier has nothing to match: run `qk apple app build --platform {platform}` or "
+                     f"`qk apple app keep --platform {platform}` first")
     if bundle not in known:
         raise Failed(f"{path} is {bundle or 'an app with no CFBundleIdentifier'}, not the project's "
-                     f"{', '.join(sorted(known))}: qk app runs only the project's own app")
+                     f"{', '.join(sorted(known))}: qk apple app runs only the project's own app")
     return {"app": str(path), "bundle": bundle, "probe": True}
 
 
 def origin(kept):
-    """What build kept is, for what qk app says: a kept build's commit, or a probe build's checkout or path."""
+    """What build kept is, for what qk apple app says: a kept build's commit, or a probe build's checkout or path."""
     if not kept.get("probe"): return f"built at {kept['commit'][:12]} ({kept.get('subject', '')})"
     if not kept.get("checkout"): return f"from {kept['app']}"
     return (f"of {kept['checkout']}" + (f" at {kept['commit'][:12]}" if kept.get("commit") else "")
@@ -565,7 +565,7 @@ def current(root, config, platform, *, store, build_missing=True, admit=None, wa
     with store.locked(wait, waiting=lambda: say("waiting for the keep under way")):
         newest = next(iter(store.kept(platform)), None)
         if not build_missing:
-            if newest is None: raise Failed(f"no {platform} build is kept yet: run `qk app keep`")
+            if newest is None: raise Failed(f"no {platform} build is kept yet: run `qk apple app keep`")
             return newest
         source = ensure_source(root, store)
         fetch(source)
@@ -606,7 +606,7 @@ def open_on_mac(kept, *, replace=False, run=subprocess.run, sleep=time.sleep):
               if os.path.realpath(path) != os.path.realpath(app)}
     if others and not replace:
         raise Failed(f"{bundle} already runs from " + ", ".join(sorted(set(others.values()))) + ", which may be a "
-                     "gate's or a session's test run: quit it, or give --replace to have qk app quit it")
+                     "gate's or a session's test run: quit it, or give --replace to have qk apple app quit it")
     if others:
         say(f"quitting {bundle}, which runs from {', '.join(sorted(set(others.values())))}")
         run(["osascript", "-e", f'tell application id "{bundle}" to quit'], capture_output=True, text=True)
@@ -659,7 +659,7 @@ def run_on_device(kept, key, *, owner, wait=device_pass.WAIT, record=None, pass_
     """Install and launch the kept device build on key's device under its reservation; the exit status."""
     probe = " (a probe build)" if kept.get("probe") else ""
     parts, code = pass_run([key], device_command(kept), owner=owner,
-                           purpose=f"qk app run of {Path(kept['app']).name}{probe}",
+                           purpose=f"qk apple app run of {Path(kept['app']).name}{probe}",
                            minutes=DEVICE_MINUTES, wait=wait, launched=[kept["bundle"]],
                            apps_quit="left running on the device for the owner to use", record=record,
                            said=say, results=None, leave_notifications=True)
@@ -670,11 +670,11 @@ def run_on_device(kept, key, *, owner, wait=device_pass.WAIT, record=None, pass_
 
 
 def owner_of(given):
-    return given or devices.default_owner() or f"qk app ({getpass.getuser()})"
+    return given or devices.default_owner() or f"qk apple app ({getpass.getuser()})"
 
 
 def describe(store, config, root):
-    """Each platform's kept builds and how far each is behind origin/main, for `qk app status`."""
+    """Each platform's kept builds and how far each is behind origin/main, for `qk apple app status`."""
     lines = [f"{config['name']}: {store.path}" + (" (a keep is building now)" if store.busy() else "")]
     source = store.source if (store.source / ".git").exists() else root
     for platform in platforms(config):
@@ -690,14 +690,14 @@ def describe(store, config, root):
 
 
 def spawn_keep(checkout, commit, log, env=None):
-    """Start `qk app keep --after-landing --commit COMMIT` from checkout in the background, writing to log, for
+    """Start `qk apple app keep --after-landing --commit COMMIT` from checkout in the background, writing to log, for
     the merge queue after a push; it outlives the worker's round and holds none of its locks. It runs by launcher,
     as a build does, so a project that dropped its scripts/qk (vocaro/queuekeeper#20) still keeps its app
     (vocaro/queuekeeper#349)."""
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a") as handle:
-        return subprocess.Popen([*launcher(checkout), "app", "keep", "--after-landing", "--commit", commit],
+        return subprocess.Popen([*launcher(checkout), "apple", "app", "keep", "--after-landing", "--commit", commit],
                                 cwd=checkout, stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=env)
 
@@ -718,7 +718,7 @@ def add_arguments(parser):
     which.add_argument("--app", metavar="PATH", help="run this .app instead, a probe build that never lands: a device "
                        "build for --device, --iphone or --ipad, whose bundle identifier is the project's")
     which.add_argument("--here", action="store_true", help="build this checkout's working tree as it stands, as "
-                       "`qk app build` does, and run that probe build")
+                       "`qk apple app build` does, and run that probe build")
     running.add_argument("--replace", action="store_true", help="on this Mac, quit another copy of the app that runs "
                          "from elsewhere, such as a test run's, before opening the kept one")
     running.add_argument("--owner", help="the session the device's reservation names (default: QUEUEKEEPER_DEVICE_OWNER, "
@@ -727,7 +727,7 @@ def add_arguments(parser):
                          f"in the device's line (default {device_pass.WAIT})")
     building = operations.add_parser("build", help="build this checkout's working tree as it stands, a probe build "
                                      "that is never kept, with the project's prepare steps and environment, and print "
-                                     "the .app's path for `qk app run --app`")
+                                     "the .app's path for `qk apple app run --app`")
     building.add_argument("--platform", choices=sorted(APP_PLATFORMS), help="the platform to build (default ios when "
                           "the app builds it, else mac)")
     keeping = operations.add_parser("keep", help="build the app at a commit, by default origin/main, and keep it "
@@ -762,7 +762,7 @@ def behind_main(root):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return ""
     return (f" at this checkout, which is {behind} commit(s) behind origin/main, whose queuekeeper.json does: "
-            f"update the checkout, or run qk app from a worktree at origin/main")
+            f"update the checkout, or run qk apple app from a worktree at origin/main")
 
 
 def execute(root, args, config=None):
@@ -779,7 +779,7 @@ def execute(root, args, config=None):
             except (RuntimeError, OSError, subprocess.SubprocessError): old = None
             if old is not None:
                 print(f"  the old store's source registration {old} " + (
-                    f"stays: {why}" if why else "has no folder left: `qk app retire-old-source` forgets it"))
+                    f"stays: {why}" if why else "has no folder left: `qk apple app retire-old-source` forgets it"))
             return 0
         if args.operation == "retire-old-source":
             old, why = retire_old_source(root, store, dry_run=args.dry_run)
@@ -824,11 +824,30 @@ def execute(root, args, config=None):
         return 2
 
 
+def command(arguments, project=None):
+    """`qk apple app`, in the project at project, by default the current folder."""
+    parser = argparse.ArgumentParser(prog="qk apple app", description="Run, build or keep a build of the project's app.")
+    add_arguments(parser)
+    args, root = parser.parse_args(arguments), Path(project or ".").resolve()
+    try:
+        if args.operation == "device": return execute(root, args)
+        try: config = load(root)
+        except FileNotFoundError:
+            say(f"{root} has no queuekeeper.json in its working tree"
+                + (behind_main(root) or ": run qk apple app from the project's checkout"))
+            return 2
+        if short := release_shortfall(config, __version__): say(short)
+        return execute(root, args, config)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        say(str(error))
+        return 2
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python3 -m queuekeeper_apple.app_builds")
     add_arguments(parser)
     args = parser.parse_args(argv)
-    if args.operation != "device": parser.error("run `qk app` from the project instead")
+    if args.operation != "device": parser.error("run `qk apple app` from the project instead")
     return execute(None, args)
 
 
