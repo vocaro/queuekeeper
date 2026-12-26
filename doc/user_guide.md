@@ -83,6 +83,10 @@ merging, to make `"direct-main"` work, unless the owner says to.
   one so that each worktree runs its own hooks. A hooks manager that installs into
   `.git/hooks`, such as lefthook, is untouched.
 
+**Start `queuekeeper.json` with the `$comment` line** from [the example](#configure-a-project), so that
+someone who finds the file in the repository can tell what it is for. Releases through v2.0.0 refuse the
+key: leave it out there.
+
 **Landing the setup itself** differs by mode ([Land a first change](#land-a-first-change)), and
 `qk doctor` then reports the `integration` it read from the checkout.
 
@@ -278,6 +282,7 @@ configuration names one lane, `gate`, the command every change must pass:
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-project",
   "plugins": [],
@@ -289,6 +294,7 @@ configuration names one lane, `gate`, the command every change must pass:
 
 | Key | Meaning |
 |---|---|
+| `$comment` | Optional. A note for people who find the file in your repository and don't know what it is, since JSON has no comments. Queuekeeper ignores its text. Releases through v2.0.0 refuse the key, so leave it out there |
 | `schemaVersion` | Always `1` |
 | `name` | The project's name |
 | `plugins` | The [plugins](../README.md#plugins) to load. `[]`, or leaving it out, loads the core alone. Its name was `extensions` until vocaro/queuekeeper#48: a file that still says `extensions` loads no plugin, so a plugin's command, such as `qk simulator-pool`, is an invalid choice, and qk says to rename the key |
@@ -330,6 +336,7 @@ A project that relies on something a Queuekeeper release added can say which rel
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-project",
   "plugins": [],
@@ -369,6 +376,7 @@ that run on GitHub, or when you want to review every change before it lands:
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-app",
   "integration": "pull-request",
@@ -565,6 +573,7 @@ The modes are detailed below.
 
   ```json queuekeeper.json
   {
+    "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
     "schemaVersion": 1,
     "name": "website",
     "integration": "pull-request-queue",
@@ -1951,6 +1960,7 @@ never affect the queue.
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-book",
   "plugins": [],
@@ -2056,6 +2066,7 @@ from the Mac. `qk run LANE` runs one, for an agent or for the queue.
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-app",
   "plugins": [],
@@ -2363,6 +2374,7 @@ what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-app",
   "plugins": [],
@@ -4533,6 +4545,7 @@ one VM at a time can declare:
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "example",
   "plugins": [],
@@ -7974,6 +7987,7 @@ and a lane or lane group can set its own:
 
 ```json queuekeeper.json
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "my-app",
   "plugins": [],

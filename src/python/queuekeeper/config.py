@@ -215,9 +215,12 @@ LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foregr
 PLUGIN_LANE_KEYS = {"display": "queuekeeper_mac_desktop", "unity": "queuekeeper_unity", "devices": "queuekeeper_mobile",
                        "deviceRunMinutes": "queuekeeper_mobile", "idioms": "queuekeeper_apple",
                        "dimensions": "queuekeeper_apple"}
+# A note for people reading the file, which JSON has no comments for: the setup examples say what Queuekeeper is and
+# where to find it, for a visitor to a project that uses it. Nothing reads its text.
+COMMENT = "$comment"
 # The top-level keys the core itself takes. A plugin's are PLUGIN_CONFIG_KEYS's, and every one of both is listed in
 # schemas/queuekeeper.schema.json (tests/architecture/test_config_keys.py).
-TOP_LEVEL_KEYS = frozenset({"schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
+TOP_LEVEL_KEYS = frozenset({COMMENT, "schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
                             "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels",
                             "vmPolicy", "toolchains"})
 # The top-level keys a plugin shipped here adds (hooks.CONFIG_KEYS), by its module, refused the same way.
@@ -312,6 +315,7 @@ def parse(source):
     if "extensions" in value: raise ValueError(EXTENSIONS_RENAMED)
     if set(value) - TOP_LEVEL_KEYS - set(PLUGIN_CONFIG_KEYS):
         raise ValueError(f"Unknown configuration keys: {sorted(set(value) - TOP_LEVEL_KEYS - set(PLUGIN_CONFIG_KEYS))}")
+    if not isinstance(value.get(COMMENT, ""), str): raise ValueError(f"{COMMENT} must be a string")
     if not isinstance(value.get("name"), str) or not value["name"]:
         raise ValueError("Project name must be a nonempty string")
     toolchains.validate(value.get("toolchains", {}))

@@ -16,6 +16,10 @@
   },
   "then": {"required": ["integration"], "properties": {"integration": {"const": "pull-request-queue"}}},
   "properties": {
+    "$comment": {
+      "description": "A note for people reading the file, such as what Queuekeeper is and where to find it. Queuekeeper ignores its text",
+      "type": "string"
+    },
     "schemaVersion": {
       "const": 1
     },
