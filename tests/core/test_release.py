@@ -2,6 +2,7 @@
 bumped and published in two steps that refuse what they should, run against a temporary repository with a stand-in gh.
 Also the core's one version source, `queuekeeper.__version__` (vocaro/queuekeeper#350)."""
 import contextlib
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -273,9 +274,10 @@ if sys.argv[1:3] == ["release", "view"]: print({NOTES!r})
         self.git(self.repo, "push", "-q", "origin", "HEAD:main")
 
     def archive(self, version, *without):
-        """A release's source archive as GitHub makes it, less the files named."""
+        """A release's source archive as GitHub makes it, less the files named. Its bytes are the same each
+        time, so gzip records no time."""
         path = self.base / f"queuekeeper-{version}.tar.gz"
-        with tarfile.open(path, "w:gz") as archive:
+        with gzip.GzipFile(path, "wb", mtime=0) as packed, tarfile.open(fileobj=packed, mode="w") as archive:
             for name, text in {release.CORE: pyproject("queuekeeper", version), release.PACKAGED: ""}.items():
                 if name in without: continue
                 entry = tarfile.TarInfo(f"queuekeeper-{version}/{name}")
@@ -614,6 +616,13 @@ class Formula(Repository):
         status, out, err = self.step("formula", "1.1.0", "--archive", str(path), "--output", str(output))
         self.assertEqual((status, out), (0, f"Wrote the formula of 1.1.0 to {output}.\n"), err)
         self.assertIn(f'url "{path.as_uri()}"', output.read_text())
+
+    def test_archives_of_one_version_made_in_different_seconds_are_identical(self):
+        """GitHub serves one archive for each release, so its stand-in may not change with the clock (#687)."""
+        made = []
+        for now in (1_000_000_000, 1_000_000_001):
+            with patch("time.time", return_value=now): made.append(self.archive("1.0.0").read_bytes())
+        self.assertEqual(*made)
 
     def test_it_refuses_an_archive_no_formula_can_install(self):
         self.refused("holds version 1.0.0, not 1.1.0", "formula", "1.1.0", "--archive", str(self.archive("1.0.0")))
