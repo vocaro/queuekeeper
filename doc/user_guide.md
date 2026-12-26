@@ -7740,9 +7740,12 @@ while `qk land` and `qk queue status` exit 2. To rename the folder:
 
 The queue then makes a new checkout under `queuekeeper-workers/NEW-NAME/`, so its next gate builds
 from nothing. The checkouts under `queuekeeper-workers/OLD-NAME/` are no longer used. Once they are
-repaired, and you have kept any results you need from them, remove each with
+repaired and a day has passed, `qk disk --delete` removes them, and the folder with them, when it can
+prove that they hold no work ([What may be deleted](#what-may-be-deleted)). When space is short, an
+hour is enough, and a lane may start that cleanup itself. Keep any results you need from them before
+you repair them, since the ignored files go too. To remove one yourself, run
 `git -C REPOSITORY worktree remove --force --force PATH`, where REPOSITORY is the project, or
-`~/Development/queuekeeper` for the copy of Queuekeeper there. This deletes the ignored files in it too.
+`~/Development/queuekeeper` for the copy of Queuekeeper there.
 
 - **Queuekeeper repairs its own checkouts.** When the queue's checkout moved along, as when you rename the
   folder that holds both, its worker links it again and says so in its log. `qk app` does the same for
@@ -7847,6 +7850,7 @@ open file or an argument inside it. The rules for each category:
 | Unity projects' `Library`, `Temp` and `Logs` | Idle, no editor has the project open, and Git ignores the folder and tracks nothing in it. Otherwise kept |
 | Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |
 | Queue worker checkouts | Queue-owned, detached at a commit on fetched origin/main, clean of tracked changes and untracked work, with no process, running worker or waiting queue entry, and at least seven days idle. Ignored build files go with the checkout, which the queue recreates when needed |
+| Queue worker checkouts of a renamed project (`queuekeeper-workers/OLD-NAME/`) | The same proofs, with the running worker and waiting entries looked for in the queue under the new name, but idle only for `--min-idle-hours` (24 by default), since that queue never uses them again. No main checkout in the development folder has the old name, and the checkout is registered, with the queue's lock, in one that has another. The report names both. The project's own checkout stays while anything beside it does, and the folder goes with it |
 | Copies other Macs sent | Never; they are only listed |
 | Pinned checkouts | Unused by any run for a week and by any process, or a `COMMIT.ready` file with no checkout left beside it; removed by `qk disk --prune-pins` |
 
@@ -7894,7 +7898,8 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   idle; idle caches, DerivedData, disposable simulators and a pool's whole kind, which can always be
   remade, go after at least an hour. Under pressure a
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
-  and pinned checkouts keep their own rules. Queue worker checkouts also keep their seven-day limit.
+  and pinned checkouts keep their own rules. Queue worker checkouts also keep their seven-day limit,
+  except a renamed project's, which go after at least an hour.
 - **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger
   and that limits shorten to their floors. It then gives the candidates' allocated size, says the plan
   lists everything up to the floors and that deletion stops when measured free space reaches the goal.

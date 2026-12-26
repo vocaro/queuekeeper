@@ -56,7 +56,8 @@ DATA_VOLUME = "/System/Volumes/Data"
 # The lock reason the merge queue gives a checkout of its old layout that it could not move while a process
 # used it, once it has made the checkout afresh in its place (merge_queue.Worker.place).
 RETIRED = "retired by the merge queue"
-# Minimum inactivity for removing a landed, unused queue checkout, even under disk pressure.
+# Minimum inactivity for removing a landed, unused queue checkout, even under disk pressure. One that a renamed project
+# left waits only for the ordinary idle window (worker_checkout).
 WORKER_IDLE = 7 * 86400
 # What git ls-remote prints when the repository a remote names no longer exists, as against a dropped connection
 # or a refused key, which prove nothing (remote_gone).
@@ -703,8 +704,12 @@ def queue_workers(host, usage, sizes):
     A project's whole folder is a candidate when its repository is gone, no process uses the folder and it is idle:
     no checkout under DEVELOPMENT names the project and its own checkout's Git directory is gone, so no queue entry
     can wait in it, or its main checkout's origin says the repository is not found and no entry waits there. A
-    project that is still there keeps its checkouts until they are proven landed, unused and idle for WORKER_IDLE."""
-    from . import merge_queue  # which imports this module
+    project that is still there keeps its checkouts until they are proven landed, unused and idle for WORKER_IDLE.
+
+    A project whose main checkout has another name now (renamed_project) needs the same proofs of each checkout, but
+    not WORKER_IDLE. The checkout NAME/NAME goes last, and only once those beside it can go: its registration is all
+    that ties them to the project, and without it the folder would read as a gone project's, which needs no proofs."""
+    from . import merge_queue, worktree_links  # merge_queue imports this module
     root = host.development / merge_queue.QUEUES
     if not root.is_dir(): return []
     items = []
@@ -716,7 +721,8 @@ def queue_workers(host, usage, sizes):
         present = (main / ".git").is_dir()
         own = gitdir_of(home / name)
         gone = None
-        if not present and not (own and own.exists()):
+        # A .git file or a Git directory that cannot be read is not gone.
+        if not present and worktree_links.missing(own or home / name / ".git"):
             gone = (f"no checkout under {host.development} names {name}, and its checkout's Git directory is gone, "
                     "so no queue entry can wait for it")
         elif present and not use and idle >= window(host, host.min_idle) and not waiting_entries(main):
@@ -738,9 +744,38 @@ def queue_workers(host, usage, sizes):
                                   "`qk queue reclaim` in the toolkit then forgets its copy's registration",
                                   sizes.of(home), ["rm", "-rf", "--", str(home)], idle))
             continue
-        for child in children:
-            items.append(worker_checkout(host, usage, sizes, name, child))
+        renamed = renamed_project(home)
+        if renamed: children.sort(key=lambda child: child.name == name)
+        listed = [worker_checkout(host, usage, sizes, name, child, renamed) for child in children]
+        if renamed:
+            for item in listed: item.group = str(home)  # so that they go in this order under pressure too
+            last, left = listed[-1], [Path(item.path).name for item in listed[:-1] if item.status != CANDIDATE]
+            if last.status == CANDIDATE and left:
+                last.status, last.command = KEPT, None
+                last.reason += f"; but kept as long as {', '.join(left)} beside it, to show whose that is"
+        items += listed
     return items
+
+
+def renamed_project(home):
+    """The main checkout of the project whose merge queue made home, DEVELOPMENT/queuekeeper-workers/NAME, when that
+    checkout has another name now, or None when that is not proven. No checkout under DEVELOPMENT is called NAME, and
+    NAME/NAME is registered, with the lock only the queue gives its own checkout, in a main checkout there.
+
+    That project's queue never uses home again: it makes its checkouts in a folder of its main checkout's name
+    (merge_queue.Queue.home), so home would be used again only by a project called NAME, whose checkout would be
+    there. On 2026-12-26 two renamed projects had left 8 GiB so, which no rule reached."""
+    from . import merge_queue, worktree_links, worktree_ownership
+    development, checkout = home.parent.parent, home / home.name
+    if not worktree_links.missing(development / home.name / ".git"): return None
+    gitdir = gitdir_of(checkout)
+    if gitdir is None or canonical(checkout) != canonical(checkout.resolve()): return None
+    common = common_of(gitdir)
+    if common.name != ".git" or canonical(common.parent.parent) != canonical(development): return None
+    registration = worktree_ownership.registration(common, checkout)
+    if (not registration or registration["admin"].resolve() != gitdir.resolve()
+            or registration["reason"] != merge_queue.CHECKOUT_REASON): return None
+    return common.parent
 
 
 def worker_role(name, child):
@@ -753,8 +788,8 @@ def worker_role(name, child):
 
 
 def worker_project(child):
-    """The main checkout whose queue owns this worker folder."""
-    return child.parent.parent.parent / child.parent.name
+    """The main checkout whose queue owns this worker folder: that of the folder's name, or the one renamed since."""
+    return renamed_project(child.parent) or child.parent.parent.parent / child.parent.name
 
 
 def worker_proof(host, child):
@@ -764,7 +799,7 @@ def worker_proof(host, child):
     if (canonical(child) != canonical(child.resolve()) or canonical(main) != canonical(main.resolve())
             or (main / ".git").is_symlink() or not (main / ".git").is_dir()):
         return "the owning project cannot be proven"
-    name = main.name
+    name = child.parent.name  # which is not main's when the project was renamed
     gitdir = gitdir_of(child)
     if gitdir is None:
         return "its Git registration cannot be read"
@@ -774,6 +809,9 @@ def worker_proof(host, child):
              name + merge_queue.ISOLATION_STACK_SUFFIX}
     if child.name in roles:
         expected = merge_queue.CHECKOUT_REASON
+        # The queue locks those beside its own checkout with BESIDE_REASON. Only a renamed project's are compared with
+        # it: an ordinary project's are compared with CHECKOUT_REASON, and so kept.
+        if main.name != name and child.name != name: expected = merge_queue.BESIDE_REASON
         if common.resolve() != (main / ".git").resolve():
             return "its registration belongs to another repository"
     else:
@@ -805,19 +843,24 @@ def worker_proof(host, child):
     return None
 
 
-def worker_checkout(host, usage, sizes, name, child):
-    """One checkout of a living project's merge queue, disposable only with proof."""
+def worker_checkout(host, usage, sizes, name, child, renamed=None):
+    """One checkout of a living project's merge queue, disposable only with proof. renamed is the project's main
+    checkout when it is no longer called name (renamed_project). WORKER_IDLE keeps the builds of a queue that may come
+    back to them, which that project's queue never does, so its checkout waits only as long as any idle cache or a gone
+    project's folder (Host.min_idle), counted from its repair too, which writes its .git file."""
     idle = host.now - last_activity(child)
     use = usage.of(child)
     words = f"{name}'s merge queue checkout for {worker_role(name, child)}"
+    if renamed: words += f"; {name} is now {renamed.name}, whose queue has a folder of that name and never uses this one"
     if use: return Item("queue-workers", str(child), KEPT, f"{words}; in use: {described(use)}", sizes.of(child), None, idle)
-    if idle < WORKER_IDLE:
+    if idle < (window(host, host.min_idle) if renamed else WORKER_IDLE):
         return Item("queue-workers", str(child), KEPT, f"{words}; changed {age(idle)} ago", sizes.of(child), None, idle)
     if why := worker_proof(host, child):
         return Item("queue-workers", str(child), KEPT, f"{words}; {why}", sizes.of(child), None, idle)
     command = ["git", "--git-dir", str(common_of(gitdir_of(child))), "worktree", "remove", "--force", "--force", str(child)]
+    again = "" if renamed else "; the queue makes the checkout again for a cold build"
     return Item("queue-workers", str(child), CANDIDATE, f"{words}; unchanged for {age(idle)}, no process; HEAD landed "
-                "on origin/main; the queue makes the checkout again for a cold build", sizes.of(child), command, idle)
+                f"on origin/main{again}", sizes.of(child), command, idle)
 
 
 @contextlib.contextmanager
@@ -1183,6 +1226,9 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
             entry["outcome"] = "removed" if result.returncode == 0 else f"failed ({result.returncode}): {result.stderr.strip()[:300]}"
             entry["freeBefore"], entry["freeAfter"] = before, after
             entry["freed"] = None if before is None or after is None else after - before
+            if result.returncode == 0 and item.category == "queue-workers" and item.group:
+                # A renamed project's folder goes with its last checkout; rmdir leaves one that still holds anything.
+                with contextlib.suppress(OSError): Path(item.path).parent.rmdir()
             removed += result.returncode == 0
             allocated += item.size if result.returncode == 0 else 0
             if after is not None: last = after
