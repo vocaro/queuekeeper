@@ -15,7 +15,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, config as configuration, disk, farm_copies, offload_host
+from queuekeeper import cli, config as configuration, disk, farm_copies, merge_queue, offload_host
 import host_isolation
 
 LATER = time.time() + 10 * 86400  # every fixture looks idle from here
@@ -469,6 +469,220 @@ class QueueWorkerTests(Fixture):
             else subprocess.run(command, **options)
         self.assertNotIn(str(self.project_home), self.workers_of(self.host(run=run)))
         self.assertEqual(none, [])
+
+
+class RenamedProjectWorkerTests(Fixture):
+    """The merge queue's checkouts of a project whose main checkout has another name since: its queue makes new ones
+    under that name, so these go once they are proven unused, and the report names the rename."""
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / "ledger.jsonl"
+        self.workers = self.development / "queuekeeper-workers"
+        self.old_home = self.workers / "Project"
+        self.checkout = self.worktree("Project", parent=self.old_home)
+        self.beside = self.worktree("Project-beside", parent=self.old_home)
+        self.kit = self.development / "queuekeeper"
+        self.kit.mkdir()
+        git(self.kit, "init", "-q", "-b", "main")
+        commit(self.kit, "README", "toolkit\n")
+        git(self.kit, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.copy = self.old_home / "queuekeeper"
+        git(self.kit, "worktree", "add", "-q", "--detach", str(self.copy), "origin/main")
+        for repository, checkout, reason in ((self.main, self.checkout, merge_queue.CHECKOUT_REASON),
+                                             (self.main, self.beside, merge_queue.BESIDE_REASON),
+                                             (self.kit, self.copy, merge_queue.TOOLKIT_REASON)):
+            git(repository, "worktree", "lock", "--reason", reason, str(checkout))
+        self.old_main = self.main
+        self.main = self.development / "Renamed"
+        self.old_main.rename(self.main)
+        git(self.main, "worktree", "repair", str(self.checkout), str(self.beside))
+
+    def workers_of(self, processes=(), **values):
+        return self.items(self.host(processes, **values), ["queue-workers"])
+
+    def delete(self, items, processes=(), goal=None, run=subprocess.run, **values):
+        """What the ledger records of --delete for items, by path, each checked again with processes."""
+        self.ledger.unlink(missing_ok=True)
+        with contextlib.redirect_stdout(StringIO()):
+            disk.delete(items, lambda category: list(self.workers_of(processes, **values).values()), self.ledger,
+                        goal=goal, run=run)
+        return [(entry["path"], entry["outcome"]) for entry in map(json.loads, self.ledger.read_text().splitlines())]
+
+    def assertKept(self, items, *words, path=None):
+        """The project's own checkout, or the one at path, is kept for a reason with words, and no command is given."""
+        item = items[str(path or self.checkout)]
+        self.assertEqual((item.status, item.command), (disk.KEPT, None), item.reason)
+        for each in words: self.assertIn(each, item.reason)
+
+    def test_the_renamed_projects_queue_uses_a_folder_of_its_new_name(self):
+        queue = merge_queue.Queue(self.main)
+        self.assertEqual(queue.checkout, self.workers / "Renamed/Renamed")
+        self.assertEqual(merge_queue.Queue(self.checkout).checkout, queue.checkout)
+
+    def test_each_checkout_is_a_candidate_that_names_the_rename_and_delete_removes_them_all(self):
+        items = self.workers_of()
+        self.assertEqual(set(items), {str(self.checkout), str(self.beside), str(self.copy)})
+        for path, repository in ((self.checkout, self.main), (self.beside, self.main), (self.copy, self.kit)):
+            item = items[str(path)]
+            self.assertEqual(item.status, disk.CANDIDATE, item.reason)
+            self.assertIn("Project is now Renamed", item.reason)
+            self.assertIn("HEAD landed on origin/main", item.reason)
+            self.assertNotIn("makes the checkout again", item.reason)
+            self.assertEqual(item.command, ["git", "--git-dir", str(repository / ".git"), "worktree", "remove",
+                                            "--force", "--force", str(path)])
+        outcomes = self.delete(list(items.values()))
+        self.assertEqual(sorted(outcomes), sorted((path, "removed") for path in items))
+        self.assertEqual(outcomes[-1][0], str(self.checkout))  # its registration proves the others' project
+        self.assertFalse(self.old_home.exists())
+        self.assertTrue(self.workers.exists() and (self.main / "README").exists() and (self.kit / "README").exists())
+        for repository in (self.main, self.kit):
+            self.assertNotIn(str(self.old_home), git(repository, "worktree", "list", "--porcelain"))
+        self.assertEqual(self.workers_of(), {})
+
+    def test_the_ordinary_idle_window_applies_not_a_living_queues_seven_days(self):
+        day = time.time() + 25 * 3600
+        self.assertTrue(all(item.status == disk.CANDIDATE for item in self.workers_of(now=day).values()))
+        self.assertKept(self.workers_of(now=time.time() + 23 * 3600), "Project is now Renamed", "changed 23 h ago")
+        # It shortens to the ordinary floor when the volume is short of space, as a gone project's does.
+        hours = time.time() + 2 * 3600
+        self.assertKept(self.workers_of(now=hours))
+        self.assertTrue(all(item.status == disk.CANDIDATE for item in self.workers_of(now=hours, cutoff=0.0).values()))
+        self.assertKept(self.workers_of(now=time.time() + 1800, cutoff=0.0))
+
+    def test_under_pressure_the_checkout_that_proves_the_rename_still_goes_last(self):
+        long_ago = time.time() - 30 * 86400
+        real = disk.last_activity
+        with patch.object(disk, "last_activity", lambda path: long_ago if path == self.checkout else real(path)):
+            items = self.workers_of()
+            self.assertGreater(items[str(self.checkout)].idle, items[str(self.copy)].idle)
+            outcomes = self.delete(list(items.values()), goal=2 ** 80)
+        self.assertEqual([outcome for _, outcome in outcomes], ["removed"] * 3)
+        self.assertEqual(outcomes[-1][0], str(self.checkout))
+        self.assertFalse(self.old_home.exists())
+
+    def test_a_checkout_in_use_is_kept_and_checked_again(self):
+        items = list(self.workers_of().values())
+        used = [disk.Process(51, "swift-build", cwd=str(self.checkout))]
+        self.assertKept(self.workers_of(used), "in use: PID 51", "Project is now Renamed")
+        self.assertIn(str(self.checkout), [path for path, outcome in self.delete(items, used) if "in use: PID 51" in outcome])
+        self.assertTrue(self.checkout.exists() and self.old_home.exists())
+
+    def test_what_is_kept_beside_the_projects_checkout_keeps_that_checkout(self):
+        # Without its registration the rest would read as a gone project's folder, which goes without any proof.
+        used = self.workers_of([disk.Process(52, "python3", cwd=str(self.copy))])
+        self.assertKept(used, "in use: PID 52", path=self.copy)
+        self.assertKept(used, "kept as long as queuekeeper beside it")
+        self.assertEqual(used[str(self.beside)].status, disk.CANDIDATE)
+        (self.copy / "README").write_text("changed\n")
+        items = self.workers_of()
+        self.assertKept(items, "its worktree has changes", path=self.copy)
+        self.assertKept(items, "kept as long as queuekeeper beside it")
+        self.delete(list(items.values()))
+        self.assertFalse(self.beside.exists())
+        self.assertTrue(self.checkout.exists() and self.copy.exists())
+
+    def test_a_checkout_with_work_is_kept(self):
+        (self.checkout / "notes").write_text("untracked\n")
+        self.assertKept(self.workers_of(), "its worktree has changes")
+        (self.checkout / "notes").unlink()
+        self.assertEqual(self.workers_of()[str(self.checkout)].status, disk.CANDIDATE)
+        (Path(git(self.checkout, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD").write_text("0" * 40)
+        self.assertKept(self.workers_of(), "a Git operation is in progress")
+        (Path(git(self.checkout, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD").unlink()
+        commit(self.checkout, "unlanded", "work\n")
+        self.assertKept(self.workers_of(), "its HEAD is not proven landed")
+
+    def test_an_entry_waiting_in_the_renamed_projects_queue_keeps_them(self):
+        items = list(self.workers_of().values())
+        entry = merge_queue.Queue(self.main).entries / "qk1.json"
+        entry.write_text(json.dumps({"state": "queued"}))
+        for path in (self.checkout, self.beside, self.copy):
+            self.assertKept(self.workers_of(), "entries still wait in its queue", path=path)
+        self.assertTrue(all("entries still wait" in outcome for _, outcome in self.delete(items)))
+        self.assertTrue(self.checkout.exists())
+        entry.write_text(json.dumps({"state": "landed"}))
+        self.assertEqual(self.workers_of()[str(self.checkout)].status, disk.CANDIDATE)
+
+    def test_the_renamed_projects_running_worker_keeps_them(self):
+        items = list(self.workers_of().values())
+        with merge_queue.Queue(self.main).worker() as held:
+            self.assertTrue(held)
+            for path in (self.checkout, self.beside, self.copy):
+                self.assertKept(self.workers_of(), "its queue worker is running", path=path)
+            outcomes = self.delete(items)
+        self.assertEqual({outcome for _, outcome in outcomes}, {"skipped: queue locks unavailable"})
+        self.assertTrue(self.checkout.exists())
+
+    def test_the_renamed_projects_queue_is_locked_while_a_checkout_is_removed(self):
+        states = []
+        def run(command, **options):
+            if "remove" in command:
+                for name in ("worker.lock", "state.lock"):
+                    with (self.main / ".git/queuekeeper-queue" / name).open("a") as lock:
+                        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except OSError: states.append(name)
+            return subprocess.run(command, **options)
+        self.delete(list(self.workers_of().values()), run=run)
+        self.assertEqual(states, ["worker.lock", "state.lock"] * 3)
+
+    def test_a_registration_that_cannot_be_read_or_is_not_the_queues_keeps_them(self):
+        admin = Path(git(self.checkout, "rev-parse", "--absolute-git-dir"))
+        for name, words in (("gitdir", "/nowhere/.git\n"), ("gitdir", None), ("locked", "the owner's own checkout\n"),
+                            ("locked", None), ("commondir", "/nowhere\n")):
+            file = admin / name
+            before = file.read_text()
+            file.write_text(words) if words else file.unlink()
+            with self.subTest(name=name, words=words):
+                items = self.workers_of()
+                self.assertNotIn(str(self.old_home), items)
+                for path in (self.checkout, self.beside, self.copy):
+                    self.assertKept(items, "the owning project cannot be proven", path=path)
+            file.write_text(before)
+        self.assertEqual(self.workers_of()[str(self.checkout)].status, disk.CANDIDATE)
+
+    def test_a_link_to_the_repository_that_cannot_be_read_does_not_read_as_a_gone_project(self):
+        link = self.checkout / ".git"
+        link.chmod(0)
+        self.addCleanup(link.chmod, 0o600)
+        items = self.workers_of()
+        self.assertNotIn(str(self.old_home), items)
+        self.assertKept(items, "the owning project cannot be proven")
+
+    def test_a_project_not_renamed_keeps_its_seven_days(self):
+        for name in ("Renamed", "PROJECT"):
+            self.main = self.main.rename(self.development / name)
+            home = self.workers / name
+            if name == "PROJECT":  # the same folder as Project's, where the volume ignores case, so a living queue's
+                if not self.old_main.exists(): self.skipTest("this volume tells names apart by case")
+                git(self.main, "worktree", "repair", str(self.checkout), str(self.beside))
+                path = self.checkout
+            else:
+                path = self.worktree(name, parent=home)
+                git(self.main, "worktree", "lock", "--reason", merge_queue.CHECKOUT_REASON, str(path))
+            with self.subTest(name=name):
+                items = self.workers_of(now=time.time() + 6 * 86400)
+                self.assertKept(items, "changed 6.0 days ago", path=path)
+                self.assertNotIn("is now", items[str(path)].reason)
+
+    def test_a_new_project_of_the_old_name_and_a_project_elsewhere_are_no_rename(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.main.rename(elsewhere / "Renamed")
+        git(elsewhere / "Renamed", "worktree", "repair", str(self.checkout), str(self.beside))
+        self.assertKept(self.workers_of(), "the owning project cannot be proven")
+        (elsewhere / "Renamed").rename(self.main)
+        git(self.main, "worktree", "repair", str(self.checkout), str(self.beside))
+        day = time.time() + 25 * 3600
+        items = self.workers_of(now=day)
+        self.assertEqual({item.status for item in items.values()}, {disk.CANDIDATE})
+        self.old_main.mkdir()
+        self.assertEqual(self.workers_of()[str(self.checkout)].status, disk.CANDIDATE)  # a folder is no checkout
+        git(self.old_main, "init", "-q")
+        # That project's queue uses the folder again, so its seven days apply, also to what was a candidate before.
+        outcomes = self.delete(list(items.values()), now=day)
+        self.assertEqual([outcome.split(": ")[0] for _, outcome in outcomes], ["skipped"] * 3)
+        self.assertTrue(self.checkout.exists() and self.beside.exists() and self.copy.exists())
+        self.assertKept(self.workers_of(), "its registration belongs to another repository")
 
 
 class ProgressTests(Extended):

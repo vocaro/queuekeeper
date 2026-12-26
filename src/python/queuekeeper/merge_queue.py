@@ -455,6 +455,7 @@ QUEUES = "queuekeeper-workers"
 TRIAL_REASON = "qk land's trial integration of a new entry, removed when it ends"
 # The locks of a worker's long-lived worktrees (Worker.place), which outlive the queue's folder when that is deleted.
 CHECKOUT_REASON = "the merge queue's checkout"
+BESIDE_REASON = "the merge queue's checkout for a bisect's newer half or a stacked gate, beside its own"
 TOOLKIT_REASON = "the merge queue's copy of the toolkit"
 QUEUE_REASONS = (CHECKOUT_REASON, TOOLKIT_REASON)
 # The file whose conflicts the queue may settle, by its name in any directory and in any case.
@@ -11164,8 +11165,7 @@ class Beside(Worker):
 
     def prepare(self):
         if self.checkout == self.queue.checkout: return self.worker.prepare()
-        self.place(self.queue.main_checkout, self.checkout, self.checkout,
-                   "the merge queue's checkout for a bisect's newer half or a stacked gate, beside its own")
+        self.place(self.queue.main_checkout, self.checkout, self.checkout, BESIDE_REASON)
 
     def left_out(self, entry, state, **fields):
         """A newer entry that conflicts may need an older one of the bisect: it waits rather than come back. A
