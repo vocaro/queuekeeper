@@ -69,6 +69,7 @@ from . import function_map, isolated_execution, isolation, isolation_receipts, l
 from . import packaged, postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_links, worktree_ownership
+from .queue_order import put_first, round_order
 from . import config as configuration
 from .config import PULL_REQUEST_QUEUE
 from .config import DOCS, IMPLICIT_DOCS, NOT_PREFLIGHT, PREFLIGHT_LIMIT, QUICK_LIMIT, quick, quick_check, \
@@ -3737,7 +3738,8 @@ def promote(queue, entry, flags):
     that then holds --front and --no-gate both takes them too: the worker takes it out of its round while that round's
     gate waits to start, as for an entry arriving with them (Worker.first_ungated); otherwise it lands with its round,
     or first once that round queues it again (vocaro/queuekeeper#26). Any other option of a testing entry, and any of
-    one that passed, changes nothing, and the line says how to land it alone without the gate."""
+    one that passed, changes nothing, and the line says how to land it alone without the gate. Return whether the entry
+    took them."""
     with queue.locked():
         current = queue.read(entry["id"])
         testing = bool(current) and current["state"] == TESTING and all({**current, **flags}.get(name)
@@ -3752,13 +3754,36 @@ def promote(queue, entry, flags):
             print(f"queue: {entry['id']} is testing: the worker takes it out of its round within about "
                   f"{REMOVAL_POLL:g}s while that round's gate waits to start, and gates the rest again on top of it; "
                   "a gate that has started finishes first, and it lands with that round if the round passes")
-        return
+        return True
     print(f"queue: {entry['id']} is {current['state'] if current else 'gone'}, so "
           f"{' and '.join(OPTIONS[name] for name in OPTIONS if name in flags)} changes nothing now", file=sys.stderr)
     if current and current["state"] == TESTING:
         print("queue: to land it alone without the gate, give --front and --no-gate together, which take it out of a "
               f"round whose gate waits to start, or run `qk queue remove {entry['id']}` and land it again with "
               "--no-gate; its round then gates again without it", file=sys.stderr)
+    return False
+
+
+def move_to_front(queue, identifier, why=None):
+    """Put an entry already queued first, for `qk queue front`: what qk land --front does for a commit the queue already
+    holds (promote), by the entry's ID. why is optional, as there (ahead). Refused for an entry that is not waiting for
+    a round, or that took its turn with --alone, which no option changes."""
+    entry = queue.read(identifier)
+    if entry is None: raise ValueError(f"The queue has no entry {identifier}")
+    flags = ahead(True, False, why)
+    if entry["state"] == TESTING:
+        raise Refused(f"{identifier} is already testing, so there is nothing to move: it is in the round that runs now")
+    if entry["state"] == PASSED:
+        raise Refused(f"{identifier} already passed its gate, so there is nothing to move: its push comes next")
+    if entry["state"] != QUEUED:
+        raise Refused(f"{identifier} is settled ({entry['state']}), so it no longer waits in the queue"
+                      + ("" if entry["state"] == LANDED else ": fix its branch if it needs it, and land it again"))
+    if entry.get("alone"):
+        raise Refused(f"{identifier} was queued with --alone, which cannot be changed on a queued entry: to put it first, "
+                      f"run `qk queue remove {identifier}` and land it again with --front")
+    if not promote(queue, entry, flags): return 1  # it left the line since it was read, which promote said
+    start_after_submission(queue)
+    return 0
 
 
 def covered(root, entry, entries):
@@ -4122,7 +4147,8 @@ def reading(root, recent=5):
     state = {"schemaVersion": 1, "worker": working, "held": why,
              "recovery": recovery.in_project(
                  recovery.for_queue(recovery.read_hold(queue.hold_file, why), working=working, waiting=waiting), root),
-             "round": current, "waiting": waiting, "recent": done,
+             # In the order the worker takes them (queue_order), which every list of them shows.
+             "round": current, "waiting": round_order(waiting), "recent": done,
              "ungated": [entry["id"] for entry in ungated],
              "idle": not waiting and (not working or bool((current or {}).get("catchingUp"))),
              # Apart from a hold: a closed queue works on what it has, and is idle once that is done (#32).
@@ -8985,16 +9011,13 @@ class Worker:
 
     def choose(self, waiting):
         """This round's batch of waiting, oldest first. A batch that passed comes first, to push. Then the oldest
-        entry qk land --front put first, alone, one that lands without the gate too before any other
-        (vocaro/queuekeeper#26); then the oldest entries, as many as a bisect allows, up to the first one qk land
-        --alone or --no-gate puts on its own, or that entry alone when it is the oldest. alone says whether the
+        entry put first (queue_order.put_first), as by qk land --front, alone; then the oldest entries, as many as a
+        bisect allows, up to the first one qk land --alone or --no-gate puts on its own, or that entry alone when it is the oldest. alone says whether the
         batch is one entry an option put on its own, whose outcome leaves a bisect where it was."""
         batch = waiting[:self.limit] if self.limit else waiting
         self.alone = False
         if any(entry["state"] == PASSED for entry in batch): return batch
-        first = next((entry for entry in waiting if entry.get("front") and entry.get("noGate")), None) \
-            or next((entry for entry in waiting if entry.get("front")), None)
-        if first is None: first = next((entry for entry in waiting if entry.get("screenAhead")), None)
+        first = put_first(waiting)
         if first is None and batch and (batch[0].get("noGate") or batch[0].get("alone")): first = batch[0]
         if first is not None:
             self.alone = True
@@ -11703,15 +11726,6 @@ def conflict_hunks(checkout, conflicted):
     return hunks
 
 
-def round_order(entries):
-    """Waiting entries in the order rounds put them on main (Worker.choose): a batch that passed, then a batch in
-    its gate, then those qk land --front put first, then the rest, each oldest first."""
-    rank = {PASSED: 0, TESTING: 1, QUEUED: 2}
-    return sorted(entries, key=lambda entry: (rank.get(entry["state"], 2),
-                                              not (entry.get("front") or entry.get("screenAhead")),
-                                              entry["submitted"], entry["id"]))
-
-
 def commit_identities(entry, commit):
     """The IDs that name entry's commit commit: its own, and for a replayed entry (add's replays) the commit of the
     branch it was replayed from (sources), which a branch built on the same one still holds."""
@@ -12363,7 +12377,8 @@ def options(parser):
     """qk land's emergency options, in every repository, which `qk queue add` takes too."""
     parser.add_argument("--front", action="store_true", help="for an emergency, such as an important fix stuck behind "
                         "queued changes: test it next, ahead of everything waiting, as a batch of its own, once a gate "
-                        "already running finishes. Again with a commit already queued, it moves that entry")
+                        "already running finishes. Again with a commit already queued, it moves that entry, as "
+                        "`qk queue front ID` does")
     parser.add_argument("--no-gate", action="store_true", help="for an emergency, such as an important fix held up by "
                         "an unrelated flaky test: land it alone on the project's preflight lanes and "
                         "the pre-push hook, without the gate, and record it as ungated, which the next gate on main "
@@ -12457,6 +12472,19 @@ def add_arguments(parser):
     removing.add_argument("id")
     removing.add_argument("--why", metavar="TEXT", help="the reason, which the entry's `queue result`, `queue wait`, "
                           "`queue inbox` and recovery say to the session that submitted it")
+    fronting = operations.add_parser("front", help="for an emergency, such as an important fix stuck behind queued "
+                                     "changes: move an entry already queued to the front, so that it is tested next, "
+                                     "as a batch of its own, once a gate already running finishes. It still gets its "
+                                     "full gate: 0 moved, 1 refused, as it is testing or settled",
+                                     description="Move an entry already queued to the front of the queue, as `qk land "
+                                     "--front` does for a commit already queued. For emergencies only, such as an "
+                                     "important fix stuck behind queued changes, never routine. A gate already running "
+                                     "finishes first; then the entry is tested next, as a batch of its own, ahead of "
+                                     "everything waiting but an older entry put first. It still gets its full gate, "
+                                     "unless it was queued with --no-gate. Exits 0 once moved, and 1 for an entry already testing or settled.")
+    fronting.add_argument("id")
+    fronting.add_argument("--why", metavar="TEXT", help="the reason, which the entry and `qk queue status` record; "
+                          "optional, but give it, so that others see why their entries wait")
     inbox = operations.add_parser("inbox", help="list the outcomes of this worktree's or branch's entries nobody has "
                                   "confirmed: landed, sent back, removed, or waiting in a held queue, with the next "
                                   "command for each; for a session that lost its entry IDs or took over from one that "
@@ -12543,6 +12571,11 @@ def main(root, args):
         if args.operation == "activity": return queue_views.activity(root, args.json, max(1, args.rounds))
         if args.operation == "trends": return queue_views.history(root, args.json, args.days)
         return queue_views.log(root, args.name, args.json)
+    if args.operation == "front":
+        try: return move_to_front(Queue(root), args.id, why=args.why)
+        except Refused as error:
+            print(f"queuekeeper: {error}", file=sys.stderr)
+            return 1
     if args.operation == "remove": return remove(Queue(root), args.id, why=args.why)
     if args.operation in ("inbox", "confirm"):
         from . import agent_results

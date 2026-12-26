@@ -580,6 +580,11 @@ class QueueRecords(unittest.TestCase):
         self.assertEqual((read()["held"], read()["error"]), (None, "notAFile"))
         self.assertEqual(views.lines("hold", read()), ["the hold could not be read: notAFile"])
 
+    def test_an_entry_put_first_is_the_first_pending_one(self):
+        waiting = [{"id": "old", "state": "queued", "submitted": 1}, {"id": "moved", "state": "queued", "submitted": 2, "front": True},
+                   {"id": "t", "state": "testing", "submitted": 3}]
+        self.assertEqual(views.testing_order({"waiting": waiting}), {"testing": ["t"], "pending": ["moved", "old"]})
+
     def test_the_snapshot_and_queue_views_classify_a_gate_only_entry_as_testing_and_keep_the_core_order(self):
         waiting = [{"id": "p1", "state": "queued", "submitted": 30}, {"id": "g1", "state": "queued", "submitted": 40},
                    {"id": "p2", "state": "queued", "submitted": 10}, {"id": "t1", "state": "passed", "submitted": 50}]

@@ -15,8 +15,8 @@ highest p90, rather than one Mac's guessed. The range runs from the p25 to the p
 
 Each waiting entry's estimate (estimates) is the running round's remaining range, the round's p25 and p90 less
 what it has run, followed by each round ahead of the entry, its own included, by the batching rules Worker.choose and
-Worker.docs_ahead use: a passed batch is pushed first, an entry `qk land --front` put first gates alone, and entries
-go in one batch up to the first that `--alone` or `--no-gate` puts on its own; docs-only entries go ahead of code in a
+Worker.docs_ahead use: a passed batch is pushed first, an entry put first (queue_order), as by `qk land --front`,
+gates alone, and entries go in one batch up to the first that `--alone` or `--no-gate` puts on its own; docs-only entries go ahead of code in a
 round of their own on the docs lanes. Ranges add: the lows give the earliest landing, the highs the latest. Each round
 ahead is assumed to pass. An estimate that would need what the history cannot give, such as a round past its p90, a
 bisect, a failed gate being weighed, a stacked gate or too few comparable rounds, is unknown with its reason, never a
@@ -28,6 +28,7 @@ import statistics
 import time
 
 from . import lane_timing
+from .queue_order import put_first
 
 # The newest passing rounds a range is taken over, and the fewest that make one.
 RECENT, FEWEST = lane_timing.RECENT, lane_timing.FEWEST
@@ -143,8 +144,7 @@ def plan(waiting, kind_of):
             rounds.append(("push", passed))
             left = [entry for entry in left if entry not in passed]
             continue
-        first = next((entry for entry in left if entry.get("front") and entry.get("noGate")), None) \
-            or next((entry for entry in left if entry.get("front")), None)
+        first = put_first(left)
         if first is None and (left[0].get("noGate") or left[0].get("alone")): first = left[0]
         if first is not None: batch, alone = [first], True
         else:

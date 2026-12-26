@@ -55,6 +55,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/cli.py` | Command dispatch and lane execution |
 | `src/python/queuekeeper/merge_queue.py` | Submission, batching, workers and landing. With local validation the worker gates a batch and pushes the tested commits to `main` itself |
 | `src/python/queuekeeper/hosted_batches.py`, `hosted_validation.py` | Publication through GitHub for `hosted` and `combined` validation: temporary batch pull requests, their merge and settlement, and the check evidence they need ([hosted batches](#hosted-pull-request-batches)) |
+| `src/python/queuekeeper/queue_order.py` | The order waiting entries are taken in: the worker's choice, the trial at submission, `qk queue status`, the landing estimates and the views all read it here |
 | `src/python/queuekeeper/failure_evidence.py` | What one look at a failed gate found, and the decisions the queue makes from those facts alone |
 | `src/python/queuekeeper/agent_cli.py`, `agent_results.py`, `agent_logs.py`, `recovery.py` | Structured results, resumable log reads and recovery advice |
 | `src/python/queuekeeper/agent_setup.py`, `agent_hooks.py` | `qk agents`, which tells a project's agents how their work reaches main, through the queue or a pull request, and the Claude Code hooks it installs (`qk hook`) |
@@ -1490,7 +1491,7 @@ stays in line (except paths whose filename is `changelog.md`, case-insensitively
 (`lanes_of`) that are not docs-only and none of which says `unlockedScreen`. It marks that entry `screenAhead` with the batch's IDs and stops the gate as a
 withdrawal, so the batch goes back to `queued` with no verdict counted. `choose` then takes the
 marked entry alone, ahead of everything but a batch that passed, a `--front` entry and a
-`--front --no-gate` one (`round_order` ranks it with `--front`); the round clears the mark at once and
+`--front --no-gate` one (`queue_order.turn`); the round clears the mark at once and
 records the batch as what the entry `jumped`, so one that fails waits for it (`back_in_line`, as a
 docs entry does). The batch gates again after it lands, and waits again if the screen still reads
 locked. It stops for an entry only while it waits for a screen: a wait for admission or a Mac is not
@@ -4963,7 +4964,7 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
 
 Which entries are being tested and in what order the rest wait is one of those judgments. `views.snapshot` and
 `views.queue` both give `testing`, the ids of the waiting entries in the round, in any of its gates, or whose
-own state is testing or passed, and `pending`, the ids of the others, oldest submitted first
+own state is testing or passed, and `pending`, the ids of the others, in the order the worker takes them
 (`views.testing_order`). An entry in a gate alone is being tested. A UI shows both as given: the dashboard's
 Queue answer carries them as `testing` and `pending`, and its lists, counts, flow map and Home headline
 follow them. Across repositories it interleaves their entries by when each was submitted, keeping each

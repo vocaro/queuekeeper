@@ -402,7 +402,8 @@ def queue_next_action(queue, root, state):
     own = [entry for entry in state.get("waiting", []) if entry.get("directory") == directory
            or (branch is not None and entry.get("branch") == branch)]
     if own:
-        return recovery.action(recovery.qualified(["qk", "queue", "wait", own[-1]["id"], "--json"], root),
+        newest = max(own, key=lambda entry: (entry.get("submitted") or 0, entry["id"]))
+        return recovery.action(recovery.qualified(["qk", "queue", "wait", newest["id"], "--json"], root),
                                "Follow this worktree's entry to its result.")
     if detail and detail.get("suggestedCommands"):
         return recovery.action(detail["suggestedCommands"][0], detail["message"])

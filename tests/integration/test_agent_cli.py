@@ -243,6 +243,15 @@ class Outcomes(Fixture):
         status, said = self.text("queue", "wait", identifier)
         self.assertIn("removed: superseded by the owner's fix", said)
 
+    def test_next_action_follows_the_newest_entry_when_an_older_one_is_put_first(self):
+        self.commit("older", "older"); self.commit("newer", "newer")
+        older, newer = self.add("older", "newer")
+        queue = mq.Queue(self.repo)
+        queue.save({**queue.read(newer), "front": True})
+        _, state, _ = self.invoke("queue", "status", "--json")
+        self.assertEqual([entry["id"] for entry in state["waiting"]], [newer, older])
+        self.assertEqual(state["nextAction"]["command"][-3:], ["wait", newer, "--json"])
+
     def test_next_action_follows_the_entry_through_its_states(self):
         self.commit("feature", "feature")
         [identifier] = self.add("feature")

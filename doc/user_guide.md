@@ -907,6 +907,7 @@ qk land BRANCH              # queue a branch and return at once
 qk queue status             # what is waiting, testing, and what came back and why
 qk queue wait ID            # follow an entry already queued
 qk queue remove ID          # take an entry out; --why TEXT tells its session why
+qk queue front ID           # emergencies only: move an entry already queued to the front
 qk queue inbox              # this worktree's or branch's outcomes nobody has confirmed
 ```
 
@@ -1841,7 +1842,23 @@ These are for a fix that cannot wait, never routine, and never for a flaky test.
 - With both flags, the entry lands next. It overtakes a round whose gate is still waiting for
   admission; a gate that has started finishes first.
 
-Running the same flags again on an entry already queued updates it.
+An entry that is already queued can be moved to the front by its ID:
+
+```sh
+qk queue front ID --why "repair the lane every waiting entry needs"
+```
+
+This does what `qk land --front` does. A gate already running finishes first, and the entry still
+gets its full gate, unless it was queued with `--no-gate`. `--why` is optional, but `qk queue status` shows it to the sessions whose entries
+now wait longer. It exits 1, and changes nothing, for an entry that is already testing or settled, or
+that was queued with `--alone`. Of several entries put first, the one submitted first goes first.
+
+Running the same flags again on an entry already queued updates it, too.
+
+`qk queue status` lists waiting entries in the order the worker takes them: a batch that passed, the
+entries being tested, those put first, then the rest, oldest first. One thing can still change that
+order: a docs-only entry may go ahead of code in a round on the docs lanes, which the landing
+estimates count.
 
 Push to `main` by hand only when `qk land` cannot be used, such as a broken queue, or with the
 owner's approval, and report it with its reason. The queue takes a hand push as it comes.
