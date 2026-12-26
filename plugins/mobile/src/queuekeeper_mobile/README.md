@@ -33,7 +33,7 @@ adapters](../../../../doc/developer_guide.md#mobile-platform-adapters)).
 - **`qk devices`**: the device record's command line. Use it to reserve, update, take in turn, release and recover
   entries, run a bounded command on a held device (`devices run`), and declare where each device is reached. `take`
   waits in line for any platform's paired keys: `iPhone` and `iPad`, or `AndroidPhone` and `AndroidTablet`.
-- **`qk device-pass`**: a release's pass over physical devices, one after another. `{udid}`, `{serial}` and `{key}`
+- **`qk devices pass`**: a release's pass over physical devices, one after another. `{udid}`, `{serial}` and `{key}`
   in its command become the device's identifier and its entry's key.
 - **The `devices` and `deviceRunMinutes` lane keys**, with the device windows an admitted run waits in.
 - **`qk doctor`** gets a check of the devices the owner declared, using each platform's listing on every Mac.
@@ -44,4 +44,4 @@ section, which applies to every platform, though its examples name iPhones.
 ## Shards
 
 `shards.py` packs a run's test classes into shards, using how long each class took last time. Apple's
-`qk simulator-tests --shards` and Android's `qk android emulator-tests --shards` both use it.
+`qk apple simulator-tests --shards` and Android's `qk android emulator-tests --shards` both use it.

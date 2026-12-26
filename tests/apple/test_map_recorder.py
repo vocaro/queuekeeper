@@ -57,9 +57,9 @@ class Recorder(unittest.TestCase):
         self.recorder = map_recorder.AppleRecorder()
 
     def test_it_records_a_lane_that_runs_qk_xctest_and_no_other(self):
-        for command, expected in ((["qk", "xctest", "-j", "4"], True), (["python3", "scripts/qk", "xctest"], True),
-                                  (["qk", "xctest", "--record-map", "x"], False), (["qk", "unittest"], False),
-                                  (["qk", "simulator-tests", "--scheme", "S"], False), (["swift", "test"], False)):
+        for command, expected in ((["qk", "apple", "xctest", "-j", "4"], True), (["python3", "scripts/qk", "apple", "xctest"], True),
+                                  (["qk", "apple", "xctest", "--record-map", "x"], False), (["qk", "unittest"], False),
+                                  (["qk", "apple", "simulator-tests", "--scheme", "S"], False), (["swift", "test"], False)):
             self.assertEqual(self.recorder.records({"command": command, "testMap": True}), expected, command)
 
     def test_the_plugin_adds_it_after_the_core_s_and_once(self):
@@ -68,7 +68,7 @@ class Recorder(unittest.TestCase):
             map_recorder.register()
             self.assertEqual([type(each) for each in plugins.TEST_RECORDERS], [map_recorder.AppleRecorder,
                                                                             map_recorder.SimulatorRecorder])
-            lane = {"command": ["qk", "xctest"], "testMap": True}
+            lane = {"command": ["qk", "apple", "xctest"], "testMap": True}
             self.assertIsInstance(function_map.recorder_of(lane), map_recorder.AppleRecorder)
 
     def test_it_asks_qk_xctest_to_record_into_the_results_folder(self):
@@ -173,14 +173,14 @@ class Read(unittest.TestCase):
 class SimulatorRecorder(unittest.TestCase):
     def test_recording_and_selection_follow_the_xcode_argument_separator(self):
         recorder = map_recorder.SimulatorRecorder()
-        for command in (["qk", "simulator-tests"], ["qk", "simulator-tests", "--"]):
+        for command in (["qk", "apple", "simulator-tests"], ["qk", "apple", "simulator-tests", "--"]):
             lane = {"command": command, "testMap": True}
             self.assertTrue(recorder.records(lane))
             self.assertEqual(recorder.arguments(lane, "/r"), ["--record-map", "/r/function-map"])
             self.assertEqual(recorder.selection("gate", ["Tests/A"], ["Tests/B"]), ["--skip-class", "Tests/B"])
         for option in ("--shards=4", "--voiceover", "--repeat", "--build-only", "-only-testing:Tests/A",
                        "--device-test-arg=iPhone-17-Pro=-skip-testing:Tests/A"):
-            self.assertFalse(recorder.records({"command": ["qk", "simulator-tests", option]}))
+            self.assertFalse(recorder.records({"command": ["qk", "apple", "simulator-tests", option]}))
 
     def test_recorded_swift_change_selects_the_unit_that_entered_it(self):
         recorder = map_recorder.SimulatorRecorder()

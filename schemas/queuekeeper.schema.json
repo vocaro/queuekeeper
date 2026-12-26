@@ -239,8 +239,8 @@
             "resource": {"not": {"const": "self"}},
             "devices": false,
             "deviceRunMinutes": false,
-            "command": {"not": {"contains": {"const": "device-pass"}}},
-            "compileFirst": {"not": {"contains": {"const": "device-pass"}}}
+            "command": {"not": {"allOf": [{"contains": {"const": "devices"}}, {"contains": {"const": "pass"}}]}},
+            "compileFirst": {"not": {"allOf": [{"contains": {"const": "devices"}}, {"contains": {"const": "pass"}}]}}
           },
           "if": {"properties": {"isolation": {"properties": {"kind": {"const": "clean-user"}}}}},
           "then": {
@@ -399,7 +399,7 @@
             "minimum": 1
           },
           "testAllowance": {
-            "description": "The seconds the lane's own script allows one test, such as the XCTest allowance a script that runs xcodebuild test passes itself. A direct run on another Mac shows it in its clock line, which cannot read it from the script. A runner whose plugin reads its allowance from its arguments, such as qk simulator-tests, shows that instead. It sets no limit",
+            "description": "The seconds the lane's own script allows one test, such as the XCTest allowance a script that runs xcodebuild test passes itself. A direct run on another Mac shows it in its clock line, which cannot read it from the script. A runner whose plugin reads its allowance from its arguments, such as qk apple simulator-tests, shows that instead. It sets no limit",
             "type": "integer",
             "minimum": 1
           },
@@ -682,7 +682,7 @@
             "minLength": 1
           },
           "devices": {
-            "description": "The device-record entries, such as iPhone, that a lane's script uses when its command is not qk device-pass, whose --device options say so: the lane waits for admission only until the last start that can finish within the window the session holds them for. It needs an admitted lane",
+            "description": "The device-record entries, such as iPhone, that a lane's script uses when its command is not qk devices pass, whose --device options say so: the lane waits for admission only until the last start that can finish within the window the session holds them for. It needs an admitted lane",
             "type": "array",
             "items": {
               "type": "string",
@@ -1447,7 +1447,7 @@
       }
     },
     "app": {
-      "description": "The app qk app keeps and runs: the last good build of each platform, kept on this Mac",
+      "description": "The app qk apple app keeps and runs: the last good build of each platform, kept on this Mac",
       "type": "object",
       "additionalProperties": false,
       "oneOf": [

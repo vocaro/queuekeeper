@@ -60,12 +60,12 @@ def simulator_problems(name, text):
             command = settings.get("command", [])
             if "xcodebuild" in command and any("iOS Simulator" in word for word in command):
                 problems.append(f"{name} example {index} lane {lane} runs xcodebuild on a named simulator, which "
-                                "takes no pool member: run `qk simulator-tests` instead")
-            elif config.queuekeeper_at(command, "simulator-tests") is not None:
+                                "takes no pool member: run `qk apple simulator-tests` instead")
+            elif config.queuekeeper_at(command, "apple", "simulator-tests") is not None:
                 taken = True
                 if not project.get("simulatorPool"):
                     problems.append(f"{name} example {index} lane {lane} needs a pool: declare `simulatorPool`")
-    if not taken: problems.append(f"{name} has no example lane that runs `qk simulator-tests`")
+    if not taken: problems.append(f"{name} has no example lane that runs `qk apple simulator-tests`")
     return problems
 
 
@@ -160,7 +160,7 @@ class SetupExamples(unittest.TestCase):
     def test_the_readmes_simulator_lanes_take_pool_members(self):
         readme = (ROOT / "README.md").read_text()
         self.assertEqual(simulator_problems("README.md", readme), [])
-        named = readme.replace('"qk", "simulator-tests",', '"xcodebuild", "test", "-destination", '
+        named = readme.replace('"qk", "apple", "simulator-tests",', '"xcodebuild", "test", "-destination", '
                                '"platform=iOS Simulator,name=iPhone 17 Pro",', 1)
         self.assertIn("takes no pool member", " ".join(simulator_problems("README.md", named)))
         unpooled = readme.replace('  "simulatorPool": "MyApp",\n', "")

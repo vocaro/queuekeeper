@@ -860,7 +860,7 @@ def held_by(entry, owner):
 
 def status_owner(args):
     """The owner `devices status` filters by: --owner's, or with --mine the default owner (default_owner, as
-    `simulator-pool release --mine` resolves it); None for every entry (vocaro/queuekeeper#372)."""
+    `apple simulator-pool release --mine` resolves it); None for every entry (vocaro/queuekeeper#372)."""
     if getattr(args, "owner", None) is not None: return args.owner
     if not getattr(args, "mine", False): return None
     owner = default_owner()

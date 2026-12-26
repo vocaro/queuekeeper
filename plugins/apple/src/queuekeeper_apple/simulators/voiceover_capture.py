@@ -1,4 +1,4 @@
-"""`qk simulator-tests --voiceover`'s live capture, delegated to AXVerify's simulator runner.
+"""`qk apple simulator-tests --voiceover`'s live capture, delegated to AXVerify's simulator runner.
 
 The runner, `axverify.voiceover.simulator_runner`, takes a booted member this run holds and its tests'
 `xcodebuild test-without-building` command, for one test (`capture`) or several (`capture_tests`); it switches VoiceOver's sound cues off, holds the volume at 0,

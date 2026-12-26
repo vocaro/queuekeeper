@@ -1,6 +1,6 @@
-"""Flaky Xcode tests (vocaro/queuekeeper#2): a failed qk simulator-tests lane's tests named from its kept records and
+"""Flaky Xcode tests (vocaro/queuekeeper#2): a failed qk apple simulator-tests lane's tests named from its kept records and
 rerun alone with an exact series, the merge queue landing on the same rule as a qk unity test lane's, and the flake
-history `qk results history` reports. No xcodebuild or simulator runs: the lane's command is a stand-in."""
+history `qk apple results history` reports. No xcodebuild or simulator runs: the lane's command is a stand-in."""
 import contextlib
 import io
 import json
@@ -19,7 +19,7 @@ from queuekeeper_apple.simulators import matrix
 from test_support.queue import Fixture, run
 
 URL = "test://com.apple.xcode/App/AppTests/Smoke/{}"
-LANE = {"command": ["python3", "scripts/qk", "simulator-tests", "--scheme", "App", "--runtime", "iOS-27-0",
+LANE = {"command": ["python3", "scripts/qk", "apple", "simulator-tests", "--scheme", "App", "--runtime", "iOS-27-0",
                     "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--"]}
 
 
@@ -57,7 +57,7 @@ class Naming(unittest.TestCase):
         expected = ["iPhone-17-Pro"]
         refusals = {
             "kept no record": lambda: None,
-            "not a record qk simulator-tests kept": lambda: self.keep("iPhone-17-Pro", [], keptBy="qk results keep"),
+            "not a record qk apple simulator-tests kept": lambda: self.keep("iPhone-17-Pro", [], keptBy="qk results keep"),
             "was not read": lambda: self.keep("iPhone-17-Pro", [], bundleUnread=matrix.UNREAD),
             "was unmeasured": lambda: self.keep("iPhone-17-Pro", [case("testA()", "failed")],
                                                 status=lane_results.UNMEASURED),
@@ -93,7 +93,7 @@ class Naming(unittest.TestCase):
         self.keep("iPad-Air-13-inch-M4", [case("testA()", "passed")], status=0)
         self.assertEqual(found.failed(self.results), (["AppTests/Smoke/testA()"], None))
         # Without a --, one is added, so that the series' options reach it; a sharded lane's records are its shards'.
-        sharded = flakes.reruns({"command": ["qk", "simulator-tests", "--scheme", "App", "--runtime", "iOS-27-0",
+        sharded = flakes.reruns({"command": ["qk", "apple", "simulator-tests", "--scheme", "App", "--runtime", "iOS-27-0",
                                              "--device", "iPhone-17-Pro", "--shards", "2"]})
         self.assertEqual(sharded.rerun[-7:], ["--", "--repeat", "1", "--erase", "--exact", "--only", "{test}"])
         self.assertIn("iPhone-17-Pro-1 kept no record", sharded.failed(self.results)[1])
@@ -103,12 +103,12 @@ class Naming(unittest.TestCase):
         self.assertEqual(flakes.reruns({"command": own}).rerun[:len(own)], own)
 
     def test_a_lane_whose_tests_cannot_run_one_alone_gives_none(self):
-        for command in (["qk", "unittest", "-s", "tests"], ["./scripts/test.sh"], "qk simulator-tests",
-                        ["qk", "simulator-tests", "--scheme", "App"],
+        for command in (["qk", "unittest", "-s", "tests"], ["./scripts/test.sh"], "qk apple simulator-tests",
+                        ["qk", "apple", "simulator-tests", "--scheme", "App"],
                         [*LANE["command"], "-test-iterations", "3"],
                         [*LANE["command"], "--repeat", "2"],
-                        ["qk", "simulator-tests", "--scheme", "App", "--runtime", "R", "--device", "D", "--workers", "2"],
-                        ["qk", "simulator-tests", "--scheme", "App", "--runtime", "R", "--device", "D", "--build-only"]):
+                        ["qk", "apple", "simulator-tests", "--scheme", "App", "--runtime", "R", "--device", "D", "--workers", "2"],
+                        ["qk", "apple", "simulator-tests", "--scheme", "App", "--runtime", "R", "--device", "D", "--build-only"]):
             with self.subTest(command=command): self.assertIsNone(flakes.reruns({"command": command}))
 
     def test_its_failed_tests_paths_are_accepted_alone_as_a_qk_unity_test_lanes_are(self):
@@ -122,7 +122,7 @@ class Naming(unittest.TestCase):
 
 
 class History(unittest.TestCase):
-    """`qk results history`'s flake history: rates from the kept attempts and the flakes the queue proved."""
+    """`qk apple results history`'s flake history: rates from the kept attempts and the flakes the queue proved."""
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -194,13 +194,13 @@ class History(unittest.TestCase):
                       f"rerun, in any lane: at {'1' * 12}, {'3' * 12}", lines)
 
 
-# A stand-in for `qk simulator-tests` in a project's lane: two tests, one that fails when the plan says so at its turn,
-# kept as qk simulator-tests keeps them; with --only, an exact series of that test alone, whose plan letter F fails it
+# A stand-in for `qk apple simulator-tests` in a project's lane: two tests, one that fails when the plan says so at its turn,
+# kept as qk apple simulator-tests keeps them; with --only, an exact series of that test alone, whose plan letter F fails it
 # and U leaves it unmeasured.
 SIMULATOR_LANE = """import json, os, pathlib, sys
 
 RUNS, PLAN = pathlib.Path({runs!r}), pathlib.Path({plan!r})
-assert sys.argv[1] == "simulator-tests", sys.argv
+assert sys.argv[1:3] == ["apple", "simulator-tests"], sys.argv
 
 
 def step():
@@ -230,7 +230,7 @@ sys.exit(1 if failed else 0)
 
 
 class SimulatorFlakyReruns(Fixture):
-    """A failed qk simulator-tests lane's failed test is rerun alone before a bisect, by the selector the Apple plugin
+    """A failed qk apple simulator-tests lane's failed test is rerun alone before a bisect, by the selector the Apple plugin
     reads from its kept record and with an exact series, and one that passes alone is a flake, as a qk unittest lane's
     is (vocaro/queuekeeper#2)."""
     TEST = "AppTests/Smoke/testSometimes()"
@@ -242,12 +242,12 @@ class SimulatorFlakyReruns(Fixture):
         (self.repo / "tools/qk").write_text(SIMULATOR_LANE.format(runs=str(self.runs), plan=str(self.plan)))
         settings = self.config()
         settings["plugins"] = ["queuekeeper_apple"]
-        settings["lanes"]["gate"] = {"command": ["python3", "tools/qk", "simulator-tests", "--scheme", "App",
+        settings["lanes"]["gate"] = {"command": ["python3", "tools/qk", "apple", "simulator-tests", "--scheme", "App",
                                                  "--runtime", "iOS-27-0", "--device", "iPhone-17-Pro", "--"],
                                      "timeout": 600, "failedTests": {"paths": ["tools/"]}}
         (self.repo / "queuekeeper.json").write_text(json.dumps(settings))
         run(self.repo, "git", "add", ".")
-        run(self.repo, "git", "commit", "-qm", "Gate on qk simulator-tests")
+        run(self.repo, "git", "commit", "-qm", "Gate on qk apple simulator-tests")
         run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
 
     def worked(self):

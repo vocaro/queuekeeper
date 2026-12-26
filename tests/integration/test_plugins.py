@@ -367,9 +367,9 @@ class RenamedKeyCommandTests(unittest.TestCase):
 
     def release(self, key):
         code, said = self.perform({"schemaVersion": 1, "name": "Project", key: ["queuekeeper_apple"], "lanes": {}},
-                                  "simulator-pool", "release", "--mine")
+                                  "apple", "simulator-pool", "release", "--mine")
         self.assertEqual(code, 2)
-        self.assertIn("invalid choice: 'simulator-pool'", said)
+        self.assertIn("invalid choice: 'apple'", said)
         return said
 
     def test_the_old_key_says_why_the_command_is_missing(self):

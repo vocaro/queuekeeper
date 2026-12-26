@@ -307,7 +307,7 @@ def preserved(owner, *, record, said, **_options):
 
 
 def main(arguments, _project):
-    parser = argparse.ArgumentParser(prog="qk cursor-tracking")
+    parser = argparse.ArgumentParser(prog="qk apple cursor-tracking")
     commands = parser.add_subparsers(dest="command", required=True)
     for mode in ("", "configured-"):
         checker = commands.add_parser(mode + "check", help="authorize one helper action under its exact foreground lease")

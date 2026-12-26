@@ -38,7 +38,7 @@ FEWEST_RUNS = 3
 # The parts a landed entry keeps, and those a warning names.
 KEPT_PARTS = 10
 NAMED_PARTS = 5
-# What qk unittest and qk xctest print for each process, "== NAME: OK (3 tests, 1.2s)", and what a
+# What qk unittest and qk apple xctest print for each process, "== NAME: OK (3 tests, 1.2s)", and what a
 # lane group prints for each of its lanes under "Lane times (...)": "  NAME     12s  PASS".
 SHARD = re.compile(r"^== (.+?): .*\((?:[^()]*, )?(\d+(?:\.\d+)?)s\)$")
 LANE_TIME = re.compile(r"^  (\S+)\s+(\d+(?:\.\d+)?)s\s+(?:PASS|FAIL|UNMEASURED)$")
@@ -184,6 +184,16 @@ def lane_commands(config, name):
     if "parallel" in lane:
         return [command for member in lane["parallel"] for command in lane_commands(config, member)]
     return [lane["command"]] if "command" in lane else []
+
+
+def device_pass_at(command):
+    """The index in command of the word `pass` of a device pass, `qk devices pass`, or None."""
+    return next((index + 1 for index in range(len(command) - 1) if command[index:index + 2] == ["devices", "pass"]), None)
+
+
+def passes_devices(command):
+    """Whether a command is a device pass, `qk devices pass`, which takes the paired devices itself."""
+    return device_pass_at(command) is not None
 
 
 def doctor_warnings(config):

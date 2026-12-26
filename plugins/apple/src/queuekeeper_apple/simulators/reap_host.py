@@ -1,5 +1,5 @@
 """Reaping the simulators a simulator pool left booted, and releasing the reservations of the ones that are gone: the
-Apple plugin's half of `qk simulator-pool reap` and of the reap that runs before work is sent to another Mac.
+Apple plugin's half of `qk apple simulator-pool reap` and of the reap that runs before work is sent to another Mac.
 
 The core's host program (queuekeeper/offload_host.py) runs no Xcode tool. It asks each reaper in `offload_host.REAPERS`,
 and this file is the Apple plugin's. It runs in two places from one text: imported by the plugin here, where it finds
@@ -158,7 +158,7 @@ def release_hold(item, entries, table, simulators, pools, stopping=(), *, discov
         return f"simctl shows it {device.get('state') or 'in no state'}, not Shutdown"
     if item.get("early") and entry.get(host.ALONE) is not True:
         return (f"its release is not due until {item['due']}, and it does not record that only its holder held it, "
-                "as `qk simulator-pool take`'s does not: that command's session holds the member by its word, and a "
+                "as `qk apple simulator-pool take`'s does not: that command's session holds the member by its word, and a "
                 "session between commands leaves no process that names it")
     return None
 
@@ -451,7 +451,7 @@ def reap_simulators(root, pools, dry_run=False, scan=True, listed=None, begin=No
 
 
 def stop_stale(root, pools, dry_run=False, scan=True, listed=None, begin=None, clock=time.monotonic):
-    """Shut down the simulators that are stale: `qk simulator-pool reap`, and before work is sent to another
+    """Shut down the simulators that are stale: `qk apple simulator-pool reap`, and before work is sent to another
     Mac. One goes only when it is a member of a pool or the pool's warmed template, among pools or,
     with scan, those the checkouts name; the census lists it left over; nothing naming its UDID runs outside its own processes;
     the device record holds no live reservation of it; and its launchd_sim has run REAP_AFTER, unless it is a dead

@@ -1,5 +1,5 @@
 // swift-tools-version:6.0
-// The package eng xctest builds once and runs in several xctest processes, and eng simulator-tests
+// The package qk apple xctest builds once and runs in several xctest processes, and qk apple simulator-tests
 // runs with parallel workers: their positive control, with a skip and a failure each run must
 // report as such.
 import PackageDescription

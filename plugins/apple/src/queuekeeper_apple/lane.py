@@ -70,25 +70,15 @@ def register():
     # An older core recognizes a simulator in a command's words itself.
     if kept_here is not None and simulator_commands.kept_here not in kept_here:
         kept_here.append(simulator_commands.kept_here)
-    # Each runs tests itself, so one started outside an admission is admitted first (cli.bare_runner).
-    plugins.RUNNERS.update({("simulator-tests",), ("xctest",)})
-    plugins.COMMANDS.update({
-        "cursor-tracking": ("read, set and restore VoiceOver cursor tracking", cursor_tracking.main),
+    # The runners run tests themselves, so one started outside an admission is admitted first (cli.bare_runner).
+    plugins.add_group("apple", "test, run and keep the project's Apple app, and hold its simulators", command_list.TEST, {
         "simulator-tests": ("run a scheme's tests on several simulators at once", matrix.main),
-        "simulator-pool": ("list, take, release and prune the project's simulators", simulator_pool.main),
-        "results": ("keep a test run's results, or read a test's history", run_results.main),
         "xctest": ("run a Swift package's tests, its classes side by side", lambda arguments, project: xctest_shards.main(arguments)),
-    })
-    plugins.COMMAND_HEADINGS.update({"simulator-tests": command_list.TEST,
-                                      "xctest": command_list.TEST,
-                                      "results": command_list.TEST,
-                                      "app": command_list.TEST,
-                                      "simulator-pool": command_list.MACS,
-                                      "cursor-tracking": command_list.MACS})
-    plugins.PARSED_COMMANDS.update({
-        "app": ("run, build or keep a build of the project's app",
-                app_builds.add_arguments, app_builds.execute, True),
-    })
+        "simulator-pool": ("list, take, release and prune the project's simulators", simulator_pool.main),
+        "app": ("run, build or keep a build of the project's app", app_builds.command),
+        "results": ("keep a test run's results, or read a test's history", run_results.main),
+        "cursor-tracking": ("read, set and restore VoiceOver cursor tracking", cursor_tracking.main),
+    }, runners=("simulator-tests", "xctest"))
     if keep_app not in plugins.AFTER_LANDING: plugins.AFTER_LANDING.append(keep_app)
 
 

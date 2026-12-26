@@ -7015,7 +7015,7 @@ sys.exit(int(os.environ.get("EXIT", "0")))
         self.assertEqual(resources.measured_seconds("Beta device", devices=keys), 300)
 
     def test_a_lanes_devices_come_from_its_key_or_a_device_pass_up_to_its_own_arguments(self):
-        words = ["python3", "scripts/qk", "device-pass", "--device", "iPad", "--device=iPhone", "--wait", "0", "--",
+        words = ["python3", "scripts/qk", "devices", "pass", "--device", "iPad", "--device=iPhone", "--wait", "0", "--",
                  "run", "--device", "{udid}"]
         self.assertEqual(config.lane_devices({"command": words}), ["iPad", "iPhone"])
         self.assertEqual(config.lane_devices({"command": ["run.py"], "devices": ["iPhone"]}), ["iPhone"])

@@ -38,7 +38,7 @@ CATEGORIES = {"simulator": "Simulators", "runtime": "Simulator runtimes", "deriv
               "device-support": "Xcode device support (symbols copied from connected devices)",
               "swiftpm-artifacts": "SwiftPM binary downloads",
               "swiftpm-cache": "SwiftPM shared cache",
-              "app-builds": "Kept app builds and their build caches (qk app)",
+              "app-builds": "Kept app builds and their build caches (qk apple app)",
               "python-bytecode": "The system Python's bytecode for Queuekeeper's projects (~/Library/Caches)"}
 # A runtime no device uses is removed once it has gone unused this long, as a pool member is pruned: a
 # lane may make its devices on it next.
@@ -64,7 +64,7 @@ COVERAGE_ONLY = frozenset({"ProfileData"})
 # (XCBuildData) and compiler output, which the next build writes again, with no Products to run. Xcode leaves
 # one when a build of a workspace it records no info.plist for stops before its products (owner, 2026-11-26).
 NO_PRODUCTS = frozenset({"ProfileData", "Intermediates.noindex"})
-# qk app's store of kept builds under the account's home (app_builds.store_root).
+# qk apple app's store of kept builds under the account's home (app_builds.store_root).
 APP_STORE = derived_checks.APP_STORE
 # Where Xcode copies a connected device's symbols, one folder for each OS build: "iOS DeviceSupport", and the same
 # for watchOS, tvOS and visionOS. Xcode names a folder "MODEL VERSION (BUILD)", as "iPhone17,1 27.2 (24B119)", or
@@ -106,7 +106,7 @@ def pools(development, run=subprocess.run):
 
 
 def logged_pools(directory=None):
-    """The simulator pools that `qk simulator-pool take` logged a hold of, in the hold log and its predecessor:
+    """The simulator pools that `qk apple simulator-pool take` logged a hold of, in the hold log and its predecessor:
     a project with no checkout under ~/Development still leaves members, which the pruning rules judge as any
     other pool's (FileHandoffLib's stayed after its checkout went)."""
     from queuekeeper import offload_host
@@ -166,7 +166,7 @@ def prune_command(pool, udid, kind_after=simulator_pool.KIND_PRUNE_AFTER):
     # Rounded down, so the prune's own check is never stricter than the inventory's.
     hours = math.floor(kind_after / datetime.timedelta(hours=1) * 100) / 100
     limit = [] if kind_after == simulator_pool.KIND_PRUNE_AFTER else ["--kind-idle-hours", f"{hours:.2f}"]
-    return ["python3", str(TOOLKIT_ROOT / "bin/qk"), "simulator-pool", "--pool", pool, "--owner", "qk disk",
+    return ["python3", str(TOOLKIT_ROOT / "bin/qk"), "apple", "simulator-pool", "--pool", pool, "--owner", "qk disk",
             "prune", *limit, udid]
 
 
@@ -690,14 +690,14 @@ def python_bytecode(host, usage, sizes):
 
 
 def app_builds(host, usage, sizes):
-    """qk app's store (app_builds.py): each project's kept builds, which stay, being what `qk app run` opens, and
+    """qk apple app's store (app_builds.py): each project's kept builds, which stay, being what `qk apple app run` opens, and
     its DerivedData for each platform, which only makes the next keep incremental and goes once idle."""
     root = host.home / APP_STORE
     if not root.is_dir(): return []
     items = []
     for project in sorted(child for child in root.iterdir() if child.is_dir() and not child.is_symlink()):
         if (project / "kept").is_dir():
-            items.append(Item("app-builds", str(project / "kept"), KEPT, "the last good builds `qk app run` opens, "
+            items.append(Item("app-builds", str(project / "kept"), KEPT, "the last good builds `qk apple app run` opens, "
                               "the newest two of each platform", sizes.of(project / "kept")))
         derived = project / "derived"
         if derived.is_dir() and kept_apps.Store(project.name, root).busy():
@@ -705,10 +705,10 @@ def app_builds(host, usage, sizes):
             items += [Item("app-builds", str(child), KEPT, "a keep is building with it now", sizes.of(child))
                       for child in sorted(derived.iterdir()) if child.is_dir() and not child.is_symlink()]
         elif derived.is_dir():
-            items += [cache_item(host, usage, sizes, "app-builds", child, "qk app's build cache, which the next keep "
+            items += [cache_item(host, usage, sizes, "app-builds", child, "qk apple app's build cache, which the next keep "
                                  "builds again in full") for child in sorted(derived.iterdir())
                       if child.is_dir() and not child.is_symlink()]
-        # Each checkout's probe builds (`qk app build`): never kept, so a cache once no build of it runs.
+        # Each checkout's probe builds (`qk apple app build`): never kept, so a cache once no build of it runs.
         probes = project / kept_apps.PROBES
         for probe in sorted(probes.iterdir()) if probes.is_dir() else []:
             if not probe.is_dir() or probe.is_symlink(): continue
@@ -717,7 +717,7 @@ def app_builds(host, usage, sizes):
                                   sizes.of(probe)))
             else:
                 items.append(cache_item(host, usage, sizes, "app-builds", probe, "a checkout's probe builds from "
-                                        "`qk app build`, which are never kept"))
+                                        "`qk apple app build`, which are never kept"))
     return items
 
 

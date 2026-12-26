@@ -147,13 +147,13 @@ PASSWORD_TRIES = 3
 # The process that holds a simulator pool member's reservation, {"pid", "start"}, as
 # simulators/pool.py records it when it reserves the member.
 HOLDER = "holderProcess"
-# The processes `qk simulator-pool take` was started under, nearest first, each {"pid", "start"}: the take ends as soon
+# The processes `qk apple simulator-pool take` was started under, nearest first, each {"pid", "start"}: the take ends as soon
 # as its session has the member, and the script or session that keeps the member is one of these, so a booted member
 # counts as a live run's while one of them is in that run's tree (vocaro/queuekeeper#151). A run counts only its own
 # descendants, so an ancestor above the run, such as a login shell, never accounts for a member.
 HOLDER_CALLERS = "holderCallers"
 # Set on a reservation that holds its member only while its holderProcess runs, as a run's own pool does
-# (simulators/pool.py, Pool(alone=True)), and never on `qk simulator-pool take`'s, whose session holds the
+# (simulators/pool.py, Pool(alone=True)), and never on `qk apple simulator-pool take`'s, whose session holds the
 # member by its word once that command has ended. Only such a reservation may be released before its expected
 # release (release_dead; historical issue 156).
 ALONE = "heldOnlyWhileHolderRuns"
@@ -213,7 +213,7 @@ REAP_LOG = "simulator-reaps.jsonl"
 # waits for a process to end after SIGTERM, and that all of one cleanup's stops may take.
 LAUNCHED, LAUNCHED_KEPT, LAUNCH_SAMPLE_SECONDS = "launched.jsonl", 1000, 5
 STOP_LOG, STOP_WAIT_SECONDS, STOP_SECONDS = "leftover-stops.jsonl", 5, 30
-# The log of how long sessions hold the members `qk simulator-pool take` hands them, beside the reap log: a
+# The log of how long sessions hold the members `qk apple simulator-pool take` hands them, beside the reap log: a
 # line for each take, extend, release and reap release of one, so that TAKE_HOLD (simulators/pool.py) is sized
 # from measurement. A line that would take it past HOLD_LOG_LIMIT bytes first makes it
 # the previous generation, as the admission log does, so the two stay within twice it.
@@ -231,7 +231,7 @@ LISTING_DIAGNOSTIC_SECONDS = 3
 # in this process until its killed predecessor has left the kernel (#76).
 _listing_reaps_lock = threading.Lock()
 _listing_reaps = {}
-# Set on the reservation `qk simulator-pool take` makes, never a run's own (ALONE), naming the pool, so that
+# Set on the reservation `qk apple simulator-pool take` makes, never a run's own (ALONE), naming the pool, so that
 # reap logs its release in HOLD_LOG.
 TAKEN = "takenFromPool"
 # What a plugin reaps with: each (root, pools, dry_run, scan, listed, begin, clock) -> reap's report for its
@@ -4305,7 +4305,7 @@ def leftovers(root, listed=listing, written=disk_writes, *, include_shared_servi
     own = set(ancestry(os.getpid()))
     runs = {pid for pid in table if roots.intersection(ancestry(pid))}
     # The devices the device record holds for one of a live run's processes, by UDID, and those a
-    # live run names: a run can name a device by its kind alone, as qk simulator-tests does.
+    # live run names: a run can name a device by its kind alone, as qk apple simulator-tests does.
     reserved, problem = reservations()
     if problem: unchecked.append(problem)
     held = {udid for udid, pid, start in reserved
@@ -4636,7 +4636,7 @@ def log_stop(event, item, **more):
 
 def stop_leftovers(root, dry_run=False, listed=None, kill=os.kill, clock=time.monotonic, sleep=time.sleep):
     """Stop each leftover that proofs proves an ended run's, in the routine cleanup before a dispatch to the second
-    Mac and in `qk simulator-pool reap` there. Immediately before the signal it runs the
+    Mac and in `qk apple simulator-pool reap` there. Immediately before the signal it runs the
     census and every check again from fresh listings, and signals only a process with the same PID, start, command
     line and run; it logs the stop before SIGTERM and how it ended after, and sends nothing more: one still running
     STOP_WAIT_SECONDS later is reported. Whatever is uncertain it keeps running and reports with the evidence that is
@@ -4701,7 +4701,7 @@ class ReapProblem(RuntimeError):
 
 def reap(root, pools, dry_run=False, scan=True, listed=None, begin=None, clock=time.monotonic):
     """What each plugin's reaper (REAPERS) shut down, released and left of its platform's stale devices, as one
-    report: `qk simulator-pool reap`, and before work is sent to another Mac. A report has stopped, failed, skipped,
+    report: `qk apple simulator-pool reap`, and before work is sent to another Mac. A report has stopped, failed, skipped,
     eligible and kept devices, the entries of the device record released, and recoverable, each with why, and a
     problem. A reaper that raises says so in the problem; nothing here raises. With no reaper, as in a core that has
     no plugin for a platform with devices to reap, nothing is reaped and nothing is said."""
@@ -4767,7 +4767,7 @@ def reservation_hold(key, entry, table, due_holds=True):
     if entry.get("state") == "released" and not entry.get("activeRun"): return None, None
     due = entry.get("expectedReleaseBy")
     if due is not None:
-        # A session's `simulator-pool take` ends when it prints the UDID, so until its release is due
+        # A session's `apple simulator-pool take` ends when it prints the UDID, so until its release is due
         # the session's word holds the member, whatever became of that process.
         try: ends = datetime.fromisoformat(str(due).replace("Z", "+00:00")).timestamp()
         except (ValueError, OverflowError, OSError):

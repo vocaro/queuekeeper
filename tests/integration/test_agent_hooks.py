@@ -470,16 +470,16 @@ class Guard(Repository):
             with self.subTest(command=command):
                 said = self.decision(command, queue_advice=False)
                 self.assertIsNotNone(said)
-                for part in ("outside the Example pool", "qk simulator-pool take --device", "qk simulator-pool release UDID"):
+                for part in ("outside the Example pool", "qk apple simulator-pool take --device", "qk apple simulator-pool release UDID"):
                     self.assertIn(part, said)
 
     def test_reading_simulators_and_queuekeepers_own_commands_pass(self):
         self.pool(self.linked, simulatorPool="Example")
         for command in ("xcrun simctl list devices -j", "xcrun simctl help create", "xcrun simctl io UDID screenshot create.png",
                         "xcrun simctl boot UDID", "xcrun simctl delete UDID", "xcrun simctl listapps clone", "xcrun --find simctl",
-                        "qk admit --here -- qk simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2",
-                        "python3 scripts/qk simulator-tests --scheme Example --device iPhone-17-Pro",
-                        "qk simulator-pool template --device iPhone-17-Pro --runtime iOS-27-2 # simctl create",
+                        "qk admit --here -- qk apple simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2",
+                        "python3 scripts/qk apple simulator-tests --scheme Example --device iPhone-17-Pro",
+                        "qk apple simulator-pool template --device iPhone-17-Pro --runtime iOS-27-2 # simctl create",
                         "grep -rn 'simctl create' src", "git commit -m 'Refuse simctl create and clone'",
                         "gh issue comment 1 --body \"simctl create is refused\"", "xcrun simctl create 'unclosed"):
             with self.subTest(command=command):

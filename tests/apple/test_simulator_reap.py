@@ -1,4 +1,4 @@
-"""`qk simulator-pool reap` (reap_host.reap_simulators) over fake ps, lsof and simctl listings of a Mac whose home
+"""`qk apple simulator-pool reap` (reap_host.reap_simulators) over fake ps, lsof and simctl listings of a Mac whose home
 is a temporary directory, with its own device record, admission guard and log. No test runs simctl."""
 import contextlib
 from contextlib import redirect_stdout
@@ -627,7 +627,7 @@ class ReapTests(unittest.TestCase):
         self.assertFalse(self.log.exists())
 
     def test_a_take_that_its_session_still_holds_is_never_released_early(self):
-        # `qk simulator-pool take` records no ALONE: its session holds the member by its word between commands.
+        # `qk apple simulator-pool take` records no ALONE: its session holds the member by its word between commands.
         before = self.early(**{offload_host.ALONE: None})
         self.assertHeldEarly(self.reap(), "does not record that only its holder held it", before)
 
@@ -768,7 +768,7 @@ class ReapTests(unittest.TestCase):
             self.guard.write_text(json.dumps({"vocaroEngineering": 1, "owners": {"a" * 32: {
                 "pid": 106100, "start": self.table[106100][2], "label": "swift test"}}}))
         cases = (
-            ("a take's reservation", {offload_host.ALONE: None, "purpose": "qk simulator-pool take"}, None,
+            ("a take's reservation", {offload_host.ALONE: None, "purpose": "qk apple simulator-pool take"}, None,
              "not due for release"),
             ("one not marked held only while its holder runs", {offload_host.ALONE: False}, None, "not due for release"),
             # Its expected release, not yet passed, still holds it: the process that would end that runs.
@@ -977,7 +977,7 @@ class ReapTests(unittest.TestCase):
     # Condition 2: left over.
 
     def test_a_live_admission_that_holds_it_keeps_it_out_of_the_census(self):
-        self.process(HOLDER, 100900, "python3 qk simulator-tests")
+        self.process(HOLDER, 100900, "python3 qk apple simulator-tests")
         self.guard.write_text(json.dumps({"vocaroEngineering": 1, "owners": {"a" * 32: {
             "pid": HOLDER, "start": self.table[HOLDER][2]}}}))
         self.reserve(holderProcess={"pid": HOLDER, "start": self.table[HOLDER][2]})
@@ -1068,7 +1068,7 @@ class ReapTests(unittest.TestCase):
     # The second check.
 
     def taken(self):
-        self.process(HOLDER, 100900, "python3 qk simulator-pool take")
+        self.process(HOLDER, 100900, "python3 qk apple simulator-pool take")
         self.reserve(holderProcess={"pid": HOLDER, "start": self.table[HOLDER][2]})
 
     def test_a_device_taken_between_the_two_checks_is_not_stopped(self):
@@ -1240,7 +1240,7 @@ class ReapCommandTests(unittest.TestCase):
         # A pool the hold log names counts though no checkout here names it.
         request = {"pools": ["Example", "ExampleProject", "Logged"], "dry_run": False, "scan": True}
         local.assert_called_once_with(remote.ROOT, **request)
-        # `qk simulator-pool reap` also stops the leftovers it proves an ended run's; doctor only lists them.
+        # `qk apple simulator-pool reap` also stops the leftovers it proves an ended run's; doctor only lists them.
         far.assert_called_once_with("fake", request, True)
         self.assertEqual(status, 0)
         self.assertIn("on this Mac, no stale pool simulator", output)

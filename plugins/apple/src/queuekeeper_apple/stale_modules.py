@@ -39,7 +39,7 @@ CACHES = ("SwiftExplicitPrecompiledModules", "ModuleCache.noindex", "ModuleCache
 TOOLS = ("xcodebuild", "swift")
 RESULTS_VARIABLE = "QUEUEKEEPER_RESULTS_DIR"
 RECORD = "stale-modules.log"
-# What a wrapped run says when it rebuilds, which qk simulator-tests reads as handled already.
+# What a wrapped run says when it rebuilds, which qk apple simulator-tests reads as handled already.
 NOTICE = "queuekeeper: STALE MODULES"
 MARKER = b"queuekeeper_apple import stale_modules"
 # The words of the output lines a failed run is judged by: a stale module's and a failed spawn's.

@@ -1,4 +1,4 @@
-"""A release's physical-device pass as a lane: `qk device-pass --device KEY ... -- COMMAND` (historical issue 148).
+"""A release's physical-device pass as a lane: `qk devices pass --device KEY ... -- COMMAND` (historical issue 148).
 
 The release gate's device pass is a lane of its own, named in
 queuekeeper.json's `release.lanes`, whose command is this one, or a project script that builds first and
@@ -249,7 +249,7 @@ def run(keys, command, *, owner=None, purpose="release device pass", minutes=MIN
 
 
 def main(argv, project=None):
-    parser = argparse.ArgumentParser(prog="qk device-pass", description="Run a release's device pass: COMMAND "
+    parser = argparse.ArgumentParser(prog="qk devices pass", description="Run a release's device pass: COMMAND "
         "once on each physical device named, in turn, under its reservation")
     parser.add_argument("--device", action="append", required=True, metavar="KEY",
                         help="a device's entry in the device record, such as iPad or \"AndroidPhone 2\"; repeat for "
@@ -270,7 +270,7 @@ def main(argv, project=None):
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
     command = argv[split + 1:]
-    if not command: parser.error("name the command after --: qk device-pass --device KEY -- COMMAND")
+    if not command: parser.error("name the command after --: qk devices pass --device KEY -- COMMAND")
     try:
         with processes.forwarding_signals():
             _parts, code = run(args.device, command, owner=args.owner, purpose=args.purpose, minutes=args.minutes,

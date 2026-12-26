@@ -1,4 +1,4 @@
-"""The last good build of a project's app, kept and run: `qk app` (app_builds.py)."""
+"""The last good build of a project's app, kept and run: `qk apple app` (app_builds.py)."""
 import contextlib
 from io import StringIO
 import json
@@ -438,7 +438,7 @@ class OldSource(Fixture):
                 patch.object(app_builds, "Store", return_value=self.store), \
                 contextlib.redirect_stdout(StringIO()) as said:
             self.assertEqual(app_builds.execute(self.root, SimpleNamespace(operation="status"), project()), 0)
-            self.assertIn("`qk app retire-old-source` forgets it", said.getvalue())
+            self.assertIn("`qk apple app retire-old-source` forgets it", said.getvalue())
             self.assertEqual(app_builds.execute(self.root, SimpleNamespace(operation="retire-old-source",
                                                                            dry_run=False), project()), 0)
             self.assertEqual(app_builds.execute(self.root, SimpleNamespace(operation="retire-old-source",
@@ -585,26 +585,26 @@ class Devices(unittest.TestCase):
                     patch.object(app_builds, "run_on_device", return_value=0) as run:
                 for flag, value, key in [("--device", "Lab phone", "Lab phone"),
                                          ("--iphone", None, "iPhone"), ("--ipad", None, "iPad")]:
-                    args = ["--project", str(root), "app", "run", flag]
+                    args = ["--project", str(root), "apple", "app", "run", flag]
                     if value is not None: args.append(value)
                     self.assertEqual(cli.main(args), 0)
                     self.assertEqual(run.call_args.args[:2], (kept, key))
-                self.assertEqual(cli.main(["--project", str(root), "app", "run", "--device", " "]), 2)
+                self.assertEqual(cli.main(["--project", str(root), "apple", "app", "run", "--device", " "]), 2)
                 with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-                    cli.main(["--project", str(root), "app", "run", "--device", "Lab phone", "--ipad"])
+                    cli.main(["--project", str(root), "apple", "app", "run", "--device", "Lab phone", "--ipad"])
 
     def test_the_command_line_refuses_an_approval_and_an_app_it_does_not_build(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         (root / "queuekeeper.json").write_text(json.dumps(project({"project": "A.xcodeproj", "mac": {"scheme": "A"}})))
-        # The owner's decision of 2026-11-06: the device's reservation records no approval, so qk app takes none.
+        # The owner's decision of 2026-11-06: the device's reservation records no approval, so qk apple app takes none.
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            cli.main(["--project", str(root), "app", "run", "--iphone", "--approved-by", "owner"])
-        self.assertEqual(cli.main(["--project", str(root), "app", "run", "--ipad"]), 2)
+            cli.main(["--project", str(root), "apple", "app", "run", "--iphone", "--approved-by", "owner"])
+        self.assertEqual(cli.main(["--project", str(root), "apple", "app", "run", "--ipad"]), 2)
         self.assertTrue(any("builds no ios app" in line for line in self.said), self.said)
         (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "A"}))
-        self.assertEqual(cli.main(["--project", str(root), "app", "status"]), 2)
+        self.assertEqual(cli.main(["--project", str(root), "apple", "app", "status"]), 2)
         self.assertTrue(any("configures no app" in line for line in self.said), self.said)
 
 
@@ -683,7 +683,7 @@ class Queue(Fixture):
         (checkout / "scripts/qk").write_text("import sys; print(' '.join(sys.argv[1:]))\n")
         process = app_builds.spawn_keep(checkout, "c" * 40, checkout / "logs/keep.log")
         self.assertEqual(process.wait(timeout=host_isolation.stretched(30)), 0)
-        self.assertEqual((checkout / "logs/keep.log").read_text(), f"app keep --after-landing --commit {'c' * 40}\n")
+        self.assertEqual((checkout / "logs/keep.log").read_text(), f"apple app keep --after-landing --commit {'c' * 40}\n")
 
     def test_the_spawned_keep_runs_by_the_toolkit_in_a_project_without_a_launcher(self):
         # vocaro/queuekeeper#349: a project that dropped its scripts/qk (#20) is named to this Queuekeeper's launcher.
@@ -697,7 +697,7 @@ class Queue(Fixture):
             process = app_builds.spawn_keep(checkout, "c" * 40, checkout / "logs/keep.log")
         self.assertEqual(process.wait(timeout=host_isolation.stretched(30)), 0)
         self.assertEqual((checkout / "logs/keep.log").read_text(),
-                         f"--project {checkout} app keep --after-landing --commit {'c' * 40}\n")
+                         f"--project {checkout} apple app keep --after-landing --commit {'c' * 40}\n")
 
 
 def device_app(path, bundle=BUNDLE, platforms=("iPhoneOS",)):
@@ -813,10 +813,10 @@ class Probe(Fixture):
         root = Path(temp.name)
         (root / "queuekeeper.json").write_text(json.dumps(project()))
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            cli.main(["--project", str(root), "app", "run", "--ipad", "--app", "/a/Demo.app", "--no-build"])
+            cli.main(["--project", str(root), "apple", "app", "run", "--ipad", "--app", "/a/Demo.app", "--no-build"])
         simulator = device_app(root / "Demo.app", platforms=("iPhoneSimulator",))
         with patch.dict(os.environ, {app_builds.OVERRIDE: str(root / "store")}):
-            self.assertEqual(cli.main(["--project", str(root), "app", "run", "--ipad", "--app", str(simulator)]), 2)
+            self.assertEqual(cli.main(["--project", str(root), "apple", "app", "run", "--ipad", "--app", str(simulator)]), 2)
         self.assertTrue(any("Simulator build" in line for line in self.said), self.said)
 
 

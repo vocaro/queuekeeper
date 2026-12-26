@@ -2822,7 +2822,7 @@ class FunctionMapGates(Fixture):
         # the lane after `--` are what run, not the class names.
         class Records(mq.plugins.Recorder):
             def records(self, lane): return "xctest" in lane["command"]
-        main = {"lanes": {"gate": {"command": ["qk", "xctest"], "testMap": True},
+        main = {"lanes": {"gate": {"command": ["qk", "apple", "xctest"], "testMap": True},
                           "other": {"command": ["make", "test"], "testMap": True}}}
         chose = {**self.CHOICE, "arguments": ["--skip-class", "M.B"]}
         said = []
@@ -2836,7 +2836,7 @@ class FunctionMapGates(Fixture):
     def test_a_recorded_lane_whose_map_cannot_say_runs_whole_and_says_why(self):
         class Records(mq.plugins.Recorder):
             def records(self, lane): return True
-        main = {"lanes": {"gate": {"command": ["qk", "xctest"], "testMap": True}}}
+        main = {"lanes": {"gate": {"command": ["qk", "apple", "xctest"], "testMap": True}}}
         said = []
         worker = SimpleNamespace(queue=SimpleNamespace(main_checkout="/main"), checkout="/checkout", say=said.append)
         with patch.object(mq, "config_at", return_value=main), patch.object(mq.plugins, "TEST_RECORDERS", [Records()]), \

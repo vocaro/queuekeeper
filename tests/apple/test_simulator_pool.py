@@ -364,7 +364,7 @@ class PoolTests(unittest.TestCase):
         said = [line for line in self.log if "simctl delete failed" in line]
         self.assertEqual(len(said), 1, self.log)
         for part in ("Project Duo 2", "code=513", "it occupies 3.0 GiB", "takes no longer try it",
-                     f"simulator-pool --pool Project prune {stuck}"):
+                     f"apple simulator-pool --pool Project prune {stuck}"):
             self.assertIn(part, said[0])
         self.assertEqual({name: self.deletion_record("Project Duo 2")[name] for name in ("at", "count", "refused")},
                          {"at": NOW.isoformat(timespec="seconds"), "count": 1, "refused": True})
@@ -2212,7 +2212,7 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(command("template", "--device", "iPhone-Duo", "--runtime", "iOS-27-1")[0], 0)
         self.assertEqual(len(warm.calls), 2)
     def command(self, warm, *arguments):
-        """`qk simulator-pool` over the fake simctl with warm standing in for template.warm."""
+        """`qk apple simulator-pool` over the fake simctl with warm standing in for template.warm."""
         out, err = StringIO(), StringIO()
         with mock.patch.object(simulator_pool, "simctl", self.simctl), \
                 mock.patch.object(simulator_pool.warmed, "warm", warm), redirect_stdout(out), redirect_stderr(err):
@@ -2626,7 +2626,7 @@ class PoolTests(unittest.TestCase):
         status, output, error = self.command(warm, "template", "--device", "iPhone-Duo", "--runtime", "iOS-27-1", "--refresh")
         self.assertEqual(status, 0, error)
         self.assertEqual((len(warm.calls), self.simctl.deleted()), (4, [first, second, new]))
-        self.assertIn(f"REPLACED the template {template} ({new}): qk simulator-pool template --refresh asked for a new one",
+        self.assertIn(f"REPLACED the template {template} ({new}): qk apple simulator-pool template --refresh asked for a new one",
                       error)
         self.assertEqual(devices.Record(self.path).entry(template)["state"], "released")
 
@@ -2637,7 +2637,7 @@ class PoolTests(unittest.TestCase):
                                    log=self.log.append, clock=lambda: clock[0], warm=warm, sleep=self.sleeps.append)
         free = self.simctl.add("Project Duo 1")
         template = "Project Duo template (iOS-27-1)"
-        hint = "refresh it with `qk simulator-pool template --device iPhone-Duo --runtime iOS-27-1 --refresh`"
+        hint = "refresh it with `qk apple simulator-pool template --device iPhone-Duo --runtime iOS-27-1 --refresh`"
         # Each take warms the failed template once, even when its reset and its creation both want one.
         held = [pool.take(DUO, RUNTIME, purpose="Tests")]
         self.assertEqual((held[0].udid, len(warm.calls)), (free, 1))

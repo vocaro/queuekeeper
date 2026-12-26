@@ -1,6 +1,6 @@
 """The core counts a plugin's per-device results through plugins.KEPT_COUNTS, never from the files.
 
-qk run's summary once read qk simulator-tests' files itself, by their folder, field names and outcome words
+qk run's summary once read qk apple simulator-tests' files itself, by their folder, field names and outcome words
 (vocaro/queuekeeper#648). No import check sees that, so the core's sources are read for a path into a folder a plugin
 keeps results in."""
 import ast

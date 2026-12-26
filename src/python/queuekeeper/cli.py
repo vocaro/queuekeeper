@@ -1595,6 +1595,11 @@ UNADMITTED = "--unadmitted"
 RUNNERS = {("unittest",)}
 
 
+def runner_named(words):
+    """The words that name the runner words start, such as ("unittest",) or ("apple", "xctest"), or None."""
+    return next((runner for runner in RUNNERS | plugins.RUNNERS if tuple(words[:len(runner)]) == runner), None)
+
+
 def bare_runner(argv, first):
     """(argv, whether it names a runner that no admission holds), for argv whose command starts at first. A runner
     is a command that runs tests or other heavy work itself, as a lane's command does: `qk unittest`, and
@@ -1603,7 +1608,7 @@ def bare_runner(argv, first):
     first (admitted_runner). --unadmitted, which is taken out of argv, and a request for help run it as it is."""
     words = argv[first:]
     own = words[:words.index("--")] if "--" in words else words
-    if not any(tuple(words[:len(runner)]) == runner for runner in RUNNERS | plugins.RUNNERS): return argv, False
+    if runner_named(words) is None: return argv, False
     if UNADMITTED in own:
         at = first + own.index(UNADMITTED)
         return argv[:at] + argv[at + 1:], False
@@ -1649,9 +1654,10 @@ def admitted_runner(root, argv, first):
         outcome["status"] = admitted_run(root, argv, first)
     if outcome.get("output"):
         # Admission's returned-products notes follow the runner. Repeat its verdict last, the summary that `qk
-        # unittest` and `qk xctest` print alike, indented so log readers do not count another suite
+        # unittest` and `qk apple xctest` print alike, indented so log readers do not count another suite
         # (vocaro/queuekeeper#139, #206).
-        ends = re.compile(rf"^queuekeeper {re.escape(argv[first])}: \d+ tests ")
+        # A platform's runner begins its lines with its own name, not the platform's: `qk apple xctest`, xctest.
+        ends = re.compile(rf"^queuekeeper {re.escape((runner_named(argv[first:]) or argv[first:first + 1])[-1])}: \d+ tests ")
         with contextlib.suppress(OSError):
             summary = None
             with outcome["output"].open(errors="replace") as output:
@@ -1697,18 +1703,19 @@ def runner_placement(root, words):
 
 def admitted_run(root, argv, first):
     words = argv[first:]
+    named = " ".join(runner_named(words) or words[:1])
     if (root / CONFIG_FILE).is_file():
         global RUN_AGAIN
         previous, RUN_AGAIN = RUN_AGAIN, runner_command(root, words)
         options, why = runner_placement(root, words)
-        if why: print(f"queuekeeper: qk {words[0]} {why}", file=sys.stderr, flush=True)
+        if why: print(f"queuekeeper: qk {named} {why}", file=sys.stderr, flush=True)
         try: return main([*argv[:first], "admit", *options, "--", *RUN_AGAIN])
         finally: RUN_AGAIN = previous
     label = " ".join(["qk", *words])
     try:
         with resources.Admission(label): return main(argv)
     except (TimeoutError, resources.Withdrawn) as error:
-        print(f"queuekeeper: {words[0]} not run on {this_mac()}: {error}", file=sys.stderr)
+        print(f"queuekeeper: {named} not run on {this_mac()}: {error}", file=sys.stderr)
         return BUSY
 
 
@@ -2121,7 +2128,7 @@ def perform(argv, report, *, start_project=None):
     run.add_argument("--unlocked-screen", action="store_true", help="place the lane only on a Mac whose screen reads "
         "unlocked, and wait for one, as \"unlockedScreen\": true does: the merge queue's next run of a lane whose "
         "run a locked screen left without a verdict")
-    run.add_argument("--repeat", type=int, metavar="N", help="run a lane of qk simulator-tests N times, on one build, "
+    run.add_argument("--repeat", type=int, metavar="N", help="run a lane of qk apple simulator-tests N times, on one build, "
         "each run on a member taken from the pool afresh, and report each run's outcome, test counts and one-minute "
         "load. Its receipt is not a pass of the "
         "whole lane")
@@ -2662,7 +2669,7 @@ def perform(argv, report, *, start_project=None):
             series = [] if args.repeat is None else ["--repeat", str(args.repeat), *(["--erase"] if args.erase else []),
                                                      *(["--template"] if args.template else []),
                                                      *[word for test in args.only for word in ("--only", test)]]
-            # Lane arguments, so that qk simulator-tests finds them on whichever Mac runs the lane.
+            # Lane arguments, so that qk apple simulator-tests finds them on whichever Mac runs the lane.
             extra = [*series, *(args.passed or [])]
             # A lane that says it takes none refuses them here, before it is staged, admitted or sent to the second
             # Mac. On 2026-11-13 a lane's own script refused two -only-testing arguments only after the run had

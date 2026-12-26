@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from dataclasses import dataclass
 
-from . import git_state, offload_host, providers
+from . import budgets, git_state, offload_host, providers
 
 KINDS = tuple(providers.BY_KIND)
 PROFILE = offload_host.ENVIRONMENT_PROFILE
@@ -134,7 +134,7 @@ def compatible(project, name, request, *, device=False, screen=False):
     config.compile_first(name, lane)
     sandbox.settings(name, lane)
     if device or "devices" in lane or "deviceRunMinutes" in lane or any(
-            "device-pass" in words for words in (command, lane.get("compileFirst", []))):
+            budgets.passes_devices(words) for words in (command, lane.get("compileFirst", []))):
         raise Invalid(f"{where} cannot use physical devices. {SPLIT}")
     if (request.kind == "clean-user" or request.mode == offload_host.FRESH_MODE) and (screen or any(lane.get(key) for key in
                                                       ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):

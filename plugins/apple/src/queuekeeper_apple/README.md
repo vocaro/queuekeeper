@@ -17,7 +17,7 @@ break.
 Scripts that pick a simulator by name, or use `booted`, end up on Xcode's default simulators or on
 one another agent is using. The pool gives each run its own.
 
-- **Taking a simulator.** `qk simulator-pool take --device iPhone-17-Pro --runtime iOS-27-0`
+- **Taking a simulator.** `qk apple simulator-pool take --device iPhone-17-Pro --runtime iOS-27-0`
   reserves a free member of that kind, or creates one, and prints its identifier. Reservations go
   through one locked record per Mac, so two agents cannot take the same simulator. `check` refuses
   any simulator outside the pool.
@@ -35,7 +35,7 @@ names one stays on the Mac it was started on.
 ## Simulator tests
 
 ```sh
-qk simulator-tests --scheme App --runtime iOS-27-0 \
+qk apple simulator-tests --scheme App --runtime iOS-27-0 \
     --device iPhone-17-Pro --device iPad-Air-13-inch-M4
 ```
 
@@ -68,7 +68,7 @@ A run whose only failures are XCTest's `Critical process SpringBoard crashed` or
 `Critical process backboardd crashed` is unmeasured, not failed, once a crash report corroborates it:
 that simulator, named by its UDID in the result bundle, has a crash report of the process in
 `~/Library/Logs/DiagnosticReports` captured during the run. The run's message names the report. The
-plugin reads the results that `qk simulator-tests` and `qk results keep` keep, so a lane must keep
+plugin reads the results that `qk apple simulator-tests` and `qk apple results keep` keep, so a lane must keep
 them. Any other failed test or issue, a result whose tests could not be read, or no such report keeps
 the run failed. XCTest also blames a simulator for another simulator's crash: with no report naming it, the run
 is still unmeasured when a report of the process of another simulator was captured during the run and this
@@ -80,7 +80,7 @@ The merge queue gates such a lane once more and holds when it crashes again
 
 ## Flaky Xcode tests
 
-When a gate lane whose command is `qk simulator-tests` fails, the merge queue reruns its failed
+When a gate lane whose command is `qk apple simulator-tests` fails, the merge queue reruns its failed
 XCTest and Swift Testing tests alone before a bisect, as it does a `qk unittest` lane's (the user
 guide's [When a batch fails](../../../../doc/user_guide.md#when-a-batch-fails)):
 
@@ -104,7 +104,7 @@ guide's [When a batch fails](../../../../doc/user_guide.md#when-a-batch-fails)):
 
 ```json
 "gate": {
-  "command": ["python3", "scripts/qk", "simulator-tests", "--scheme", "App", "--runtime", "iOS-27-0",
+  "command": ["python3", "scripts/qk", "apple", "simulator-tests", "--scheme", "App", "--runtime", "iOS-27-0",
               "--device", "iPhone-17-Pro", "--"],
   "failedTests": {"paths": ["App/", "AppTests/", "App.xcodeproj/", "Package.swift", "Package.resolved"]}
 }
@@ -114,17 +114,17 @@ A lane that lists no paths still has its flakes recorded, and is then bisected. 
 command uses `--workers`, `--repeat`, `--build-only` or any test argument but `-only-testing` and
 `-skip-testing`, or runs xcodebuild from a script of its own, gets no reruns from the plugin; such
 a script can declare its own `failedTests` with a JUnit XML file and a rerun command.
-`qk results history LANE TEST` reports each test's flake history
-([qk simulator-tests](../../../../doc/user_guide.md#qk-simulator-tests)).
+`qk apple results history LANE TEST` reports each test's flake history
+([qk apple simulator-tests](../../../../doc/user_guide.md#qk-apple-simulator-tests)).
 
 ## Swift package tests
 
 `swift test --parallel` reports a skipped XCTest test as passed and prints no total.
-`qk xctest` builds once, packs XCTest classes into shards by their last run times, runs the
+`qk apple xctest` builds once, packs XCTest classes into shards by their last run times, runs the
 shards side by side and prints one line with the counts of tests run and skipped. A shard that ran a
 different number of tests than it was given counts as failed.
 
-For lanes that call `xcodebuild` themselves, `qk results keep` reads a result bundle and
+For lanes that call `xcodebuild` themselves, `qk apple results keep` reads a result bundle and
 records each test's outcome and duration in the same form.
 
 ## Reused build folders
@@ -163,16 +163,16 @@ hand bypasses it. It currently tracks one iPhone and one iPad.
 
 ## Kept and probe app builds
 
-`qk app` keeps the last good build of a project's app and runs it: on this Mac, or with `--device KEY`
+`qk apple app` keeps the last good build of a project's app and runs it: on this Mac, or with `--device KEY`
 installed and launched on a registered device as a device pass. `--iphone` and `--ipad` select the
 device keys `iPhone` and `iPad` respectively. The pass takes the device in
 turn, silences its notifications, records the launched app, and releases the device afterward.
 
 A diagnostic sometimes needs a build that never lands, such as the app with one more logging line.
-`qk app build` builds the working tree of the checkout it runs from, as it stands. It runs the
+`qk apple app build` builds the working tree of the checkout it runs from, as it stands. It runs the
 project's `prepare` steps and settings in the environment `qk` gives its lanes, admitted on this Mac,
-and prints the `.app`'s path. `qk app run --ipad --app PATH` runs such an `.app` under the same device
-pass as a kept build, and `qk app run --ipad --here` builds and runs one in a single command. A given
+and prints the `.app`'s path. `qk apple app run --ipad --app PATH` runs such an `.app` under the same device
+pass as a kept build, and `qk apple app run --ipad --here` builds and runs one in a single command. A given
 `.app` is refused unless it is a device build, not a Simulator or Mac build, and its bundle identifier
 is the project's. Probe builds are never kept, and `qk disk` offers each checkout's for deletion once
 they are idle.

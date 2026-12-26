@@ -10,7 +10,7 @@ from queuekeeper_apple import settings
 class Refusal(unittest.TestCase):
     def test_xcode_and_swiftpm_commands_and_idioms_lanes_are_refused(self):
         for lane in ({"command": ["/usr/bin/xcodebuild", "test"]}, {"command": ["swift", "test"]},
-                     {"command": ["scripts/qk", "simulator-tests", "--"]}, {"command": ["make"], "compileFirst": ["xcrun", "swift", "build"]},
+                     {"command": ["scripts/qk", "apple", "simulator-tests", "--"]}, {"command": ["make"], "compileFirst": ["xcrun", "swift", "build"]},
                      {"command": ["make"], "idioms": "layout differs"}):
             with self.subTest(lane=lane):
                 self.assertTrue(settings.sandbox_refusal(lane))

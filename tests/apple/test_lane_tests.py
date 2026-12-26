@@ -53,7 +53,7 @@ class Reading(Project):
 
     def test_eng_xctest_reads_as_swift_test_does(self):
         self.package()
-        self.assertEqual(self.selected("python3", "scripts/qk", "xctest", "--jobs", "6")["result"], EVERY_TEST_HAS_A_LANE)
+        self.assertEqual(self.selected("python3", "scripts/qk", "apple", "xctest", "--jobs", "6")["result"], EVERY_TEST_HAS_A_LANE)
 
     def test_a_filter_selects_the_classes_it_matches_and_skip_removes_them(self):
         self.package()
@@ -90,7 +90,7 @@ class Reading(Project):
 
     def test_eng_simulator_tests_reads_its_named_classes_as_xcodebuild_does(self):
         self.write("App/AUITests/Flow.swift", XCTEST.format(name="Flow"))
-        run = ("python3", "scripts/qk", "simulator-tests", "--scheme", "P", "--device", "iPhone-17-Pro", "--")
+        run = ("python3", "scripts/qk", "apple", "simulator-tests", "--scheme", "P", "--device", "iPhone-17-Pro", "--")
         self.assertEqual(self.selected(*run, "-only-testing:AUITests/Flow")["result"], EVERY_TEST_HAS_A_LANE)
         self.assertEqual(self.selected(*run, "-only-testing:AUITests/Elsewhere")["result"], TESTS_WITHOUT_A_LANE)
         # A device type's own selection adds or narrows, and is not read as every device's (vocaro/queuekeeper#663).

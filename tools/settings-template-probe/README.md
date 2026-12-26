@@ -20,7 +20,7 @@ python3 scripts/qk remote admit -- python3 tools/settings-template-probe/run.py 
 ```
 
 The defaults are iPad Pro 11-inch (M5), iOS 27.0, three fresh takes. Override
-`--device`, `--runtime` or `--repeat` as needed. `simulator-tests --template`
+`--device`, `--runtime` or `--repeat` as needed. `qk apple simulator-tests --template`
 requires every repeat to use a warmed template: an erase fallback is unmeasured.
 The runner reserves and releases each simulator through the pool. It does not
 open a Simulator window or enable VoiceOver.

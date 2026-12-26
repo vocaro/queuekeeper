@@ -300,7 +300,7 @@ class StopTests(Fixture):
 
 
 class RequestTests(Fixture):
-    """Another Mac's answer to the requests `qk doctor` and `qk simulator-pool reap` send there
+    """Another Mac's answer to the requests `qk doctor` and `qk apple simulator-pool reap` send there
     (simulators.pool.reap_reports), over the same fixture: the sent command is answered here with fakes."""
 
     def reap_reports(self, **options):

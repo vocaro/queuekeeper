@@ -9,7 +9,7 @@ settled; when the pool has no template whose warm-up passed to copy, the member 
 instead and the log says why. When no member of the kind is free, the next one is created under the
 naming scheme, taking the lowest free number, and stays in the pool: a clone of the kind's warmed
 template, `POOL LABEL template (RUNTIME)`, which is made, or remade when the runtime's installed builds
-change or `qk simulator-pool template --refresh` asks, under its own reservation (template.py). A template
+change or `qk apple simulator-pool template --refresh` asks, under its own reservation (template.py). A template
 whose warm-up failed any step, VoiceOver silent or the voices unsettled among them, is never cloned or copied
 from: the next take or creation remakes it, up to REMAKE_LIMIT failed warm-ups in a row on the same installed
 builds, then once each REMAKE_PAUSE, and members are erased or created meanwhile (vocaro/queuekeeper#203). A take
@@ -26,7 +26,7 @@ Checking a UDID refuses any device outside the pool, such as one of Xcode's defa
 script that picks a device by name finds instead of a member; checking it
 as held also refuses a member that the caller holds no live reservation of.
 
-    qk simulator-pool list|take|release|prune|reap|template|check [--pool NAME] ...; qk simulator-pool -h for the rest
+    qk apple simulator-pool list|take|release|prune|reap|template|check [--pool NAME] ...; qk apple simulator-pool -h for the rest
 """
 import argparse
 import contextlib
@@ -81,7 +81,7 @@ DELETION_REFUSED = re.compile(r"NSCocoaErrorDomain, code=513\b|NSPOSIXErrorDomai
 PROVIDER_DOMAINS = Path("Library/CloudStorage")
 # How much of simctl's error the record keeps.
 DELETION_ERROR_KEPT = 600
-# How long a whole kind must be unused before a requested prune (`qk simulator-pool prune`, `qk disk`) deletes its
+# How long a whole kind must be unused before a requested prune (`qk apple simulator-pool prune`, `qk disk`) deletes its
 # lowest-numbered member and then its template. A take never does: it is about to use the kind. A kind a project
 # has left, such as one on a runtime it moved off, otherwise keeps a member and a template for good: 11 members
 # and 9 templates idle for 7 to 27 days on the first Mac when its volume filled. A kind that returns pays one
@@ -95,7 +95,7 @@ NUMBER = re.compile(r"(?P<label>.+) (?P<number>[1-9][0-9]*)")
 # (owner's decision on vocaro/queuekeeper#203, 2026-11-27). A runtime that never warms on this Mac would
 # otherwise cost every take a warm-up: after REMAKE_LIMIT failed warm-ups in a row on the same installed builds
 # a take or creation remakes it only once REMAKE_PAUSE has passed since the last, and says it needs remaking;
-# `qk simulator-pool template` remakes it whenever asked.
+# `qk apple simulator-pool template` remakes it whenever asked.
 REMAKE_LIMIT, REMAKE_PAUSE = 3, timedelta(hours=24)
 # A kind's warmed template, `POOL LABEL template (RUNTIME)`, which NUMBER never matches.
 TEMPLATE = re.compile(r"(?P<label>.+) template \((?P<runtime>[^()]+)\)")
@@ -113,7 +113,7 @@ RESET = ("Synthetic test state: a copy of the warmed template {template}, made {
 # How long a reservation is expected to last; an overdue one releases nothing. A run's holds its members while
 # its process runs, so this bounds only how long reap waits on one whose process has gone.
 HOLD = timedelta(hours=8)
-# How long a member `qk simulator-pool take` hands to a session is held: the take/release leases the record kept
+# How long a member `qk apple simulator-pool take` hands to a session is held: the take/release leases the record kept
 # lasted 2 to 6 min and the longest pool lease of any kind 42 min, so a session that needs longer extends it, and a
 # member a crashed session leaves is released by reap an hour after its take, not eight.
 # TAKE_HOLD is queuekeeper_mobile.holds.TAKE_HOLD.
@@ -150,7 +150,7 @@ APP_ACCESSIBILITY_DOMAIN, APP_ACCESSIBILITY_KEY = "com.apple.Accessibility", "Ap
 # host it read unset once just after it was written, on two members in each of two gates, with the cause not known
 # (vocaro/queuekeeper#542).
 APP_ACCESSIBILITY_LIMIT, APP_ACCESSIBILITY_RETRY = 60, 2
-# Seconds `qk simulator-pool take` waits, once its member has booted, for the watch over the member's Spotlight, which
+# Seconds `qk apple simulator-pool take` waits, once its member has booted, for the watch over the member's Spotlight, which
 # ends with the command; an idle Mac takes about 10.
 SPOTLIGHT_WAIT = 60
 
@@ -663,7 +663,7 @@ def deletion_retry(failed):
 
 
 def retry_words(pool, udid):
-    return ["simulator-pool", "--pool", pool, "prune", udid]
+    return ["apple", "simulator-pool", "--pool", pool, "prune", udid]
 
 
 def deletion_said(pool, device, failed):
@@ -728,7 +728,7 @@ class Pool(Holds):
         instead of cloning them and erases taken ones instead of resetting them. sleep waits for a held template.
         alone says that this process holds what it reserves only while it runs, as a run does that releases its
         members when it ends, so that reap may release one whose holder has gone before its expected release
-        (devices.ALONE); never for `qk simulator-pool take`, whose session holds a member once it has ended.
+        (devices.ALONE); never for `qk apple simulator-pool take`, whose session holds a member once it has ended.
         hold_log is the directory of the log of take holds (offload_host.HOLD_LOG), by default the reap log's."""
         if not name:
             raise ValueError("a pool needs its name")
@@ -771,7 +771,7 @@ class Pool(Holds):
             + (f" {failed} until the pool remakes it," if failed else "") \
             if template is not None else "a device"
         raise RuntimeError(f"{entry.get('name')} ({udid}) is {kind} outside the {self.name} simulator pool: take a "
-                           "member with `qk simulator-pool take --device TYPE --runtime RUNTIME` and pass its UDID")
+                           "member with `qk apple simulator-pool take --device TYPE --runtime RUNTIME` and pass its UDID")
 
     def check_held(self, udid, listing=None, defaults=None):
         """The member this UDID names, when this owner holds a live reservation of it: its record entry,
@@ -797,7 +797,7 @@ class Pool(Holds):
         else:
             why = "nobody holds it"
         raise device_record.Refused(f"{member.name} ({member.udid}) is a {self.name} pool member that {self.owner} "
-                                    f"holds no reservation of; {why}. Take one with `qk simulator-pool take "
+                                    f"holds no reservation of; {why}. Take one with `qk apple simulator-pool take "
                                     "--device TYPE --runtime RUNTIME` and pass the UDID it prints")
 
     def state(self, udid):
@@ -855,7 +855,7 @@ class Pool(Holds):
         A template whose warm-up fails is never handed back: its record's warmFailures counts the failures in
         a row on the runtime's installed builds, and the next call remakes it. bounded, as a take's calls are,
         remakes it once a take at most, and after REMAKE_LIMIT failures in a row only once REMAKE_PAUSE has
-        passed (remake_pause); why then says it needs remaking. `qk simulator-pool template` passes bounded
+        passed (remake_pause); why then says it needs remaking. `qk apple simulator-pool template` passes bounded
         False with the full limits, and refresh replaces the template whatever its state. While another
         session holds the template, as for its own copy or clone of a few seconds, this waits up to wait
         seconds. A take warms within the shorter template.TAKE_* limits, so that a kind's first creation or
@@ -885,7 +885,7 @@ class Pool(Holds):
             return None, str(held)
         current_now, why = template_current(existing, current, builds) if existing is not None else (False, None)
         if refresh and existing is not None:
-            current_now, why = False, "qk simulator-pool template --refresh asked for a new one"
+            current_now, why = False, "qk apple simulator-pool template --refresh asked for a new one"
         if current_only:
             if not current_now or existing.kind != (device_type, runtime):
                 return None, f"{key}: {why or 'no current template of this kind'}"
@@ -1049,7 +1049,7 @@ class Pool(Holds):
 
     @staticmethod
     def refresh_hint(device_type, runtime):
-        return (f"refresh it with `qk simulator-pool template --device {device_type.rsplit('.', 1)[-1]} --runtime "
+        return (f"refresh it with `qk apple simulator-pool template --device {device_type.rsplit('.', 1)[-1]} --runtime "
                 f"{runtime.rsplit('.', 1)[-1]} --refresh`")
 
     def reset(self, lease, source, *, purpose):
@@ -1262,7 +1262,7 @@ class Pool(Holds):
                 else:
                     self.record.update(key, owner=self.owner, revision=revision, **{UNCONFIRMED: self.name})
                     self.log(f"{key}: reservation kept; once this process has ended, "
-                             "`qk simulator-pool release --mine` releases it if it can confirm what remains")
+                             "`qk apple simulator-pool release --mine` releases it if it can confirm what remains")
             except (OSError, ValueError, RuntimeError, TimeoutError) as cleanup:
                 if not isinstance(error, Stopped): raise
                 self.log(f"{key}: reservation kept for recovery: {cleanup}")
@@ -1366,7 +1366,7 @@ class Pool(Holds):
         if source is None:
             return why or "this pool does not keep templates"
         reclaimed = False
-        run = {"command": ["qk", "simulator-pool", "release", lease.udid, "--reclaim"],
+        run = {"command": ["qk", "apple", "simulator-pool", "release", lease.udid, "--reclaim"],
                "startedAt": self.clock().isoformat(), "processes": []}
         try:
             # Only this release's reset owns the reservation while it changes the member's data.
@@ -1581,7 +1581,7 @@ class Pool(Holds):
             if waiting:
                 candidates = [member for member in candidates if member not in waiting]
                 self.log(f"Not pruned, since their deletion failed before: {', '.join(m.name for m in waiting)}; "
-                         f"`{qk_said(['simulator-pool', '--pool', self.name, 'list'])}` says why")
+                         f"`{qk_said(['apple', 'simulator-pool', '--pool', self.name, 'list'])}` says why")
         for member in sorted(candidates, key=lambda member: -member.number):
             entries = entries_for(member, self.record.load())
             found = self.members()
@@ -1931,7 +1931,7 @@ def reap_reports(pool, project, *, dry_run, here, stop_leftovers=True):
 
 
 def reap_command(pool, project, *, dry_run, here):
-    """`qk simulator-pool reap`: reap_reports, said. It exits 1 when anything failed."""
+    """`qk apple simulator-pool reap`: reap_reports, said. It exits 1 when anything failed."""
     from queuekeeper import remote
     reports = reap_reports(pool, project, dry_run=dry_run, here=here)
     for where, report in reports:
@@ -1951,7 +1951,7 @@ def main(argv, project=None):
         parser.add_argument("--owner", default=default, help=f"the session reservations name (default: "
                             f"${device_record.OWNER}, else the agent's session)")
         return parser
-    parser = scoping(argparse.ArgumentParser(prog="qk simulator-pool", description=__doc__.split("\n\n")[0]), None)
+    parser = scoping(argparse.ArgumentParser(prog="qk apple simulator-pool", description=__doc__.split("\n\n")[0]), None)
     commands = parser.add_subparsers(dest="action", required=True)
     def action(name, **options): return scoping(commands.add_parser(name, **options), argparse.SUPPRESS)
     action("list", help="every member, its state and whether pruning may delete it")
@@ -2062,7 +2062,7 @@ def main(argv, project=None):
                 signal.signal(number, stopped)
             device_type, runtime = qualified(DEVICE_TYPE, args.device), qualified(RUNTIME, args.runtime)
             lease, why = pool.template(device_type, runtime, args.label or pool.kind_label(device_type, runtime),
-                                       "qk simulator-pool template", boot_timeout=600,
+                                       "qk apple simulator-pool template", boot_timeout=600,
                                        voiceover_limit=warmed.VOICEOVER_LIMIT, voices_limit=warmed.VOICES_LIMIT,
                                        bounded=False, refresh=args.refresh, use="copy")
             if lease is None:

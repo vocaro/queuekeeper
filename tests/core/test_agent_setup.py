@@ -108,7 +108,7 @@ class Agents(unittest.TestCase):
         self.assertNotIn("which was the rule for", said)
         text = path.read_text()
         self.assertIn(agent_setup.RULE + "Take every simulator from this project's pool", text)
-        for part in ("qk simulator-pool take", "qk simulator-pool release UDID", "Never\ncreate or clone", "MCP server"):
+        for part in ("qk apple simulator-pool take", "qk apple simulator-pool release UDID", "Never create or clone", "one from an MCP"):
             self.assertIn(part, text)
         self.assertIn("the Queuekeeper rule, current", self.qk("check")[1])
         # Another integration's rule is known as such with the plugin's part at its end.

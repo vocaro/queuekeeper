@@ -75,7 +75,7 @@ class LaneResultTests(unittest.TestCase):
             lane_results.require_tests(xctest("All tests", 16, 9), 16)
 
     def test_a_simulator_matrix_line_counts_the_skips_it_names_beside_its_count(self):
-        # qk simulator-tests's line for a device leaves its skips out of N and names them after it
+        # qk apple simulator-tests's line for a device leaves its skips out of N and names them after it
         # (ExampleApp's gate on the other Mac, 2026-11-18, vocaro/queuekeeper#250).
         cases = [("PASS iPhone-17-Pro: Executed 57 tests, 5 skipped in 106s; log: /x/iPhone-17-Pro.log\n", (62, 5)),
                  ("PASS iPhone-17-Pro: Executed 57 tests, 0 skipped in 106s\n", (57, 0)),
@@ -339,7 +339,7 @@ class LaneResultTests(unittest.TestCase):
                 self.assertEqual(lane_results.counted(log + line + "\n"), (4 + beside[0], beside[1]))
 
     def test_a_qk_xctest_process_still_counts_its_bundles_beside_a_qk_unittest_run(self):
-        # qk xctest's line over a process names its skips, and what is under it is XCTest's own.
+        # qk apple xctest's line over a process names its skips, and what is under it is XCTest's own.
         bundle = ("Test Suite 'All tests' passed at 2026-10-22 23:11:16.744.\n"
                   "\t Executed 7 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.1 (0.1) seconds\n")
         xctest = f"== Reading: OK (7 tests, 1 skipped, 1.2s)\n{bundle}"

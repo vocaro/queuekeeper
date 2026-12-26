@@ -84,7 +84,7 @@ In this iOS example, `queue.preflight` runs a quick lint check before an entry j
 runs unit tests, and `ui-smoke` runs a small set of UI tests for critical flows on an iPhone
 simulator. Each lane’s timeout is in seconds.
 
-Each run of `qk simulator-tests` takes its own iPhone simulator from the project’s
+Each run of `qk apple simulator-tests` takes its own iPhone simulator from the project’s
 [simulator pool](doc/user_guide.md#the-simulator-pool), which `simulatorPool` names, and releases it
 when the run ends. Listing the Apple plugin alone reserves no simulator: a lane that runs
 `xcodebuild` itself waits for its turn, then uses whichever simulator its `-destination` names.
@@ -103,7 +103,7 @@ when the run ends. Listing the Apple plugin alone reserves no simulator: a lane 
     },
     "gate": {
       "command": [
-        "qk", "simulator-tests",
+        "qk", "apple", "simulator-tests",
         "--xcode-project", "MyApp.xcodeproj",
         "--scheme", "MyApp",
         "--runtime", "iOS-27-0",
@@ -114,7 +114,7 @@ when the run ends. Listing the Apple plugin alone reserves no simulator: a lane 
     },
     "ui-smoke": {
       "command": [
-        "qk", "simulator-tests",
+        "qk", "apple", "simulator-tests",
         "--xcode-project", "MyApp.xcodeproj",
         "--scheme", "MyApp",
         "--runtime", "iOS-27-0",
@@ -282,7 +282,7 @@ A plugin teaches Queuekeeper a platform. A project switches one on by listing it
 key loads the core alone.
 
 - **[Apple](plugins/apple/src/queuekeeper_apple/README.md)** lets agents build and test iOS and Mac
-  apps without getting in each other's way. Each `qk simulator-tests` run gets its own simulators,
+  apps without getting in each other's way. Each `qk apple simulator-tests` run gets its own simulators,
   reset from a warmed template in a fraction of a second; one build is tested on several device types
   at once; and agents take an iPhone or iPad in turn, with a run stopped before its reservation
   ends.

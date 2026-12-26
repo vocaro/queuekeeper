@@ -1,8 +1,8 @@
 """The Swift tests of a project and what a lane's command selects of them, for `qk doctor`'s reading of whether every
 test has a lane (queuekeeper.lane_coverage, #289), read from the source without building anything:
 
-- swift test and qk xctest select their package's test targets, narrowed by --filter and --skip;
-- xcodebuild test and qk simulator-tests, with -only-testing:Target/Class, select that class;
+- swift test and qk apple xctest select their package's test targets, narrowed by --filter and --skip;
+- xcodebuild test and qk apple simulator-tests, with -only-testing:Target/Class, select that class;
 - swift build, swift run and an xcodebuild that tests nothing select no test.
 """
 import posixpath
@@ -96,7 +96,7 @@ def compiled(patterns):
 
 
 def swift_package(root, words):
-    """swift test's or qk xctest's selection."""
+    """swift test's or qk apple xctest's selection."""
     parser = Words()
     parser.add_argument("--package-path", action="append")
     parser.add_argument("--filter", action="append", default=[])
@@ -150,7 +150,8 @@ class Reader(plugins.TestReader):
             return swift_package(root, rest) if action == "test" else NOTHING if action in ("build", "run") else None
         if tool == "xcodebuild":
             return only_testing(words) if {"test", "test-without-building"} & set(words) else NOTHING
-        if tool != "qk": return None
+        if tool != "qk" or action != "apple": return None
+        action, rest = "".join(rest[:1]), rest[1:]
         if action == "xctest": return swift_package(root, rest)
         if action != "simulator-tests": return None
         if any(word.partition("=")[0] == "--device-test-arg" for word in rest):

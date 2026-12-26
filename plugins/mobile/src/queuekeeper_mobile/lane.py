@@ -55,10 +55,6 @@ class Devices(leases.Devices):
 def register():
     """Put the device slot and the device commands in the core."""
     plugins.provide("DEVICES", Devices())
-    plugins.COMMAND_HEADINGS.update({"device-pass": command_list.TEST,
-                                      "devices": command_list.MACS})
-    plugins.COMMANDS.update({
-        "device-pass": ("run a release's checks on each physical device in turn", device_pass.main),
-        "devices": ("reserve physical devices, and see who holds them",
-                    lambda arguments, project: devices.main(arguments)),
-    })
+    plugins.COMMAND_HEADINGS.update({"devices": command_list.MACS})
+    plugins.COMMANDS.update({"devices": ("reserve physical devices, see who holds them, and run a release's checks on each",
+                                         devices.main)})

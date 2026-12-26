@@ -10,7 +10,7 @@ import host_isolation
 from queuekeeper import config
 from queuekeeper_apple import doctor
 
-QK = ["python3", "scripts/qk", "simulator-tests", "--scheme", "Example", "--runtime", "iOS-27-0"]
+QK = ["python3", "scripts/qk", "apple", "simulator-tests", "--scheme", "Example", "--runtime", "iOS-27-0"]
 PHONE, PAD = ["--device", "iPhone-17-Pro"], ["--device=iPad-Air-13-inch-M4"]
 
 
@@ -133,7 +133,7 @@ class TwoIdiomLanes(unittest.TestCase):
             "the project's stated exception": ({"ios": {**both, "idioms": "Every class it selects draws a view; "
                                                         "Tests/Classes.txt lists each as view"}}, {}),
             # A --device after a device pass's own -- names a physical device's UDID, not a simulator type.
-            "a device pass": ({"devices": {"command": ["python3", "scripts/qk", "device-pass", "--device", "iPad",
+            "a device pass": ({"devices": {"command": ["python3", "scripts/qk", "devices", "pass", "--device", "iPad",
                                                        "--device", "iPhone", "--", "run"]}}, {}),
             "an option with no value": ({"ios": {"command": [*QK, *PHONE, "--device"]}}, {}),
             "no lanes": ({}, {}),

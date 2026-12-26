@@ -51,11 +51,11 @@ HOST_FAULTS = []
 # Each (results) -> {"passed", "failed", "skipped", "unmeasured"}, the tests in the per-device results a plugin keeps at
 # any depth of a run's results folder, or None when those hold none; an expected failure counts as passed. The files'
 # layout is the plugin's alone, and qk run counts from them what no lane-result record states (kept_counts). The Apple
-# plugin reads what qk simulator-tests and qk results keep leave (vocaro/queuekeeper#648).
+# plugin reads what qk apple simulator-tests and qk apple results keep leave (vocaro/queuekeeper#648).
 KEPT_COUNTS = []
 # Each (pattern, read): a compiled pattern of a line a plugin's runner prints that states one run's totals, and
 # read(match) -> {"passed", "failed", "skipped", "unmeasured"}, an expected failure counted as passed. Where a log
-# holds such lines, their sum is its count (log_totals). The Apple plugin reads qk results keep's.
+# holds such lines, their sum is its count (log_totals). The Apple plugin reads qk apple results keep's.
 LOG_TOTALS = []
 # Each (results, log, began, ended) -> what shows that a lane's failed run failed only because a device's system
 # process crashed, or None: {"words", "process", "device", "deviceKind", "report", "captured", "tests"}, device being
@@ -579,14 +579,14 @@ class TestReader:
         return None
 
 
-# Each a TestReader. The Apple plugin reads Swift's tests, and the commands of swift, xcodebuild, qk xctest and
-# qk simulator-tests.
+# Each a TestReader. The Apple plugin reads Swift's tests, and the commands of swift, xcodebuild, qk apple xctest
+# and qk apple simulator-tests.
 TEST_READERS = []
 
 # Each (lane) -> a Reruns for a lane, a lane's settings in queuekeeper.json, whose command runs tests the plugin reads,
 # or None. The merge queue then reruns a failed run's tests alone before a bisect, as it does a qk unittest lane's, and
 # records one that passes alone as a flake (vocaro/queuekeeper#109). The Unity plugin reads a qk unity test lane's, and
-# the Apple plugin a qk simulator-tests lane's (vocaro/queuekeeper#2). The lane may not have been checked yet: one it
+# the Apple plugin a qk apple simulator-tests lane's (vocaro/queuekeeper#2). The lane may not have been checked yet: one it
 # cannot read gives None.
 RERUNS = []
 
@@ -633,7 +633,7 @@ COMMAND_HEADINGS = {}
 # word after the command. The docs check reads them (docs.check).
 GROUPS = {}
 # The words that start each command of a plugin's that runs tests or other heavy work itself, as a lane's command
-# does, such as ("xctest",) or ("unity", "test"). Started outside an admission, such a command is admitted and placed
+# does, such as ("apple", "xctest") or ("unity", "test"). Started outside an admission, such a command is admitted and placed
 # as `qk admit -- COMMAND` would be (cli.bare_runner).
 RUNNERS = set()
 # name -> (help, add_arguments(parser), execute(root, args, config), whether it reads the project's configuration):
