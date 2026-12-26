@@ -398,6 +398,33 @@ class RemoteQueuePlaceTests(RemoteCase):
         self.assertEqual(self.places_there(), [])
         self.assertFalse((resources.slot_directory() / resources.QUEUE).exists())
 
+    def test_a_lane_whole_host_by_its_width_takes_a_place_on_the_farm_mac_and_runs_there_once_its_slots_drain(self):
+        """A lane that declares a width reaching every slot of a Mac is a whole-host lane there, and a "wholeHost" lane's
+        place is its place too (vocaro/queuekeeper#690). Until then it held none, and work that arrived after a gate
+        that waited was admitted on the other Mac ahead of it."""
+        self.quick_places()
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        del settings["lanes"]["suites"]["wholeHost"]
+        # Wider than any Mac's slots, whatever the limits of the Mac that runs this test.
+        settings["lanes"]["suites"]["width"] = 64
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings, indent=2))
+        seen = {}
+        with contextlib.ExitStack() as here, contextlib.ExitStack() as there:
+            here.enter_context(self.busy_here())
+            there.enter_context(self.busy_mac(kind=None))
+            def release():
+                seen["places"] = self.places_there()
+                there.close()
+            status, output = self.waits_there("suites", "holds a place in fake's queue while it waits", release)
+        self.assertEqual(status, 0, output)
+        [place] = seen["places"]
+        self.assertEqual((place["wholeHost"], place["heldFor"]), (True, offload_host.mac_name()))
+        # The run sent there was admitted past its own place, and left none behind.
+        self.assertNotIn("kept for a whole-host lane queued ahead", output.split("holds a place in fake's queue")[1])
+        receipt = json.loads((self.project / ".build/queuekeeper/remote/suites/source.json").read_text())
+        self.assertEqual(receipt["ranOn"], "fake")
+        self.assertEqual(self.places_there(), [])
+
     def test_a_waiting_lane_admitted_here_gives_up_its_place_on_the_farm_mac_before_it_runs(self):
         self.quick_places()
         seen = {}

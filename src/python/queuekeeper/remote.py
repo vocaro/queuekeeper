@@ -4256,7 +4256,8 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
                     whole_host=bool(settings.get("wholeHost")), exclusive=settings.get("resource") == "exclusive",
                     screen=unlocked_screen(config.get("lanes", {}), lane), queue_gate=queue_gate, fallback=fallback,
                     exclude=exclude if queue_gate else None, hosts=hosts, **lane_needs(config.get("lanes", {}), lane))
-    if offered.whole_host: offered.checkout_root = root
+    # A lane that may take a place on another Mac names the project whose checkouts go with it (places_for).
+    if offered.whole_host or offered.width: offered.checkout_root = root
     if toolchains.required(config, offered.labels):
         offered.toolchain_check = lambda host: toolchain_refusal(host, config, offered.labels)
     return offered
@@ -4500,8 +4501,10 @@ class Offer:
         self.started = resources.request_started()
         self.name, self.instead, self.send, self.refused = name, instead, send, refused
         self.whole_host, self.exclusive, self.screen = whole_host, exclusive, screen
-        # The guaranteed slots a lane that declares a width needs free (spare), or 0.
-        self.width = width
+        # The guaranteed slots a lane that declares a width needs free (spare), or 0, and every slot of each other Mac
+        # (its slotsMax) as its capacity was last read: the lane is a whole-host lane where its width reaches them
+        # (whole_on).
+        self.width, self.slots_there = width, {}
         self.environment, self.guest_gui = environment, guest_gui
         # Whether the work is a model run and the labels it needs, by which a Mac's settings may decline it (unfit),
         # and why each Mac that declines it does: such a Mac is passed over, and holds no place for the work.
@@ -4562,6 +4565,16 @@ class Offer:
     def offer(self, host):
         self.host = not_paused(host)
         return self.send(host, self.sents.setdefault(host, {}))
+
+    def whole_on(self, host):
+        """Whether the work is a whole-host lane on host, another Mac: it says "wholeHost", or it declares a width that
+        reaches every slot of that Mac, which its admission makes one (resources.Admission._widen), as placement
+        judges it (spare). Each Mac sets its own slots, so one lane is a whole-host lane on a small Mac and a wide one
+        on a larger. A Mac whose capacity no offer has read yet is not known to be one (vocaro/queuekeeper#690)."""
+        if self.whole_host: return True
+        slots = self.slots_there.get(host)
+        # A width of 1 is ordinary work on any Mac, as admission has it.
+        return self.width >= 2 and not self.exclusive and type(slots) is int and self.width >= slots
 
     def room(self, reading, mac):
         """Why mac, read as reading, has no spare capacity for the work now, or None while it has: the one test of
@@ -4626,6 +4639,7 @@ class Offer:
                     if not (self.choosing or self.several() or skip_busy or self.toolchain_check): return self.offer(host)
                     kept = self.sents.get(host, {})
                     reading = capacity_there(host, **({"started": kept["requestStarted"]} if "requestStarted" in kept else {}))
+                    self.slots_there[host] = reading.get("slotsMax")
                     reason = self.room(reading, self.called(host))
                     if self.toolchain_check and not isinstance(reason, Unfit):
                         failure = self.toolchain_check(host)
@@ -4894,10 +4908,17 @@ class Places:
 
     A lane that needs an unlocked screen (screen) has a holder on each Mac too, which keeps the place only while
     that Mac's screen reads unlocked and says each change (vocaro/queuekeeper#214): a locked Mac cannot run the
-    lane, and a place there would keep its guaranteed slots from work it can run."""
+    lane, and a place there would keep its guaranteed slots from work it can run.
 
-    def __init__(self, name, identity, label, started, hosts, every=None, screen=False, checkout_pool=None):
+    A lane that is a whole-host lane by its width is one only on a Mac whose slots the width reaches (whole, which
+    says so of a Mac by its SSH destination; Offer.whole_on). It has its place on each such Mac, from the keeper's
+    turn after the Mac's capacity was first read, and gives it up on a Mac whose slots outgrow its width: a wide
+    lane's admission there keeps only the slots of its width, and a whole-host place would keep them all
+    (vocaro/queuekeeper#690)."""
+
+    def __init__(self, name, identity, label, started, hosts, every=None, screen=False, checkout_pool=None, whole=None):
         self.name, self.identity, self.started, self.hosts = name, identity, started, tuple(hosts)
+        self.whole = whole
         self.screen = bool(screen)
         self.checkout_pool = checkout_pool
         self.label = f"{label} (waiting, sent by {offload_host.mac_name()})"
@@ -4937,7 +4958,10 @@ class Places:
                     resting = farm.resting()
                     for host in self.hosts:
                         if host in resting: self._drop(host, f"while {resting[host]}, and takes it again once resumed")
-                        elif host not in self.skipped: self._renew(host)
+                        elif host in self.skipped: continue
+                        elif self.whole is not None and not self.whole(host):
+                            self._drop(host, "now that its width no longer reaches every slot of that Mac")
+                        else: self._renew(host)
                 if self.ended.wait(self.every): return
         self._release()
 
@@ -5061,18 +5085,30 @@ class Places:
         finally: self.unplaced = lambda: True
 
 
-def places_for(offered, once):
+def places_for(offered, once, hosts=None):
     """The Places a waiting offer is to hold on the other Macs, or None: for a whole-host lane that waits here for
-    whichever Mac admits it first. A lane that needs an unlocked screen has its place on a Mac only while that Mac's
-    screen reads unlocked (vocaro/queuekeeper#214). Not for exclusive work, which holds every later request back
-    where it queues and has its own bound (exclusive_offers); nor foreground work, whose foreground queue must
-    first make it eligible; nor work asked once (--if-free); nor work whose label this Mac's admission did not give."""
+    whichever Mac admits it first. A lane is one on every Mac when it says "wholeHost", and on each Mac whose slots
+    its declared width reaches (Offer.whole_on): it has its place on those Macs only, and none, so far, while no
+    Mac read is one, which a caller that waits asks again after each offer. Until vocaro/queuekeeper#690 a lane that
+    was a whole-host lane by its width alone took no place. A lane that needs an unlocked screen has its place on a
+    Mac only while that Mac's screen reads unlocked (vocaro/queuekeeper#214). Not for exclusive work, which holds
+    every later request back where it queues and has its own bound (exclusive_offers); nor foreground work, whose
+    foreground queue must first make it eligible; nor work asked once (--if-free); nor work whose label this Mac's
+    admission did not give. With hosts, the Macs to hold them on, in place of those the offer asks now, for a
+    caller that itself leaves out, each time it holds the places, a Mac that declines the lane (wait_beside): such
+    a Mac has its place again once it takes the lane.
+
+    Once the lane has a place on some Mac, a full Mac is sent nothing (overflow's skip_busy), also one where the
+    lane is only wide and has no place: that Mac is read every PLACED_WAIT seconds at most and offered the lane
+    when the reading shows room for its width, as placement offers every wide lane. Before, when it came first in
+    the farm, it was offered the lane to queue for FREE_WAIT at each offer, OVERFLOW_WAIT_MAX apart at most."""
     place, label = getattr(offered, "place", None), getattr(offered, "label", None)
-    if (once or place is None or not label or not offered.whole_host or offered.exclusive
-            or getattr(offered, "foreground", False)): return None
+    if once or place is None or not label or offered.exclusive or getattr(offered, "foreground", False): return None
+    whole = None if offered.whole_host else getattr(offered, "whole_on", lambda host: False)
     # No place on a Mac whose settings decline the lane (Offer.unfit): it would keep slots for work it never runs.
-    hosts = tuple(host for host in offered.hosts or () if host not in getattr(offered, "unfit", {}))
-    if not hosts: return None
+    if hosts is None: hosts = [host for host in offered.hosts or () if host not in getattr(offered, "unfit", {})]
+    hosts = tuple(hosts)
+    if not hosts or (whole is not None and not any(whole(host) for host in hosts)): return None
     pool = None
     if root := getattr(offered, "checkout_root", None):
         # A local-only project may have no Git checkout; a place must only be taken for
@@ -5080,7 +5116,7 @@ def places_for(offered, once):
         try: pool = {"project": checkout_name(root), "count": CHECKOUTS}
         except (OSError, RuntimeError): return None
     return Places(offered.name, place.identity, label, place.started, hosts, screen=offered.screen,
-                  checkout_pool=pool)
+                  checkout_pool=pool, whole=whole)
 
 
 def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OVERFLOW_TIMEOUT, *, queue_gate=False):
@@ -5150,6 +5186,8 @@ def wait_beside(offered, admit, timeout, companion, release):
             blocked = None if release.is_file() else companion
             offered.hosts = tuple(host for host in hosts if host != blocked)
             offered.choosing = home and blocked != HERE
+            # A lane that is a whole-host lane by its width has its places once a Mac was read to be one for it.
+            if places is None and hosts: places = places_for(offered, once=False, hosts=hosts)
             if places is not None:
                 places.hold({blocked, *offered.unreached(), *offered.unfit})
             reason = "the other half is still using the only eligible Mac"

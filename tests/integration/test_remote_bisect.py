@@ -327,6 +327,34 @@ class RemoteBisectTests(RemoteCase):
         self.assertFalse(released.exists())
 
     @without_toolkit
+    def test_a_bisect_half_whole_host_by_its_width_takes_its_place_once_the_other_mac_was_read(self):
+        """A lane that is a whole-host lane by its width is one on a Mac only once that Mac's capacity was read, which
+        the wait's first offer does: its place comes then, not as the wait begins (vocaro/queuekeeper#690)."""
+        released = self.project.parent / "older-finished"
+        released.touch()
+        settings = {"lanes": {"gate": {"command": ["true"], "resource": "heavy", "width": 8}}}
+        offer = remote.lane_offer(self.project, settings, "gate", [], None, True, True, None, ("fake",), strict=True)
+        offer.place, offer.label = resources.Place(), "gate"
+        held = []
+
+        def attempt(**_options):
+            if offer.slots_there: return 0
+            # The Mac reads full, with seven slots in all: the lane, eight wide, is a whole-host lane there.
+            offer.slots_there["fake"] = 7
+            raise remote.Busy("every guaranteed slot is busy")
+
+        with patch.object(offer, "attempt", side_effect=attempt) as attempted, patch.object(remote.time, "sleep"), \
+                patch.object(remote.Places, "hold", autospec=True, side_effect=lambda places, skip: held.append(
+                    (places.hosts, places.whole("fake"), len(attempted.call_args_list)))), \
+                patch.object(remote.Places, "leave") as left, contextlib.redirect_stderr(StringIO()):
+            status = remote.wait_beside(offer, lambda _: self.fail("admitted here beside the older half"), 5400,
+                                        remote.HERE, released)
+        self.assertEqual(status, 0)
+        # No place before the Mac was read, and one on it from the next turn of the wait.
+        self.assertEqual(held, [(("fake",), True, 1)])
+        left.assert_called_once()
+
+    @without_toolkit
     def test_a_bisect_stays_serial_when_there_is_no_other_mac(self):
         released = self.project.parent / "older-finished"
         for companion, here, hosts in ((remote.HERE, False, ()), (remote.HERE, True, ()),
