@@ -7502,38 +7502,42 @@ In Claude Code and the Claude desktop app's Code tab, a pane beside the chat sho
 without leaving the session: the queue's verdict and when it should clear, what needs attention,
 this session's own entries with each one's place in line and when it may land, the round being
 tested, and the line of entries waiting. It draws the dashboard's data and makes no model calls. If
-you have the `claude` command, install it once for your user. `qk agents pane setup` does it, on
-releases newer than v2.0.0 and on `main`:
+you have the `claude` command, turn its feature on and install it once for your user, on releases newer
+than v2.0.0 and on `main`:
 
 ```sh
-qk agents pane setup
+qk features enable claude-pane
+qk claude-pane setup
 ```
+
+It does not need the dashboard. Until you turn `claude-pane` on or off yourself, it is on whenever the
+dashboard is.
 
 This prepares the current pinned copy and installs the pane from its moving link, or from the
 release checkout when Queuekeeper is installed at a release tag. A Homebrew install has a moving link
 too, so the pane follows `brew upgrade`. Run it again to move a marketplace
-previously added from the shared checkout. `qk agents pane check` and `qk agents check` say whether it
-is installed, enabled, and which copy it reads. If `claude` is absent, these commands say so and
-change nothing. `qk agents pane remove` uses a user-level receipt to undo only setup's additions,
+previously added from another folder. `qk claude-pane check` says whether it is installed, enabled, and
+which copy it reads. If `claude` is absent, these commands say so and
+change nothing. `qk claude-pane remove` uses a user-level receipt to undo only setup's additions,
 restoring an earlier local marketplace and disabled state. It keeps plugin data and refuses to
 undo a marketplace someone changed afterwards. Project-level `qk agents remove` leaves this shared
 user installation alone. A failed or interrupted Claude command leaves its intent in the receipt;
 removal refuses unconfirmed ownership and keeps the data for review. Setup retries a failed step
 only when the inventory still shows that step did not happen.
 
-On v2.0.0, which has no `pane setup`, or as a manual fallback, add the pane by hand. If your
+On v2.0.0, which has no `claude-pane`, or as a manual fallback, add the pane by hand. If your
 installed `qk` follows Queuekeeper's `main`, run it once to prepare the current copy, then install the pane from the link that follows that copy:
 
 ```sh
-claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane
+claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-claude-pane/claude-pane
 claude plugin install queuekeeper@queuekeeper
 ```
 
 If you already added the marketplace from the shared checkout, run the add command above to point
 it at the current copy. Claude Code reads this local marketplace's plugin files at session start,
 so new sessions use the files the link then points to. If your Queuekeeper checkout is at a release
-tag, use `~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane` as the marketplace path
-to keep the pane on that release too.
+tag, use that folder in `~/Development/queuekeeper` as the marketplace path to keep the pane on that
+release too; in v2.0.0 it is `plugins/visibility-dashboard/claude-pane`.
 
 Run `/queue` to open it. It never opens by itself; a session that reopens keeps it open where it was
 open. In the desktop app it opens in the side panel, which you can dock above, below or beside the
@@ -7556,8 +7560,8 @@ conversation.
 - **Waiting** lists the entries waiting, one line each in the order they are taken, with this
   session's marked "yours"; past six, the rest are counted.
 - In a terminal the pane draws the same sections as text, since a terminal draws no pictures.
-- It runs `qk dashboard pane` every 10 seconds, which needs the dashboard feature on but not
-  its server: the pane is the same whether or not the dashboard is open. It reads nothing while
+- It runs `qk claude-pane read` every 10 seconds, which needs the `claude-pane` feature on and nothing
+  of the dashboard's: the pane is the same whether or not the dashboard is on or open. It reads nothing while
   closed.
 - It finds a repository by the name of its main checkout's folder, as the dashboard names it, so it
   can show the wrong one where two repositories' folders have the same name.
@@ -7565,15 +7569,17 @@ conversation.
 ### The Codex pane
 
 Codex Desktop can open Queuekeeper as a tab beside the chat. The pane is in Queuekeeper's `main` and
-in releases newer than v2.0.0, not in v2.0.0. With the dashboard feature enabled and `qk` installed
-locally, add and install the plugin from your Queuekeeper checkout:
+in releases newer than v2.0.0, not in v2.0.0. With `qk` installed locally, turn the feature on, then
+add and install the plugin from your Queuekeeper checkout. It does not need the dashboard, and until you
+turn `codex-pane` on or off yourself, it is on whenever the dashboard is:
 
 ```sh
-codex plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/codex-pane
+qk features enable codex-pane
+codex plugin marketplace add ~/Development/queuekeeper/plugins/visibility-codex-pane/codex-pane
 codex plugin add queuekeeper-pane@queuekeeper
 ```
 
-For a Homebrew install, use `"$(brew --prefix queuekeeper)/libexec/plugins/visibility-dashboard/codex-pane"`
+For a Homebrew install, use `"$(brew --prefix queuekeeper)/libexec/plugins/visibility-codex-pane/codex-pane"`
 as the folder.
 
 Otherwise use the checkout's own folder, not the `current` link of the pinned copies: Codex records the folder

@@ -84,7 +84,9 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/docs.py` | The docs check |
 | `plugins/` | Separately packaged platform and visibility plugins |
 | `plugins/mac-desktop/src/queuekeeper_mac_desktop/readiness.py` | Whether a Mac is ready for foreground work started over SSH, judged on that Mac ([foreground internals](#foreground-internals)) |
-| `plugins/visibility-dashboard/src/queuekeeper_dashboard/` | The dashboard: `sources.py` reads for the panels, `now.py` and `flow.py` decide what the Now tab and the flow maps show, and the page only draws ([Python decides](#python-decides-the-page-draws)) |
+| `plugins/visibility-dashboard/src/queuekeeper_dashboard/` | The web dashboard: its panels, its server and its page, which only draws ([Python decides](#python-decides-the-page-draws)) |
+| `plugins/sections/src/queuekeeper_sections/` | What every dashboard shows: `sources.py` reads, `now.py` and `flow.py` decide what the Now tab, the panes and the flow maps show, and `panes.py` gives a pane its reading |
+| `plugins/visibility-claude-pane/`, `plugins/visibility-codex-pane/` | The panes beside a Claude and a Codex conversation, each a feature with the plugin its app installs |
 | `queuekeeper-workspace.json` | Which plugins a checkout is composed of |
 | `tests/` | Component suites, `integration/`, architecture checks and `test_support/` fixtures |
 | `tools/` | Install script, screenshot script and other one-off tools |
@@ -4749,7 +4751,10 @@ The [user guide](user_guide.md#watch-the-queue) covers using them.
 - **A feature reads the core through [views](#views-the-one-way-a-ui-reads-the-core)**. To act on an
   event as it is written, it adds a hook to `plugins.AFTER_EVENT`.
 - **A feature never imports another feature**, and the core imports none of them. Architecture tests
-  enforce both.
+  enforce both. What several features need is a library of its own, which each names in `REQUIRES` and in the
+  workspace's `requires`: `queuekeeper_sections` holds what the web dashboard, the Claude pane and the Codex pane
+  all show. A library has `"library": "visibility"` in the workspace, no switch and no command, and is held to the
+  views as a feature is.
 - **A feature that is off is not imported by `qk`** and adds no command or hook. One that fails to
   load is reported and left out.
 
@@ -4836,7 +4841,9 @@ qk features disable watch
 The choice belongs to the account on this Mac, not to a project: it is in `visibility.json` beside the
 admission log, and `QUEUEKEEPER_VISIBILITY=off` turns every feature off for the commands that see it.
 A feature can keep its own settings in the same file, under its name (`visibility.settings`,
-`visibility.update`). While a feature is off, `qk` does not import it, its commands do not exist and
+`visibility.update`). A feature split from another sets `FOLLOWS = "OTHER"` in its package: until the owner turns it
+on or off, it is as `OTHER` is, so that the split turns nothing off. `qk` reads that from the source, as it does the
+docstring. While a feature is off, `qk` does not import it, its commands do not exist and
 its hooks do not run. (`qk docs check` imports every feature, in a process of its own, to learn the
 commands a document may name.) A name that is on in the file but not installed is ignored, and a file
 that cannot be read turns nothing on.
@@ -4887,7 +4894,7 @@ requires the password for every request; it does not by itself change the addres
 
 #### The dashboard's readings
 
-`queuekeeper_dashboard/sources.py` alone owns the readings of the Macs, devices and doctor: their cache, its
+`queuekeeper_sections/sources.py` alone owns the readings of the Macs, devices and doctor: their cache, its
 locks and the threads that refresh it. A panel is given a source and may ask it three things: `fleet()` (the
 last Macs' and devices' reading, all of one moment), `findings(repository)` and `unasked`. `sources.LIVE` is
 the server's, so one reading serves every panel and every request: a Macs' reading serves for `FRESH` (10 s),
@@ -4895,6 +4902,9 @@ doctor's findings for `DOCTORED` (60 s), and a request never waits for a new one
 last one, with why. `sources.Saved` holds what `views.kept` gave, for one answer of `qk dashboard now` or a
 conversation pane; it starts no reading and shares nothing with `LIVE`. A panel's `data`, `everywhere` and
 `summary` take the source, `LIVE` when none is given.
+
+The Now tab's answer is `queuekeeper_sections/queue.py`'s, which the panes read too; the panel adds a line from each of
+the page's panels, where a pane has the Macs' alone (`overview.macs_line`).
 
 Queue and Farm never load each other. What both draw, the flow map, comes from `flow.py`, which takes the
 queue view's `testing` and `pending` as given: `flow.part` for Farm's one repository, the Queue answer for its
@@ -4911,14 +4921,14 @@ Three kinds of optional component are under `plugins/`, and they are switched on
 
 | | Project plugin | Visibility feature | MCP server |
 |---|---|---|---|
-| Examples | Apple, Android, Unity | watch, notify, dashboard | `queuekeeper-mcp` |
+| Examples | Apple, Android, Unity | watch, notify, dashboard, claude-pane, codex-pane | `queuekeeper-mcp` |
 | Switched on by | `plugins` in the project's `queuekeeper.json` | `qk features enable`, for one account on one Mac | Registering it with an MCP client |
 | Loaded into | `qk`, for that project's commands | `qk`, for every project's commands of that account | A process of its own, which the client starts |
 | Imports the core | Yes | Views, and the few exceptions above | No: it runs `qk` with `--json` |
 | If it fails to load | The command does not start | It is left out and the command runs | The client reports it; `qk` is unaffected |
 
 The `qk` commands that the MCP server runs load the features that are on, as any other does. The
-Codex pane's MCP server, `qk dashboard codex-mcp`, is part of the dashboard feature, not this one.
+Codex pane's MCP server, `qk codex-pane serve`, is the `codex-pane` feature's, not this one.
 
 ### Python decides, the page draws
 
@@ -4955,9 +4965,10 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
   `queuekeeper_mcp`) imports `queuekeeper.views` and no other core module, except the version, its own
   `queuekeeper.visibility` settings, the plugin hooks it registers in (`plugins.COMMANDS`,
   `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`), and `queuekeeper.restartable`, by which the dashboard's server
-  restarts itself when its checkout moves, which reads nothing of the queue. `test_a_ui_reads_the_core_through_its_views_alone` in
+  restarts itself when its checkout moves, `queuekeeper.installed`, which gives the lasting path of a UI's own files, and
+  `queuekeeper.forwarding` for a moved module. None of the three reads the queue. `test_a_ui_reads_the_core_through_its_views_alone` in
   `tests/architecture/test_queuekeeper_imports.py` refuses anything else, with no exceptions left. It takes the
-  list from `queuekeeper-workspace.json`: each component with a `visibility` or `interface` role.
+  list from `queuekeeper-workspace.json`: each component with a `visibility`, `interface` or `library` role.
 - **A UI in another process** reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane
   and the MCP server do.
 - **The dashboard** reads the Macs and devices ([`sources`](#the-dashboards-readings)) through `views.fleet`, which keeps what it read for every process
@@ -5030,9 +5041,9 @@ including missing history, without dashboard presentation fields. The chosen per
 ### The Now tab's sections
 
 The Now tab's verdict, Needs attention and Queue sections are data, so that a second UI can draw
-the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which words and order, and
+the same ones. `queuekeeper_sections/now.py` decides what they show, in which words and order, and
 how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
-`QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-dashboard/claude-pane/README.md)
+`QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-claude-pane/claude-pane/README.md)
 draws them too, with a picture of the line of waiting entries. The Queues picture and the Farm tab's Flow map are not
 sections; the page draws them, the Queues picture from the answer's `tower` (`queue.tower`) and the Flow map from the Farm answer's `flow` (`flow.model`).
 
@@ -5044,7 +5055,7 @@ stays the whole queue's. The rest of the answer is the panel's own and may chang
 
 With no server running, `qk dashboard now --json` prints `{"sections": [...], "repositories": [...]}`
 with the same sections for this project, `--repository NAME`'s or with `--all` every repository's,
-and takes `--session ID`; `repositories` is `/api/repositories`'s list (`home.listing`). It reads the
+and takes `--session ID`; `repositories` is `/api/repositories`'s list (`overview.listing`). It reads the
 queue's snapshot and journal, and the Macs', devices' and doctor's readings as `queuekeeper.readings`
 keeps them on disk, in admission's folder (`readings.json`), for every process. It reads none of those
 itself: `readings.ask` starts `readings.refresh` in a process of its own when the Macs' are over
@@ -5054,13 +5065,17 @@ theirs there too (`store_fleet`, `store_doctor`). Before any is kept the Macs' a
 `unknown`. It exits 2 when the queue cannot be read, or `--repository` names none the dashboard
 shows.
 
-Both conversation panes use `command.pane` and `pane_sections` for a single snapshot, the notice
-fold, the round summary and the waiting list. Claude calls `qk dashboard pane`; the Codex plugin
-starts `qk dashboard codex-mcp`, a local stdio server that advertises a thread entry point and serves
+Both conversation panes use `panes.pane` and `pane_sections` for a single snapshot, the notice
+fold, the round summary and the waiting list. Claude calls `qk claude-pane read`; the Codex plugin
+starts `qk codex-pane serve`, a local stdio server that advertises a thread entry point and serves
 the HTML in `static/codex-pane.html`. The Codex pane asks the MCP Apps bridge for fresh readings
 while visible. It shows the selected queue's verdict and its reason, with queue-wide gate progress
 and entries scoped to the chat. The server uses the host's thread ID when present, then an explicit
 chat link. Without either it returns the verdict, current round, and general queue notices. Both panes read locally without the web server.
+
+Until 2027-03-26, panes installed before they were features of their own keep working: `qk dashboard pane` and
+`qk dashboard codex-mcp` answer through the feature's command (`command.MOVED`), and the plugins' old folders under
+`plugins/visibility-dashboard/` are links to the new ones.
 
 For isolated work, `GateWatch` records the request and dispatch before delivery. The receiver survey
 includes the same opaque dispatch, validated like an attempt ID. `views.gate_environment` matches
@@ -5115,8 +5130,8 @@ The Claude pane is a Claude Code plugin whose hooks module is drawn by Claude. T
 `tests/visibility/test_claude_pane.py` checks only its manifests, and its own tests are run by hand after a change:
 
 ```sh
-python3 scripts/qk admit -- claude plugin validate plugins/visibility-dashboard/claude-pane
-python3 scripts/qk admit -- claude plugin test plugins/visibility-dashboard/claude-pane
+python3 scripts/qk admit -- claude plugin validate plugins/visibility-claude-pane/claude-pane
+python3 scripts/qk admit -- claude plugin test plugins/visibility-claude-pane/claude-pane
 ```
 
 Claude writes `.claude-plugin/types/` and, where there is none, `tsconfig.json` beside a plugin it loads from a

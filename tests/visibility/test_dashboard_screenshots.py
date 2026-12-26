@@ -16,7 +16,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import views
-from queuekeeper_dashboard import flow as flows, panels
+from queuekeeper_dashboard import panels
+from queuekeeper_sections import flow as flows, queue
 from test_support import dashboard as test_dashboard
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/dashboard-screenshots.py"
@@ -80,7 +81,6 @@ class MadeUpData(test_dashboard.Fixture):
         self.assertEqual(set(self.script.raw_logs({})), set(panels.load("logs").facts(self.one, {})))
 
     def test_an_entry_and_a_gate_have_only_fields_the_queue_panel_shows(self):
-        queue = panels.load("queue")
         shown = {*queue.ENTRY, "log", "commits", "flakes", "ungated", "by", "session", "landing", "place"}
         for found in [*self.script.WAITING, *self.script.RECENT]: self.assertLessEqual(set(found), shown)
         landing = views.landing({"low": 1, "high": 2, "rounds": 1, "basis": []}, 0)

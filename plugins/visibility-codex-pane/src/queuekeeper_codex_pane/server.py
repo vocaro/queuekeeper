@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from uuid import UUID
 
-from .command import pane
+from queuekeeper_sections.panes import pane
 
 URI = "ui://queuekeeper/queue.html"
 MIME = "text/html;profile=mcp-app"

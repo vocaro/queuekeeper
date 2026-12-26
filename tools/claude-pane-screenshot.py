@@ -8,7 +8,7 @@ assets/claude-pane-light.png in the light one.
 The pane's data and drawing are its own: the README's made-up projects (tools/dashboard-screenshots.py, whose
 fixtures this loads) are answered as the dashboard's server answers the pane, every repository of SHOWN at once and
 the entries of the Claude session two of lumen-ios's entries came from, and the pane's own code
-(plugins/visibility-dashboard/claude-pane) draws them in `claude plugin test`, which hands back the tree it drew
+(plugins/visibility-claude-pane/claude-pane) draws them in `claude plugin test`, which hands back the tree it drew
 for the desktop app. No Claude app runs here, so the tree's elements are painted by this script, in the desktop
 app's manner: a Box with a round border is a rounded frame in its color, a Text in its tone, a Select a menu
 button, an Svg the picture the pane drew. The frame is a side panel headed with the pane's title.
@@ -33,7 +33,7 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CHECKOUT / "src/python"))
 from queuekeeper.remote import DISPATCHER  # noqa: E402
-PANE = CHECKOUT / "plugins/visibility-dashboard/claude-pane"
+PANE = CHECKOUT / "plugins/visibility-claude-pane/claude-pane"
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 PANEL, SCALE = 400, 2
 SHOWN = ("lumen-ios", "harbor-mac")
@@ -59,7 +59,7 @@ test('picture', async ($, on) => {
   on('command.register', () => ({ value: { command: 'queue' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  // Answer qk dashboard pane with the same presentation as the live panes.
+  // Answer qk claude-pane read with the same presentation as the live panes.
   on('process.run', (_, e: any) => ({ value: { exitCode: e.argv[0] === 'qk' ? 0 : 128, isStdoutTruncated: false, isStderrTruncated: false, stderr: '',
     stdout: e.argv[0] === 'qk' ? JSON.stringify(answers.reading) : '' } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -80,7 +80,7 @@ def answers():
     # session's, testing a batch with a round ahead of it, and harbor-mac, idle. The menu still lists all four.
     shown = {name: found for name, found in fixtures["MADE_UP"].items() if name in SHOWN}
     app, session = fixtures["App"](data=shown), fixtures["SESSION"]
-    from queuekeeper_dashboard.command import pane_sections
+    from queuekeeper_sections.panes import pane_sections
 
     now = fixtures["NOW"]
     reading = pane_sections(app.answer("/all/panel/queue", {})["sections"],

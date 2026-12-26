@@ -29,9 +29,9 @@ async function sessionId($: EngineInterface): Promise<string> {
 }
 
 async function command($: EngineInterface, scope: string, session: string): Promise<Reading> {
-  const ran = await $.process.run(['qk', 'dashboard', 'pane', '--session', session, ...(scope ? ['--scope', scope] : [])])
+  const ran = await $.process.run(['qk', 'claude-pane', 'read', '--session', session, ...(scope ? ['--scope', scope] : [])])
   if (ran.exitCode === 0) return JSON.parse(ran.stdout) as Reading
-  throw new Error(ran.stderr.trim().split('\n').pop()?.slice(0, 200) || 'qk dashboard pane failed')
+  throw new Error(ran.stderr.trim().split('\n').pop()?.slice(0, 200) || 'qk claude-pane read failed')
 }
 
 async function refresh($: EngineInterface): Promise<void> {

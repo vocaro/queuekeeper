@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "queuekeeper-visibility-claude-pane"
+version = "2.0.0"
+requires-python = ">=3.14"
+dependencies = ["queuekeeper==2.0.0", "queuekeeper-sections==2.0.0"]
+
+[project.entry-points."queuekeeper.visibility"]
+claude-pane = "queuekeeper_claude_pane"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["queuekeeper_claude_pane*"]

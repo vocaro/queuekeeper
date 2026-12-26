@@ -8,9 +8,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper_dashboard import codex_pane, command
+from queuekeeper_codex_pane import server as codex_pane
+from queuekeeper_sections import panes
 
-USES = ("queuekeeper_dashboard",)
+USES = ("queuekeeper_codex_pane",)
 
 MINE = "01a26380-d426-7762-bb55-c6e1d512c39d"
 OTHER = "01a26380-d426-7762-bb55-c6e1d512c39e"
@@ -57,9 +58,9 @@ class CodexPane(unittest.TestCase):
         all_rows = [other, entry(2, OTHER), mine, *[entry(index, OTHER) for index in range(4, 9)]]
         def sections(rows):
             return [{"kind": "lists", "brief": "1 waiting", "groups": [{"id": "next", "rows": rows}]}]
-        desktop = command.pane_sections(sections(all_rows), sections([mine]), MINE, own_only=True)
-        claude = command.pane_sections(sections(all_rows), sections([mine]), MINE)
-        unbound = command.pane_sections(sections(all_rows), [], "", own_only=True)
+        desktop = panes.pane_sections(sections(all_rows), sections([mine]), MINE, own_only=True)
+        claude = panes.pane_sections(sections(all_rows), sections([mine]), MINE)
+        unbound = panes.pane_sections(sections(all_rows), [], "", own_only=True)
         self.assertEqual(desktop["waiting"], [{**mine, "yours": True, "linePlace": 3}])
         self.assertEqual(desktop["mine"], [{**mine, "paneFacts": ["number 3 in line"]}])
         self.assertEqual(unbound["waiting"], [])
@@ -69,19 +70,19 @@ class CodexPane(unittest.TestCase):
     def test_the_verdict_keeps_the_reason_apart_from_the_queue_activity(self):
         verdict = {"kind": "verdict", "label": "Stuck", "level": "danger",
                    "text": "iPad can't be reached.", "summary": "Testing 1 entry."}
-        pane = command.pane_sections([verdict], [], MINE, own_only=True)
+        pane = panes.pane_sections([verdict], [], MINE, own_only=True)
         self.assertEqual(pane["verdictReason"], "iPad can't be reached.")
         self.assertEqual(pane["verdict"]["summary"], "Testing 1 entry.")
-        self.assertIsNone(command.pane_sections([{**verdict, "level": "ok"}], [], MINE)["verdictReason"])
+        self.assertIsNone(panes.pane_sections([{**verdict, "level": "ok"}], [], MINE)["verdictReason"])
 
     def test_only_a_matching_chat_and_repository_receive_the_guest_reference(self):
         def sections(name):
             gate = {"repository": name, "id": "batch", "facts": ["gate"], "environment": {"text": "VM reader #beef"}}
             return [{"kind": "lists", "groups": [{"id": "testing", "gates": [gate]}]}]
         for scope in ("reader", "other"):
-            pane = command.pane_sections(sections("reader"), sections(scope), MINE, own_only=True)
+            pane = panes.pane_sections(sections("reader"), sections(scope), MINE, own_only=True)
             self.assertEqual("VM reader #beef" in json.dumps(pane), scope == "reader")
-        self.assertNotIn("#beef", json.dumps(command.pane_sections(sections("reader"), [], "", own_only=True)))
+        self.assertNotIn("#beef", json.dumps(panes.pane_sections(sections("reader"), [], "", own_only=True)))
 
     def test_the_round_is_queue_wide_even_without_entries_from_this_chat(self):
         gate = {"title": "Current batch", "state": "waiting", "entries": ["other"], "shows": ["other"]}
@@ -89,9 +90,9 @@ class CodexPane(unittest.TestCase):
                    "gates": [gate]}
         sections = [{"kind": "lists", "groups": [testing]}]
         for session in (MINE, ""):
-            pane = command.pane_sections(sections, [], session, own_only=True)
+            pane = panes.pane_sections(sections, [], session, own_only=True)
             self.assertEqual(pane["roundSummary"], "1 gate · 1 testing")
             self.assertEqual(pane["gates"], [{"title": "Current batch", "state": "waiting"}])
             self.assertEqual(pane["mine"], [])
-        pane = command.pane_sections([{"kind": "lists", "groups": [{**testing, "gates": []}]}], [], MINE, own_only=True)
+        pane = panes.pane_sections([{"kind": "lists", "groups": [{**testing, "gates": []}]}], [], MINE, own_only=True)
         self.assertEqual(pane["roundSummary"], "1 testing")

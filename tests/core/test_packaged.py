@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from host_isolation import stretched
-from queuekeeper import agent_pane, config, copies, git_state, offload_host, packaged
+from queuekeeper import config, copies, git_state, installed, offload_host, packaged
 
 UPDATE = "brew upgrade queuekeeper"
 FORMULA = ROOT / "packaging/homebrew/queuekeeper.rb"
@@ -226,12 +226,12 @@ class Told(Fixture):
                 else: self.assertIn(words, told); self.assertIn(f"`{UPDATE}`", told)
         self.assertIsNone(packaged.newer_release(ROOT))
 
-    def test_the_pane_is_read_through_the_link_an_upgrade_moves(self):
+    def test_a_lasting_path_goes_through_the_link_an_upgrade_moves(self):
         link = self.kit.parents[1] / "installed"
         with patch.dict(os.environ, {copies.ROOT: str(self.kit), copies.COPY: str(self.kit)}):
-            self.assertEqual(agent_pane.source(), link / agent_pane.RELATIVE)
-        with patch.object(agent_pane.checkout, "ROOT", self.kit):
-            self.assertEqual(agent_pane.source(prepare=True), link / agent_pane.RELATIVE)
+            self.assertEqual(installed.lasting("plugins/x"), link / "plugins/x")
+        with patch.object(installed.checkout, "ROOT", self.kit):
+            self.assertEqual(installed.lasting("plugins/x", prepare=True), link / "plugins/x")
 
     def test_the_newest_installed_copy_is_never_pruned_and_an_older_one_is(self):
         old = self.kit

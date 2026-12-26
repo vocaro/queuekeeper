@@ -13,7 +13,8 @@ queuekeeper-workspace.json. A feature:
 
 The developer guide's "Writing a feature" walks through one, Watch.
 
-Every feature is off until its owner turns it on. What is on is the owner's and this Mac's, not a project's, so
+Every feature is off until its owner turns it on. One that was split from another names it in FOLLOWS, and is on or off
+as that one is until the owner chooses for it, so that a split turns nothing off. What is on is the owner's and this Mac's, not a project's, so
 it is kept beside the admission log, in visibility.json, and not in queuekeeper.json. QUEUEKEEPER_VISIBILITY=off
 turns every feature off for the commands that see it, whatever the file says.
 """
@@ -41,13 +42,29 @@ def available():
     return found
 
 
-def described(name):
-    """The first line of a feature's docstring, read from its source and not by importing it."""
+def parsed(name):
+    """A feature's package as parsed from its source, not by importing it: an empty module when it cannot be read."""
     try:
-        with open(importlib.util.find_spec(available()[name]).origin) as source:
-            return (ast.get_docstring(ast.parse(source.read())) or "").split("\n")[0]
+        with open(importlib.util.find_spec(available()[name]).origin) as source: return ast.parse(source.read())
     except Exception:  # noqa: BLE001
-        return ""
+        return ast.Module(body=[], type_ignores=[])
+
+
+def described(name):
+    """The first line of a feature's docstring."""
+    return (ast.get_docstring(parsed(name)) or "").split("\n")[0]
+
+
+def followed(name):
+    """The feature that name was split from, whose choice holds for it until it has its own (FOLLOWS), or None."""
+    return next((node.value.value for node in parsed(name).body if isinstance(node, ast.Assign)
+                 and any(isinstance(one, ast.Name) and one.id == "FOLLOWS" for one in node.targets)
+                 and isinstance(node.value, ast.Constant)), None)
+
+
+def turned_on(name, choices):
+    """Whether the owner's choices turn name on: its own, else that of the feature it follows."""
+    return choices[name] if name in choices else choices.get(followed(name), False)
 
 
 def settings_path():
@@ -68,7 +85,7 @@ def enabled():
     """The names of the features that are on, in order: none while QUEUEKEEPER_VISIBILITY is off."""
     if switched_off(): return []
     choices = chosen()
-    return [name for name in sorted(available()) if choices.get(name)]
+    return [name for name in sorted(available()) if turned_on(name, choices)]
 
 
 def settings():
@@ -117,13 +134,13 @@ def status(as_json=False, out=print):
     names, choices, off = available(), chosen(), switched_off()
     if as_json:
         out(json.dumps({"settings": str(settings_path()), "switchedOff": off,
-                        "features": {name: {"enabled": bool(choices.get(name)), "description": described(name)}
+                        "features": {name: {"enabled": turned_on(name, choices), "description": described(name)}
                                      for name in sorted(names)}}, indent=2))
         return 0
     if off: out(f"{SWITCH}={OFF}: every feature is off for this command, whatever is chosen below")
     if not names: out("no visibility feature is installed")
     for name in sorted(names):
-        out(f"{'on ' if choices.get(name) else 'off'}  {name}" + (f"  {described(name)}" if described(name) else ""))
+        out(f"{'on ' if turned_on(name, choices) else 'off'}  {name}" + (f"  {described(name)}" if described(name) else ""))
     out(f"settings: {settings_path()}")
     return 0
 

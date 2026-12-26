@@ -6,7 +6,6 @@
     "queuekeeper.agent_cli",
     "queuekeeper.agent_hooks",
     "queuekeeper.agent_logs",
-    "queuekeeper.agent_pane",
     "queuekeeper.agent_results",
     "queuekeeper.agent_setup",
     "queuekeeper.backfill",
@@ -167,9 +166,7 @@
     "queuekeeper_apple.xctest_shards",
     "queuekeeper_dashboard",
     "queuekeeper_dashboard.admission_ids",
-    "queuekeeper_dashboard.codex_pane",
     "queuekeeper_dashboard.command",
-    "queuekeeper_dashboard.now",
     "queuekeeper_dashboard.panels",
     "queuekeeper_dashboard.panels.about",
     "queuekeeper_dashboard.panels.activity",
@@ -178,8 +175,6 @@
     "queuekeeper_dashboard.panels.home",
     "queuekeeper_dashboard.panels.logs",
     "queuekeeper_dashboard.panels.queue",
-    "queuekeeper_dashboard.registry",
-    "queuekeeper_dashboard.repository",
     "queuekeeper_dashboard.server",
     "queuekeeper_mac_desktop",
     "queuekeeper_mac_desktop.capture_approvals",
@@ -241,6 +236,9 @@
     "queuekeeper_notify.commands",
     "queuekeeper_notify.deliver",
     "queuekeeper_notify.rules",
+    "queuekeeper_sections.now",
+    "queuekeeper_sections.registry",
+    "queuekeeper_sections.repository",
     "queuekeeper_unity",
     "queuekeeper_unity.batch",
     "queuekeeper_unity.commands",
@@ -266,6 +264,21 @@
       "to": "queuekeeper_mobile.reach",
       "moved": "2026-11-18",
       "until": "2027-02-18"
+    },
+    "queuekeeper_dashboard.repository": {
+      "to": "queuekeeper_sections.repository",
+      "moved": "2026-12-26",
+      "until": "2027-03-26"
+    },
+    "queuekeeper_dashboard.registry": {
+      "to": "queuekeeper_sections.registry",
+      "moved": "2026-12-26",
+      "until": "2027-03-26"
+    },
+    "queuekeeper_dashboard.now": {
+      "to": "queuekeeper_sections.now",
+      "moved": "2026-12-26",
+      "until": "2027-03-26"
     }
   }
 }

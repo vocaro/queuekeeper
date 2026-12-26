@@ -10,24 +10,17 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from . import checkout, copies, git_state, packaged
+from queuekeeper import installed
 
 PLUGIN = "queuekeeper@queuekeeper"
 MARKET = "queuekeeper"
-RELATIVE = Path("plugins/visibility-dashboard/claude-pane")
+RELATIVE = Path("plugins/visibility-claude-pane/claude-pane")
 LIMIT = 30
 
 
 def source(*, prepare=False):
-    """The moving link to the newest copy, or a release checkout, never an in-progress linked worktree."""
-    if chosen := copies.chosen():
-        return copies.link_of(chosen) / RELATIVE
-    root = git_state.main_checkout(checkout.ROOT) or checkout.ROOT
-    if copies.follows(root) or packaged.is_store(root):
-        if prepare and copies.newest(root) is None:
-            raise ValueError("no usable pinned copy; run the installed qk once, then try again")
-        return copies.link(root) / RELATIVE
-    return root / RELATIVE
+    """The pane's folder, by a path that stays right as Queuekeeper updates (installed.lasting)."""
+    return installed.lasting(RELATIVE, prepare=prepare)
 
 
 def directory():
@@ -43,14 +36,14 @@ def command(*words):
 
 
 def inventory():
-    installed = json.loads(command("list", "--json"))
+    listed = json.loads(command("list", "--json"))
     markets = json.loads(command("marketplace", "list", "--json"))
-    if (not isinstance(installed, list) or not isinstance(markets, list)
-            or any(not isinstance(one, dict) for one in [*installed, *markets])):
+    if (not isinstance(listed, list) or not isinstance(markets, list)
+            or any(not isinstance(one, dict) for one in [*listed, *markets])):
         raise ValueError("Claude's plugin inventory is not a JSON list")
-    plugin = next((one for one in installed if one.get("id") == PLUGIN and one.get("scope") == "user"), None)
+    plugin = next((one for one in listed if one.get("id") == PLUGIN and one.get("scope") == "user"), None)
     market = next((one for one in markets if one.get("name") == MARKET), None)
-    return plugin, market, installed
+    return plugin, market, listed
 
 
 def market_path(market):
@@ -74,7 +67,7 @@ def report():
           + f"; reads {path or 'no local marketplace'}")
     ready = plugin and plugin.get("enabled") and same(market_path(market), wanted) and same(path, wanted)
     if not ready:
-        print(f"run `qk agents pane setup` to install the pane from {wanted}")
+        print(f"run `qk claude-pane setup` to install the pane from {wanted}")
     return 0 if ready else 1
 
 
@@ -149,7 +142,7 @@ def remove(path):
         raise ValueError("a previous pane command has unconfirmed ownership; nothing removed; review "
                          "queuekeeper-pane.json and Claude's inventory")
     owned = receipt["completed"]
-    plugin, market, installed = inventory()
+    plugin, market, listed = inventory()
     if market and not (same(market_path(market), receipt["source"])
                        or same(market_path(market), receipt["marketBefore"])):
         raise ValueError("the marketplace changed since pane setup; left unchanged")
@@ -159,7 +152,7 @@ def remove(path):
     # Removing a marketplace removes all its plugins. Never remove someone else's later additions.
     if owned.get("marketplace") and not receipt["marketBefore"] and any(one.get("id", "").endswith("@" + MARKET)
                                           and (one.get("id") != PLUGIN or one.get("scope") != "user")
-                                          for one in installed):
+                                          for one in listed):
         raise ValueError("other plugins now use the marketplace; left unchanged")
     if plugin and owned.get("install"):
         change(path, receipt, "install", ("uninstall", PLUGIN, "--scope", "user", "--keep-data"), removing=True)

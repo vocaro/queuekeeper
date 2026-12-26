@@ -8,7 +8,7 @@ import json
 import os
 import secrets
 
-from . import registry
+from queuekeeper_sections import registry
 
 
 def path():

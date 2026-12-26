@@ -56,7 +56,7 @@ class PackageGuides(unittest.TestCase):
     def test_the_guides_links_and_commands_hold(self):
         found = guides(ROOT)
         self.assertIn("plugins/mcp/src/queuekeeper_mcp/README.md", found)
-        self.assertIn("plugins/visibility-dashboard/claude-pane/README.md", found)
+        self.assertIn("plugins/visibility-claude-pane/claude-pane/README.md", found)
         self.assertEqual(problems(ROOT), [])
         # The command, which also checks each `qk WORD` against the commands there are.
         checked = subprocess.run([sys.executable, str(ROOT / "scripts/qk"), "docs", "check", *found], cwd=ROOT,

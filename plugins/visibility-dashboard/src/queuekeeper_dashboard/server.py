@@ -43,7 +43,8 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 import webbrowser
 
 from queuekeeper import restartable, views
-from . import panels, registry, repository
+from queuekeeper_sections import overview, registry, repository
+from . import panels
 
 PORT, BIND = 8750, "127.0.0.1"
 STATIC = Path(__file__).parent / "static"
@@ -104,7 +105,7 @@ class App:
         raise Refused(404, "no such queue event")
 
     def listing(self):
-        return panels.load("home").listing(self.refresh())
+        return overview.listing(self.refresh())
 
     def answer(self, path, query):
         """The JSON a path below /api/ is answered with."""

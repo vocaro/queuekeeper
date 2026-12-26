@@ -3,7 +3,7 @@ it was held, resumed, closed or reopened (the activity view, queuekeeper.views.a
 by time. present adds what the page says of each row: its pills, chips, links and words, and what it is found by."""
 from queuekeeper import views
 from . import each
-from .. import now as words
+from queuekeeper_sections import now as words
 
 TITLE, ORDER = "Activity", 90
 ROUNDS = views.ROUNDS  # the rounds a repository's feed shows, newest first; ?rounds asks for more

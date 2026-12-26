@@ -23,8 +23,9 @@ import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
 from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, queue_logs, readings, resources, round_feed, trends, views, visibility
 from queuekeeper import __version__ as queuekeeper_version
-from queuekeeper_dashboard import admission_ids, flow as flows, panels, registry, repository, server, sources
-from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
+from queuekeeper_dashboard import admission_ids, panels, server
+from queuekeeper_dashboard.panels import activity, farm, history, home, logs
+from queuekeeper_sections import flow as flows, overview, panes, queue, registry, repository, sources
 
 READ_DEVICES = sources.read_devices
 READ_DETAIL = readings.read_detail  # the core's reading of each Mac's condition, which views.macs reads
@@ -296,7 +297,7 @@ class Panels(Fixture):
                 ({"worker": True, "waiting": waiting}, ("active", "Worker running", "3 waiting.")),
                 ({"waiting": waiting}, ("warning", "3 waiting with no worker", "`qk queue resume` starts one."))):
             with self.subTest(expected=expected[1]):
-                self.assertEqual(home.headline(state, None), expected)
+                self.assertEqual(overview.headline(state, None), expected)
 
     def test_home_counts_the_day_and_gives_each_panels_line_what_needs_the_owner_first(self):
         self.settle("one", why="its gate failed")
@@ -320,15 +321,15 @@ class Panels(Fixture):
                    at(3.5, "entry.landed"), at(3.4, "entry.failed"), at(1.5, "entry.conflict"), at(0.5, "entry.queued"),
                    *(at(4, "gate.ended", lane="gate", status=0, seconds=seconds) for seconds in (600.4, 900, 1200)),
                    at(4, "gate.ended", lane="gate", status=1, seconds=5), at(4, "gate.ended", lane="spelling", status=0, seconds=3)]
-        found = home.trend(journal, 2, now, {"low": 900, "high": 1200})  # as views.queue gives it
-        self.assertEqual([len(found[name]) for name in ("waiting", "landed", "cameBack")], [home.HOURS] * 3)
+        found = overview.trend(journal, 2, now, {"low": 900, "high": 1200})  # as views.queue gives it
+        self.assertEqual([len(found[name]) for name in ("waiting", "landed", "cameBack")], [overview.HOURS] * 3)
         self.assertEqual(found["waiting"][-7:], [1, 4, 4, 2, 2, 1, 2])
         self.assertEqual(found["waiting"][:18], [1] * 18)
         self.assertEqual((sum(found["landed"]), found["landed"][20]), (1, 1))
         self.assertEqual((found["cameBack"][20], found["cameBack"][22]), (1, 1))
         self.assertEqual((found["gateSeconds"], found["medianGateSeconds"], found["p90GateSeconds"]), ([600, 900, 1200], 900, 1200))
-        idle = home.trend([], 0, now)
-        self.assertEqual((idle["waiting"], idle["gateSeconds"], idle["medianGateSeconds"], idle["p90GateSeconds"]), ([0] * home.HOURS, [], None, None))
+        idle = overview.trend([], 0, now)
+        self.assertEqual((idle["waiting"], idle["gateSeconds"], idle["medianGateSeconds"], idle["p90GateSeconds"]), ([0] * overview.HOURS, [], None, None))
         self.assertIn("trend", home.data(self.one, {}))
 
     def test_home_shows_a_panel_whose_line_fails_as_a_fault_and_keeps_the_others(self):
@@ -1658,7 +1659,6 @@ class Command(Fixture):
         self.opened.assert_not_called()
 
     def test_offline_panes_follow_only_the_sessions_lease_from_kept_inventory(self):
-        from queuekeeper_dashboard import command
         from test_support.environment_views import vm_host
         self.commit("one.txt", "one")
         identifier, = self.add("one")
@@ -1674,17 +1674,15 @@ class Command(Fixture):
         with patch.object(mq, "snapshot", return_value=state), patch.object(readings, "start"), \
                 patch.object(sources, "read_macs") as poll:
             for scope, codex in (("", False), ("all", True)):
-                mine = command.pane(self.repo, scope, "mine", own_only=codex)
+                mine = panes.pane(self.repo, scope, "mine", own_only=codex)
                 self.assertIn("Cleanup quarantined", json.dumps(mine["needs"]))
                 self.assertIn("#22222222", json.dumps(mine["gates"]))
-                other = command.pane(self.repo, scope, "other", own_only=codex)
+                other = panes.pane(self.repo, scope, "other", own_only=codex)
                 self.assertNotIn("#22222222", json.dumps(other))
                 self.assertNotIn("secret", json.dumps(mine))
             poll.assert_not_called()
 
     def test_the_conversation_reading_preserves_places_and_keeps_other_sessions_out_of_codex(self):
-        from queuekeeper_dashboard import command
-
         for name in ("other", "mine"):
             self.commit(f"{name}.txt", name)
             self.add(name)
@@ -1692,8 +1690,8 @@ class Command(Fixture):
         for entry, session in zip(state["waiting"], ("other-chat", "mine-chat")):
             entry["agentSession"] = session
         with patch.object(mq, "snapshot", return_value=state), patch.object(readings, "start"):
-            claude = command.pane(self.repo, "", "mine-chat")
-            codex = command.pane(self.repo, "all", "mine-chat", own_only=True)
+            claude = panes.pane(self.repo, "", "mine-chat")
+            codex = panes.pane(self.repo, "all", "mine-chat", own_only=True)
         self.assertEqual(claude["here"], self.repo.name)
         self.assertEqual([row["linePlace"] for row in claude["waiting"]], [1, 2])
         self.assertEqual([row["linePlace"] for row in codex["waiting"]], [2])

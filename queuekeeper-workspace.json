@@ -42,10 +42,30 @@
     "requires": [],
     "interface": "mcp"
   },
+  "queuekeeper_sections": {
+    "source": "plugins/sections/src",
+    "tests": "tests/visibility",
+    "requires": [],
+    "library": "visibility"
+  },
+  "queuekeeper_claude_pane": {
+    "source": "plugins/visibility-claude-pane/src",
+    "tests": "tests/visibility",
+    "requires": ["queuekeeper_sections"],
+    "visibility": "claude-pane",
+    "distribution": "queuekeeper-visibility-claude-pane"
+  },
+  "queuekeeper_codex_pane": {
+    "source": "plugins/visibility-codex-pane/src",
+    "tests": "tests/visibility",
+    "requires": ["queuekeeper_sections"],
+    "visibility": "codex-pane",
+    "distribution": "queuekeeper-visibility-codex-pane"
+  },
   "queuekeeper_dashboard": {
     "source": "plugins/visibility-dashboard/src",
     "tests": "tests/visibility",
-    "requires": [],
+    "requires": ["queuekeeper_sections"],
     "visibility": "dashboard",
     "distribution": "queuekeeper-visibility-dashboard"
   },

@@ -6,7 +6,7 @@ Every repository's logs are listed at once too (everywhere), each with its repos
 by that name and its own."""
 from queuekeeper import views
 from . import each
-from .. import now as words
+from queuekeeper_sections import now as words
 
 TITLE, ORDER = "Logs", 100
 TAB = False  # a page reached from a lane on the Activity tab, a failure or an entry, not a tab of its own

@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import views
-from queuekeeper_dashboard import command, flow as flows, sources
+from queuekeeper_sections import flow as flows, panes, sources
 from queuekeeper_dashboard.panels import farm, home, queue
 from test_support import dashboard
 
@@ -89,7 +89,7 @@ class Sources(dashboard.Fixture):
         kept = {"fleet": {"at": 500.0, "detail": {"here": {"memory": "normal"}}, "devices": {"devices": []},
                           "environmentHosts": []}, "doctor": {str(self.one.root): []}}
         with patch.object(views, "kept", return_value=kept):
-            saved = command.from_kept([self.one.root])
+            saved = panes.from_kept([self.one.root])
         with patch.object(sources.Live, "refresh", side_effect=AssertionError("a Mac was asked")), \
                 patch.object(sources.Live, "fleet", side_effect=AssertionError("live fleet")), \
                 patch.object(sources.Live, "findings", side_effect=AssertionError("live doctor")):
