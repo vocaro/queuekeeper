@@ -107,6 +107,12 @@ class Estimates(unittest.TestCase):
         found = estimates({"round": None, "gates": {}}, waiting, events)
         self.assertEqual([(found[key]["low"], found[key]["rounds"]) for key in "pfb"], [(0, 1), (300, 2), (600, 3)])
 
+    def test_an_entry_a_screen_wait_lets_go_ahead_is_a_round_of_its_own_as_the_worker_takes_it(self):
+        events = history(CODE, "this Mac", [300] * 5)
+        waiting = [entry("b"), entry("s", screenAhead=["b"]), entry("f", front=True)]
+        found = estimates({"round": None, "gates": {}}, waiting, events)
+        self.assertEqual([(found[key]["low"], found[key]["rounds"]) for key in "fsb"], [(300, 1), (600, 2), (900, 3)])
+
     def test_unknown_history_is_said_and_never_guessed(self):
         found = estimates(running(["a"]), [entry("a", "testing"), entry("b")], [])
         self.assertIn("fewer than 5 comparable passing rounds on this Mac", found["a"]["unknown"])

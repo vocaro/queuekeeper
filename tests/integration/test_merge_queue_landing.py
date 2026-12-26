@@ -1070,6 +1070,23 @@ class CheckedWhenQueued(Fixture):
                    {"id": "p", "state": "passed", "submitted": 5}, {"id": "q-new", "state": "queued", "submitted": 2}]
         self.assertEqual([e["id"] for e in mq.round_order(entries)], ["p", "t", "front", "q-old", "q-new"])
 
+    def test_the_order_shown_is_the_order_the_worker_chooses(self):
+        """Taking the worker's choice again and again gives round_order, whichever options put entries first."""
+        entries = [{"id": "old", "submitted": 1}, {"id": "alone", "submitted": 2, "alone": True},
+                   {"id": "screen", "submitted": 3, "screenAhead": ["old"]}, {"id": "front", "submitted": 4, "front": True},
+                   {"id": "front-later", "submitted": 5, "front": True},
+                   {"id": "ungated", "submitted": 6, "noGate": True},
+                   {"id": "ungated-front", "submitted": 7, "front": True, "noGate": True}, {"id": "new", "submitted": 8}]
+        left, taken = [{"state": "queued", **entry} for entry in entries], []
+        shown = [entry["id"] for entry in mq.round_order(left)]
+        worker = mq.Worker(mq.Queue(self.repo))
+        while left:
+            batch = worker.choose(left)
+            taken += [entry["id"] for entry in batch]
+            left = [entry for entry in left if entry not in batch]
+        self.assertEqual(taken, shown)
+        self.assertEqual(shown, ["ungated-front", "front", "front-later", "screen", "old", "alone", "ungated", "new"])
+
     def test_a_branch_added_again_is_not_checked_against_what_it_replaces(self):
         self.commit("same", "a", "one")
         [first] = self.add("a")

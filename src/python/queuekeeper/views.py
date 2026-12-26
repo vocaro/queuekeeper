@@ -20,8 +20,8 @@ import re
 import stat
 import time
 
-from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, readings, resources, round_feed, \
-    trends as figures
+from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, queue_order, readings, resources, \
+    round_feed, trends as figures
 
 SCHEMA = 1
 # Environment that puts a process in an admission namespace of its own, such as a test's, which is this Mac's alone.
@@ -181,12 +181,12 @@ def snapshot(root, recent=20):
 def testing_order(state):
     """The ids of state's waiting entries, state being a queue's snapshot: testing, those in the round or in any of
     its gates, or whose own state is testing or passed, in the order the snapshot has them; and pending, those that
-    wait for a round, in the order they were submitted. Every UI shows the two as given."""
+    wait for a round, in the order the worker takes them (queue_order.round_order). Every UI shows the two as given."""
     waiting, current = state.get("waiting") or [], state.get("round") or {}
     inside = set(current.get("entries") or []) | {
         one for gate in (current.get("gates") or {}).values() for one in gate.get("entries") or []}
     testing = [one for one in waiting if one.get("id") in inside or one.get("state") in ("testing", "passed")]
-    pending = sorted((one for one in waiting if one not in testing), key=lambda one: one.get("submitted") or 0)
+    pending = queue_order.round_order(one for one in waiting if one not in testing)
     return {"testing": [one.get("id") for one in testing], "pending": [one.get("id") for one in pending]}
 
 

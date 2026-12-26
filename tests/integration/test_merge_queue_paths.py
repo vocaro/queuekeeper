@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -2442,6 +2443,58 @@ class AheadOfTheQueue(Fixture):
         self.assertEqual(self.gates(), 2)
         log = run(self.repo, "git", "log", "--format=%s", "origin/main").splitlines()
         self.assertEqual(log[:3], ["Add b", "Add a", "Add c"])
+
+    def move(self, *words):
+        """`qk queue front` with words, as (its exit status, what it said); no worker starts."""
+        parser = argparse.ArgumentParser()
+        mq.add_arguments(parser)
+        said = io.StringIO()
+        with patch.object(mq.Queue, "start") as start, contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            status = mq.main(self.repo, parser.parse_args(["front", *words]))
+        self.assertEqual(start.called, status == 0)
+        return status, said.getvalue()
+
+    def test_an_entry_already_queued_moves_to_the_front_by_its_id(self):
+        self.commit("a", "a"); self.commit("b", "b"); self.commit("c", "c")
+        a, b, c = self.add("a", "b", "c")
+        status, said = self.move(c, "--why", "an important  toolkit fix")
+        self.assertEqual(status, 0)
+        self.assertIn(f"{c} now is tested next, ahead of everything waiting", said)
+        self.assertEqual((self.state(c)["front"], self.state(c)["aheadWhy"]), (True, "an important toolkit fix"))
+        self.assertNotIn("noGate", self.state(c))
+        # The status lists it where it will be tested, in words and in JSON, with the line that explains it.
+        shown = self.queue_status()
+        self.assertEqual(re.findall(r"^queued +(\S+)", shown, re.M), [c, a, b])
+        self.assertIn("(--front), because an important toolkit fix", shown)
+        self.assertEqual([entry["id"] for entry in mq.snapshot(self.repo)["waiting"]], [c, a, b])
+        self.rounds()
+        self.assertEqual([self.state(i)["state"] for i in (a, b, c)], ["queued", "queued", "landed"])
+        self.assertEqual(self.gates(), 1)  # its full gate ran
+
+    def test_moving_to_the_front_needs_no_reason_and_an_entry_that_waits(self):
+        self.commit("a", "a")
+        [a] = self.add("a")
+        self.assertEqual(self.move(a)[0], 0)
+        self.assertNotIn("aheadWhy", self.state(a))
+        with self.assertRaisesRegex(ValueError, "The queue has no entry nothing"): self.move("nothing")
+        for state, words in (("testing", "already testing"), ("passed", "already passed its gate"),
+                             ("landed", r"settled \(landed\)"), ("failed", r"settled \(failed\).*land it again"),
+                             ("removed", r"settled \(removed\)")):
+            with self.subTest(state=state):
+                before = {key: value for key, value in self.state(a).items() if key != "front"}
+                mq.Queue(self.repo).save({**before, "state": state})
+                status, said = self.move(a, "--why", "urgent")
+                self.assertEqual(status, 1)
+                self.assertRegex(said, words)
+                self.assertEqual(self.state(a), {**before, "state": state})
+
+    def test_an_alone_entry_is_not_moved_to_the_front(self):
+        self.commit("a", "a")
+        a = self.add_with("a", alone=True)
+        status, said = self.move(a)
+        self.assertEqual(status, 1)
+        self.assertIn("queued with --alone", said)
+        self.assertNotIn("front", self.state(a))
 
     def test_without_front_the_same_entries_share_one_gate_in_order(self):
         self.commit("a", "a"); self.commit("b", "b"); self.commit("c", "c")

@@ -72,6 +72,7 @@
     "queuekeeper.progress_wait",
     "queuekeeper.pull_requests",
     "queuekeeper.queue_logs",
+    "queuekeeper.queue_order",
     "queuekeeper.queue_views",
     "queuekeeper.readings",
     "queuekeeper.recovery",
