@@ -1,11 +1,12 @@
 """The Android recorder of the function map (vocaro/queuekeeper#492): which Kotlin and Java functions each instrumented
 test class entered, from JaCoCo's execution data, in the map's format (queuekeeper.plugins.Recorder).
 
-A lane that sets testMap and runs `qk emulator-tests` records. The core adds `--record-coverage FOLDER` to a whole run;
-the run builds the app with coverage on (emulator_tests.coverage_script), runs each test class in an instrumentation of
-its own with `-e coverage true`, which leaves one JaCoCo execution file for the class, and pulls each file into
-FOLDER with a `recording.json` that names the files, the class files they were recorded against and the checkout.
-A lane running `qk gradle-tests` uses the same manifest, produced by a Gradle JVM Test task.
+A lane that sets testMap and runs `qk android emulator-tests` records. The core adds `--record-coverage FOLDER` to a
+whole run; the run builds the app with coverage on (emulator_tests.coverage_script), runs each test class in an
+instrumentation of its own with `-e coverage true`, which leaves one JaCoCo execution file for the class, and pulls each
+file into FOLDER with a `recording.json` that names the files, the class files they were recorded against and the
+checkout.
+A lane running `qk android gradle-tests` uses the same manifest, produced by a Gradle JVM Test task.
 
 `read` turns that into the map. JaCoCo's command line (`jacococli.jar report --xml`) says which methods of which
 classes each execution file covered. It does not say where a method ends, so each covered method's lines come from its
@@ -333,9 +334,9 @@ class Recorder(plugins.Recorder):
     def records(self, lane):
         from queuekeeper import config
         command = lane.get("command") if isinstance(lane, dict) else None
-        if config.queuekeeper_at(command, "gradle-tests") is not None:
+        if config.queuekeeper_at(command, "android", "gradle-tests") is not None:
             unsupported = {"--record-coverage", "--skip-class"}
-        elif config.queuekeeper_at(command, "emulator-tests") is not None:
+        elif config.queuekeeper_at(command, "android", "emulator-tests") is not None:
             unsupported = {"--record-coverage", "--skip-class", "--class", "--repeat", "--shards"}
         else:
             return False

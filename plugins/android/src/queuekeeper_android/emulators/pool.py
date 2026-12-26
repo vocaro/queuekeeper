@@ -735,8 +735,8 @@ class Pool(Holds):
 
 
 def main(argv, project=None):
-    parser = argparse.ArgumentParser(prog="qk emulator-pool", description="Take, release, reap or list members of the "
-                                     "project's emulator pool under device-record reservations.")
+    parser = argparse.ArgumentParser(prog="qk android emulator-pool", description="Take, release, reap or list members "
+                                     "of the project's emulator pool under device-record reservations.")
     parser.add_argument("--pool", default=configured(Path.cwd()) or (configured(project) if project else None),
                         help="the pool's name (default: the project's emulatorPool in queuekeeper.json)")
     parser.add_argument("--owner", default=device_record.default_owner(),
@@ -783,7 +783,7 @@ def main(argv, project=None):
         if args.action == "list":
             for line in pool.status(): print(line)
         elif args.action == "template":
-            print(pool.template(args.image, args.device, purpose="qk emulator-pool template"))
+            print(pool.template(args.image, args.device, purpose="qk android emulator-pool template"))
         elif args.action == "take":
             lease = pool.take(args.image, args.device, purpose=args.purpose, keep_state=args.keep_state,
                               boot_timeout=args.boot_timeout, window=args.window)

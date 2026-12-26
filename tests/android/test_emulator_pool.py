@@ -545,7 +545,7 @@ class PruneCheck(unittest.TestCase):
         self.enterContext(patch.object(self.pool, "_reap_listed", return_value=False))
         self.stopped = self.enterContext(patch.object(self.pool, "_reap_stopped", return_value=True))
         self.listing = self.enterContext(patch.object(emulator_pool.offload_host, "listing"))
-        self.listing.return_value = f"{os.getpid()} 1 {os.getuid()} {start} python qk emulator-pool prune"
+        self.listing.return_value = f"{os.getpid()} 1 {os.getuid()} {start} python qk android emulator-pool prune"
 
     def test_prune_requires_an_exact_target_and_dry_run_and_never_changes_a_member(self):
         with patch.object(emulator_pool, "Pool", return_value=self.pool), redirect_stdout(StringIO()) as output:
@@ -622,7 +622,7 @@ class Reaping(unittest.TestCase):
 
     def listing(self, command, timeout):
         self.assertEqual(command, list(emulator_pool.offload_host.ENVIRONMENTS))
-        rows = [(os.getpid(), os.getppid(), "python qk emulator-pool reap PATH=/bin"), *self.other]
+        rows = [(os.getpid(), os.getppid(), "python qk android emulator-pool reap PATH=/bin"), *self.other]
         if self.running: rows.append((self.EMULATOR, 1, f"qemu -avd {self.KEY} -port 5554"))
         return "\n".join(f"{pid} {parent} {os.getuid()} {self.start} {command}" for pid, parent, command in rows)
 
@@ -725,7 +725,7 @@ class Retention(unittest.TestCase):
         self.start = " ".join(time.ctime(time.time() - 40 * 86400).split())
         self.inventory = self.enterContext(patch.object(avd, "running_inventory", return_value=({}, True)))
         self.listing = self.enterContext(patch.object(emulator_pool.offload_host, "listing"))
-        self.listing.return_value = f"{os.getpid()} 1 {os.getuid()} {self.start} python qk emulator-pool reap"
+        self.listing.return_value = f"{os.getpid()} 1 {os.getuid()} {self.start} python qk android emulator-pool reap"
         self.enterContext(patch.object(emulator_pool.Pool, "_reap_listed", return_value=False))
         self.enterContext(patch.object(emulator_pool.Pool, "_reap_stopped", return_value=True))
         for name in (self.FIRST, self.SECOND, self.TEMPLATE): self.age(name, 20)

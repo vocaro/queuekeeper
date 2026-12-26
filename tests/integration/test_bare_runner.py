@@ -17,7 +17,8 @@ import host_isolation  # first, as every test module
 
 from queuekeeper import cli, plugins, resources
 
-USES = ("queuekeeper_apple", "queuekeeper_unity")   # their runners' names, read by one test in a process of its own
+# Their runners' names, read by one test in a process of its own
+USES = ("queuekeeper_android", "queuekeeper_apple", "queuekeeper_unity")
 
 # A suite of one test, which passes only inside an admission.
 INSIDE = ("import os, unittest\n"
@@ -83,13 +84,14 @@ class WhichCommands(Folder):
 
     def test_the_shipped_plugins_name_their_runners(self):
         # Loaded in a child, as registering adds to hooks that would stay for this process's later tests.
-        program = ("from queuekeeper import plugins; plugins.load(['queuekeeper_apple', 'queuekeeper_unity']); "
+        program = (f"from queuekeeper import plugins; plugins.load({list(USES)}); "
                    "print(sorted(plugins.RUNNERS))")
         done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))},
                               timeout=host_isolation.stretched(60))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertLessEqual({("xctest",), ("simulator-tests",), ("unity", "test")}, set(ast.literal_eval(done.stdout)))
+        self.assertEqual({("xctest",), ("simulator-tests",), ("unity", "test"), ("android", "emulator-tests"),
+                          ("android", "gradle-tests")}, set(ast.literal_eval(done.stdout)))
 
     def test_a_runner_inside_an_admission_is_not_bare(self):
         with patch.dict(os.environ, {resources.TOKEN: "{}"}):

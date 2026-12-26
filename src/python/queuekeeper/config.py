@@ -1416,17 +1416,18 @@ def launched(command, root, toolkit=None):
     return command
 
 
-def queuekeeper_at(command, subcommand):
-    """The index in command of subcommand as the Queuekeeper subcommand it runs, or None: subcommand right after a
-    word whose name is qk (the bare word, bin/qk or a project's launcher), or after that word's --project option, as
-    launched and queuekeeper_command place it. What reads a lane as qk unittest or qk docs check reads it so."""
+def queuekeeper_at(command, *subcommand):
+    """The index in command of the last word of subcommand as the Queuekeeper subcommand it runs, or None: its words,
+    such as "unittest" or "android", "emulator-tests", right after a word whose name is qk (the bare word, bin/qk or a
+    project's launcher), or after that word's --project option, as launched and queuekeeper_command place it. What reads
+    a lane as qk unittest or qk docs check reads it so."""
     if not isinstance(command, list) or not all(isinstance(word, str) for word in command): return None
     for index, word in enumerate(command[:-1]):
         if PurePosixPath(word).name != COMMAND_WORD: continue
         at = index + 1
         if command[at] == "--project": at += 2
         elif command[at].startswith("--project="): at += 1
-        if at < len(command) and command[at] == subcommand: return at
+        if tuple(command[at:at + len(subcommand)]) == subcommand: return at + len(subcommand) - 1
     return None
 
 

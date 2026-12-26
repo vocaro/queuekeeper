@@ -349,7 +349,7 @@ class RemoteResultTests(RemoteCase):
     def test_an_android_lane_reports_its_returned_emulator_test_results(self):
         settings = json.loads((self.project / "queuekeeper.json").read_text())
         settings["plugins"].append("queuekeeper_android")
-        record = {"run": "pixel_8", "keptBy": "qk emulator-tests", "status": 0, "seconds": 3,
+        record = {"run": "pixel_8", "keptBy": "qk android emulator-tests", "status": 0, "seconds": 3,
                   "crashed": None, "tests": [
                       {"test": "example.Tests#open", "outcome": "failed", "seconds": 0.5, "reason": "AssertionError"},
                       {"test": "example.Tests#close", "outcome": "skipped", "seconds": None}]}

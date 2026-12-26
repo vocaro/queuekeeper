@@ -1594,25 +1594,28 @@ command) is invisible to it, and so are copies of the checkout a test makes else
 
 #### Android lanes
 
-With the Android plugin, a lane that runs `qk emulator-tests` can set `testMap` too (vocaro/queuekeeper#492). The
-whole run records, with JaCoCo, the Kotlin and Java functions each test class entered, and a function is placed by the
-lines its class file gives it. A change inside a function reaches the classes that entered it; a change that is not
-inside one (a signature, a property initializer, a class header, a companion object's body) reaches every class that
-entered anything in the file; and a change to `res/`, `AndroidManifest.xml`, a Gradle, `libs.versions.toml` or ProGuard
-file, or the input of generated code (`.proto`, Room schemas, KSP) is read by no class and runs the whole lane. A lane
-that tests on several emulators records on the first and selects on all. Recording needs JaCoCo's command line in
-`QUEUEKEEPER_JACOCO_CLI`; see [the plugin's guide](../plugins/android/src/queuekeeper_android/README.md#recording-a-function-map).
-A narrowed gate runs `qk run LANE -- --skip-class pkg.Class ...` for each class of the map that the batch does not
-reach, and `qk emulator-tests` hands them to the runner as `-e notClass`, joined with any `notClass` of your own
-`--argument`. It names the classes to leave out, never the ones to run, so a class the map has never seen runs, and a
-class that could not be traced always runs. A package or build file the map cannot place (see above) runs the whole
-lane. `--skip-class` takes no `--record-coverage`, and the same fallbacks and partial gate apply as for `qk unittest`.
+With the Android plugin, a lane that runs `qk android emulator-tests` can set `testMap` too
+(vocaro/queuekeeper#492). The whole run records, with JaCoCo, the Kotlin and Java functions each test class entered,
+and a function is placed by the lines its class file gives it. A change inside a function reaches the classes that
+entered it; a change that is not inside one (a signature, a property initializer, a class header, a companion
+object's body) reaches every class that entered anything in the file; and a change to `res/`, `AndroidManifest.xml`,
+a Gradle, `libs.versions.toml` or ProGuard file, or the input of generated code (`.proto`, Room schemas, KSP) is
+read by no class and runs the whole lane. A lane that tests on several emulators records on the first and selects on
+all. Recording needs JaCoCo's command line in `QUEUEKEEPER_JACOCO_CLI`; see
+[the plugin's guide](../plugins/android/src/queuekeeper_android/README.md#recording-a-function-map). A narrowed gate
+runs `qk run LANE -- --skip-class pkg.Class ...` for each class of the map that the batch does not reach, and
+`qk android emulator-tests` hands them to the runner as `-e notClass`, joined with any `notClass` of your own
+`--argument`. It names the classes to leave out, never the ones to run, so a class the map has never seen runs, and
+a class that could not be traced always runs. A package or build file the map cannot place (see above) runs the
+whole lane. `--skip-class` takes no `--record-coverage`, and the same fallbacks and partial gate apply as for
+`qk unittest`.
 
-For Gradle JVM unit tests, use `qk gradle-tests` in a lane with `testMap`. It defaults to the configured Android
-module and variant's unit-test task; `--task :lib:test` selects a different JVM `Test` task. A whole run first executes
-the ordinary suite, then records each discovered class in a separate Gradle invocation using JaCoCo. Narrowed runs
-exclude classes using Gradle's test filter, so new classes still run. Resource and build changes run the whole lane,
-including for Robolectric. If a class's coverage is missing or cannot be matched to compiled code, it always runs.
+For Gradle JVM unit tests, use `qk android gradle-tests` in a lane with `testMap`. It defaults to the configured
+Android module and variant's unit-test task; `--task :lib:test` selects a different JVM `Test` task. A whole run
+first executes the ordinary suite, then records each discovered class in a separate Gradle invocation using JaCoCo.
+Narrowed runs exclude classes using Gradle's test filter, so new classes still run. Resource and build changes run
+the whole lane, including for Robolectric. If a class's coverage is missing or cannot be matched to compiled code,
+it always runs.
 
 **Swift lanes narrow the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
 that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:
@@ -3051,7 +3054,7 @@ prints nothing and `xcodebuild` waits on it, the lane is quiet, so set a lane's 
 silent test.
 
 The same holds in an emulator, although the emulator is one of the lane's processes. While
-`qk emulator-tests` runs a lane's tests, what the instrumentation reports, in `KIND.log`, is the lane's
+`qk android emulator-tests` runs a lane's tests, what the instrumentation reports, in `KIND.log`, is the lane's
 progress, and the CPU of the emulator that runs them, and of everything it started, is not: an emulator
 uses CPU whether or not a test is stuck. A test that reports nothing for longer than the lane's bound is
 stopped, since the instrumentation reports only as each test starts and ends. Booting an emulator,

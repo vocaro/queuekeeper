@@ -4,15 +4,15 @@
     "emulatorPool": "ExampleProject"
 
 directory is the Gradle project's folder in the checkout, the one with gradlew, by default its root; module is the
-application module whose app and instrumented tests `qk emulator-tests` builds and runs, by default app; variant is the
-build variant, by default debug; gradleArguments go on every Gradle command. emulatorPool names the project's pool,
-whose members are its emulators named `POOL LABEL N` (emulators/pool.py).
+application module whose app and instrumented tests `qk android emulator-tests` builds and runs, by default app; variant
+is the build variant, by default debug; gradleArguments go on every Gradle command. emulatorPool names the project's
+pool, whose members are its emulators named `POOL LABEL N` (emulators/pool.py).
 
     "emulatorRetention": {"deleteUnused": true, "unusedDays": 14}
 
 emulatorRetention is the pool's retention policy (owner's decision on vocaro/queuekeeper#245, 2026-11-24). With
-deleteUnused true, `qk emulator-pool reap` deletes, on a Mac whose AVD inventory reads as verified, a member whose
-recorded last use is more than unusedDays old, and a template whose kind has no member left, never the pool's last
+deleteUnused true, `qk android emulator-pool reap` deletes, on a Mac whose AVD inventory reads as verified, a member
+whose recorded last use is more than unusedDays old, and a template whose kind has no member left, never the pool's last
 template, and records each deletion. After live farm qualification, deleteUnused is true when left out, and
 unusedDays 14.
 """

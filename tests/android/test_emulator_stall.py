@@ -1,5 +1,5 @@
-"""The stall monitor over a `qk emulator-tests` lane (vocaro/queuekeeper#655): real supervision of the runner's own
-part for one emulator, over a stand-in pool, emulator and adb. The stand-in emulator is a real process, started by
+"""The stall monitor over a `qk android emulator-tests` lane (vocaro/queuekeeper#655): real supervision of the runner's
+own part for one emulator, over a stand-in pool, emulator and adb. The stand-in emulator is a real process, started by
 the runner as the real one is, with a child that does its work; the CPU readings are ps's."""
 import contextlib
 from io import StringIO

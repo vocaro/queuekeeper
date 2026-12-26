@@ -99,7 +99,7 @@
       "pattern": "^[^/]+$"
     },
     "emulatorRetention": {
-      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the emulator pool's retention policy, which qk emulator-pool reap applies on a Mac whose AVD inventory reads as verified. On when left out",
+      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the emulator pool's retention policy, which qk android emulator-pool reap applies on a Mac whose AVD inventory reads as verified. On when left out",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -108,7 +108,7 @@
       }
     },
     "android": {
-      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the Gradle build whose app and instrumented tests qk emulator-tests builds and runs",
+      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the Gradle build whose app and instrumented tests qk android emulator-tests builds and runs",
       "type": "object",
       "additionalProperties": false,
       "properties": {

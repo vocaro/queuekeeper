@@ -143,7 +143,7 @@ def run(args, root, android, folder):
 
 
 def main(argv, project=None):
-    parser = argparse.ArgumentParser(prog="qk gradle-tests", description=__doc__)
+    parser = argparse.ArgumentParser(prog="qk android gradle-tests", description=__doc__)
     parser.add_argument("--task", help="absolute Gradle Test task path (default: the Android module's variant unit tests)")
     parser.add_argument("--skip-class", action="append", default=[], metavar="CLASS")
     parser.add_argument("--record-coverage", type=Path, metavar="FOLDER")

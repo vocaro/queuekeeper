@@ -107,7 +107,7 @@ class Reading(unittest.TestCase):
         (self.folder / coverage.MANIFEST).write_text(json.dumps({
             "version": 1, "root": str(self.root), "classfiles": [str(self.root / "app/build/tmp/kotlin-classes/debug")],
             "classes": {"com.x.FooTest": "0000.ec", "com.x.OtherTest": None}}))
-        self.lane = {"command": ["python3", "scripts/qk", "emulator-tests"], "testMap": True}
+        self.lane = {"command": ["python3", "scripts/qk", "android", "emulator-tests"], "testMap": True}
 
     def read(self):
         def fake(cli, execution, classfiles, destination): Path(destination).write_text(REPORT)
