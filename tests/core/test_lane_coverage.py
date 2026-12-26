@@ -10,13 +10,12 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- isolates this module's host state as every test module's
-from queuekeeper import cli, config, lane_coverage, parallel
+from queuekeeper import cli, config, lane_coverage, parallel, plugins
 from queuekeeper.lane_coverage import COULD_NOT_TELL, EVERY_TEST_HAS_A_LANE, NO_TESTS_FOUND, TESTS_WITHOUT_A_LANE
 
-MANIFEST = 'let package = Package(name: "P", targets: [.testTarget(name: "PTests")])\n'
-XCTEST = "import XCTest\nfinal class {name}: XCTestCase {{\n    func testIt() {{ }}\n}}\n"
-SWIFT_TESTING = '@testable import P\nimport Testing\n\n@Suite("words")\nstruct {name} {{\n    @Test func it() {{ }}\n}}\n'
+PYTHON = "import unittest\n\n\nclass {name}(unittest.TestCase):\n    def test_it(self): pass\n"
 SCRIPT = ["bash", "scripts/ci.sh"]
+SUITE = ["qk", "unittest", "-s", "tests"]
 
 
 def lane(*command):
@@ -37,8 +36,7 @@ class Project(unittest.TestCase):
         self.files.append(path)
 
     def package(self):
-        self.write("Package.swift", MANIFEST)
-        self.write("Tests/PTests/Covered.swift", XCTEST.format(name="Covered"))
+        self.write("tests/test_covered.py", PYTHON.format(name="Covered"))
 
     def report(self, lanes, **settings):
         return lane_coverage.report(self.root, {"lanes": lanes, "testLanes": settings}, tracked=self.files)
@@ -47,25 +45,25 @@ class Project(unittest.TestCase):
 class Answers(Project):
     def test_a_test_a_lane_selects_is_every_test_has_a_lane(self):
         self.package()
-        result = self.report({"tests": lane("swift", "test", "--jobs", "4")})
+        result = self.report({"tests": lane(*SUITE, "--jobs", "4")})
         self.assertEqual((result["result"], result["tests"], result["withLane"]), (EVERY_TEST_HAS_A_LANE, 1, 1))
         self.assertEqual(lane_coverage.doctor_warnings(result), [])
 
     def test_a_test_no_lane_selects_is_named_once_every_lane_was_read(self):
         self.package()
-        self.write("Examples/Host/UITests/Stale.swift", XCTEST.format(name="Stale"))
-        result = self.report({"tests": lane("swift", "test"), "docs": lane("python3", "scripts/qk", "docs", "check")})
+        self.write("Examples/Host/UITests/test_stale.py", PYTHON.format(name="Stale"))
+        result = self.report({"tests": lane(*SUITE), "docs": lane("python3", "scripts/qk", "docs", "check")})
         self.assertEqual(result["result"], TESTS_WITHOUT_A_LANE)
-        self.assertEqual(result["noLane"], ["Examples/Host/UITests/Stale.swift: Stale"])
+        self.assertEqual(result["noLane"], ["Examples/Host/UITests/test_stale.py: Examples.Host.UITests.test_stale"])
         self.assertEqual(result["undetermined"], {})
         warning, = lane_coverage.doctor_warnings(result)
         self.assertIn("1 test(s) belong to no lane", warning)
-        self.assertIn("Stale", warning)
+        self.assertIn("test_stale", warning)
 
     def test_an_unread_lane_makes_an_unselected_test_could_not_tell_and_never_a_pass_or_a_finding(self):
         self.package()
-        self.write("Examples/Host/UITests/Stale.swift", XCTEST.format(name="Stale"))
-        result = self.report({"tests": lane("swift", "test"), "ui": lane(*SCRIPT)})
+        self.write("Examples/Host/UITests/test_stale.py", PYTHON.format(name="Stale"))
+        result = self.report({"tests": lane(*SUITE), "ui": lane(*SCRIPT)})
         self.assertEqual(result["result"], COULD_NOT_TELL)
         self.assertEqual(result["noLane"], [])  # it may be in the unread lane, so it is not reported as having none
         self.assertEqual(result["undetermined"], {"Examples/Host/UITests": 1})
@@ -77,23 +75,23 @@ class Answers(Project):
     def test_an_unread_lane_does_not_matter_once_a_read_lane_selects_every_test(self):
         """could-not-tell's negative control: the unread lane can add nothing to a test already known to have a lane."""
         self.package()
-        result = self.report({"tests": lane("swift", "test"), "ui": lane(*SCRIPT)})
+        result = self.report({"tests": lane(*SUITE), "ui": lane(*SCRIPT)})
         self.assertEqual(result["result"], EVERY_TEST_HAS_A_LANE)
         self.assertIn("ui", result["unreadLanes"])
 
     def test_a_test_file_that_cannot_be_read_is_could_not_tell_though_every_other_test_has_a_lane(self):
         self.package()
-        self.files.append("Tests/PTests/Gone.swift")
-        result = self.report({"tests": lane("swift", "test")})
+        self.files.append("tests/test_gone.py")
+        result = self.report({"tests": lane(*SUITE)})
         self.assertEqual(result["result"], COULD_NOT_TELL)
-        self.assertIn("Tests/PTests/Gone.swift", result["problems"][0])
+        self.assertIn("tests/test_gone.py", result["problems"][0])
         self.assertIn("not a pass", lane_coverage.doctor_warnings(result)[0])
 
     def test_a_project_git_fails_to_list_is_could_not_tell(self):
         self.package()
         failed = subprocess.CompletedProcess([], 128, b"", b"fatal: index file corrupt")
         with patch.object(lane_coverage.subprocess, "run", return_value=failed):
-            result = lane_coverage.report(self.root, {"lanes": {"tests": lane("swift", "test")}})
+            result = lane_coverage.report(self.root, {"lanes": {"tests": lane(*SUITE)}})
         self.assertEqual(result["result"], COULD_NOT_TELL)
         self.assertIn("could not be listed", result["problems"][0])
         self.assertIn("not a pass", lane_coverage.doctor_warnings(result)[0])
@@ -101,12 +99,12 @@ class Answers(Project):
     def test_a_directory_that_is_no_repository_tracks_no_test(self):
         """The negative control of the last: no failure of git, and no pass either."""
         self.package()
-        result = lane_coverage.report(self.root, {"lanes": {"tests": lane("swift", "test")}})
+        result = lane_coverage.report(self.root, {"lanes": {"tests": lane(*SUITE)}})
         self.assertEqual((result["result"], result["problems"]), (NO_TESTS_FOUND, []))
 
     def test_finding_no_test_is_no_pass_and_no_warning(self):
-        self.write("Sources/P/P.swift", "struct P { }\n")
-        result = self.report({"build": lane("swift", "build")})
+        self.write("src/p.py", "P = 1\n")
+        result = self.report({"build": lane("qk", "docs", "check")})
         self.assertEqual(result["result"], NO_TESTS_FOUND)
         self.assertEqual(lane_coverage.doctor_warnings(result), [])
 
@@ -114,45 +112,45 @@ class Answers(Project):
 class Excluded(Project):
     def test_a_skipped_path_is_out_and_counted(self):
         self.package()
-        self.write("Examples/Kept/Record.swift", XCTEST.format(name="Record"))
-        result = self.report({"tests": lane("swift", "test")}, skip={"Examples/Kept/": "a qualification kept as a record"})
+        self.write("Examples/Kept/test_record.py", PYTHON.format(name="Record"))
+        result = self.report({"tests": lane(*SUITE)}, skip={"Examples/Kept/": "a qualification kept as a record"})
         self.assertEqual((result["result"], result["tests"], result["skipped"]), (EVERY_TEST_HAS_A_LANE, 1, 1))
 
     def test_a_skip_key_without_a_slash_is_one_file(self):
         self.package()
-        self.write("Examples/Kept/Record.swift", XCTEST.format(name="Record"))
-        self.write("Examples/Kept/Other.swift", XCTEST.format(name="Other"))
-        result = self.report({"tests": lane("swift", "test")}, skip={"Examples/Kept/Record.swift": "a record"})
-        self.assertEqual(result["noLane"], ["Examples/Kept/Other.swift: Other"])
+        self.write("Examples/Kept/test_record.py", PYTHON.format(name="Record"))
+        self.write("Examples/Kept/test_other.py", PYTHON.format(name="Other"))
+        result = self.report({"tests": lane(*SUITE)}, skip={"Examples/Kept/test_record.py": "a record"})
+        self.assertEqual(result["noLane"], ["Examples/Kept/test_other.py: Examples.Kept.test_other"])
 
     def test_measurements_evidence_and_vendored_code_stay_out_without_being_named(self):
         self.package()
-        for path in ["measurements/a/T.swift", "evidence/b/T.swift", "Sources/ThirdParty/x/T.swift"]:
-            self.write(path, XCTEST.format(name="Frozen"))
-        result = self.report({"tests": lane("swift", "test")})
+        for path in ["measurements/a/test_t.py", "evidence/b/test_t.py", "Sources/ThirdParty/x/test_t.py"]:
+            self.write(path, PYTHON.format(name="Frozen"))
+        result = self.report({"tests": lane(*SUITE)})
         self.assertEqual((result["result"], result["tests"], result["skipped"]), (EVERY_TEST_HAS_A_LANE, 1, 3))
 
     def test_a_nested_folder_named_evidence_is_still_read(self):
         """The negative control: only the top of a project holds its record directories."""
         self.package()
-        self.write("Examples/evidence/T.swift", XCTEST.format(name="Live"))
-        self.assertEqual(self.report({"tests": lane("swift", "test")})["result"], TESTS_WITHOUT_A_LANE)
+        self.write("Examples/evidence/test_t.py", PYTHON.format(name="Live"))
+        self.assertEqual(self.report({"tests": lane(*SUITE)})["result"], TESTS_WITHOUT_A_LANE)
 
 
 class Declared(Project):
     def test_a_stated_selection_answers_for_a_lane_that_cannot_be_read(self):
-        self.write("App/UITests/Flow.swift", XCTEST.format(name="Flow"))
+        self.write("App/UITests/test_flow.py", PYTHON.format(name="Flow"))
         result = self.report({"ui": lane(*SCRIPT)}, selects={"ui": ["App/UITests/"]})
         self.assertEqual((result["result"], result["unreadLanes"]), (EVERY_TEST_HAS_A_LANE, {}))
 
     def test_a_stated_selection_that_misses_a_test_finds_it(self):
-        self.write("App/UITests/Flow.swift", XCTEST.format(name="Flow"))
+        self.write("App/UITests/test_flow.py", PYTHON.format(name="Flow"))
         result = self.report({"ui": lane(*SCRIPT)}, selects={"ui": []})
         self.assertEqual(result["result"], TESTS_WITHOUT_A_LANE)
 
     def test_a_selection_stated_for_no_lane_is_could_not_tell(self):
         self.package()
-        result = self.report({"tests": lane("swift", "test")}, selects={"gone": []})
+        result = self.report({"tests": lane(*SUITE)}, selects={"gone": []})
         self.assertEqual(result["result"], COULD_NOT_TELL)
         self.assertIn("gone", result["problems"][0])
 
@@ -171,75 +169,15 @@ class Reading(Project):
     def selected(self, *command):
         return self.report({"lane": lane(*command)})
 
-    def test_swift_test_reads_the_named_package_and_a_target_path(self):
-        self.write("Sub/Package.swift", '.testTarget(name: "S", path: "Checks/S")')
-        self.write("Sub/Checks/S/A.swift", XCTEST.format(name="A"))
-        self.write("Tests/PTests/Other.swift", XCTEST.format(name="Other"))
-        result = self.selected("swift", "test", "--package-path", "Sub")
-        self.assertEqual((result["withLane"], result["noLane"]), (1, ["Tests/PTests/Other.swift: Other"]))
-
-    def test_eng_xctest_reads_as_swift_test_does(self):
-        self.package()
-        self.assertEqual(self.selected("python3", "scripts/qk", "xctest", "--jobs", "6")["result"], EVERY_TEST_HAS_A_LANE)
-
-    def test_a_filter_selects_the_classes_it_matches_and_skip_removes_them(self):
-        self.package()
-        self.write("Tests/PTests/Other.swift", XCTEST.format(name="Other"))
-        result = self.selected("env", "A=1", "swift", "test", "--filter", "PTests.Covered")
-        self.assertEqual(result["noLane"], ["Tests/PTests/Other.swift: Other"])
-        result = self.selected("swift", "test", "--skip", "Other$")
-        self.assertEqual(result["noLane"], ["Tests/PTests/Other.swift: Other"])
-
-    def test_a_filter_that_may_name_single_tests_cannot_be_read(self):
-        self.package()
-        for pattern in ["Covered/testIt", "testIt"]:  # one spells a test, and the other matches no class
-            with self.subTest(pattern):
-                self.assertEqual(self.selected("swift", "test", "--filter", pattern)["result"], COULD_NOT_TELL)
-
-    def test_a_manifest_that_computes_its_targets_cannot_be_read(self):
-        self.write("Package.swift", "let package = Package(name: \"P\", targets: names.map(Target.testTarget))\n")
-        self.write("Tests/PTests/A.swift", XCTEST.format(name="A"))
-        self.assertEqual(self.selected("swift", "test")["result"], COULD_NOT_TELL)
-
-    def test_a_missing_manifest_cannot_be_read(self):
-        self.write("Tests/PTests/A.swift", XCTEST.format(name="A"))
-        self.assertIn("Package.swift", self.selected("swift", "test")["unreadLanes"]["lane"])
-
-    def test_a_scheme_or_a_whole_target_cannot_be_read_but_a_named_class_can(self):
-        self.write("App/AUITests/Flow.swift", XCTEST.format(name="Flow"))
-        self.assertEqual(self.selected("xcodebuild", "test", "-scheme", "App")["result"], COULD_NOT_TELL)
-        self.assertEqual(self.selected("xcodebuild", "test", "-only-testing:AUITests")["result"], COULD_NOT_TELL)
-        self.assertEqual(self.selected("xcodebuild", "test", "-skip-testing:AUITests/Flow")["result"], COULD_NOT_TELL)
-        self.assertEqual(self.selected("xcodebuild", "test", "-only-testing:AUITests/Flow/testIt")["result"],
-                         EVERY_TEST_HAS_A_LANE)
-        self.assertEqual(self.selected("xcodebuild", "test", "-only-testing:AUITests/Elsewhere")["result"],
-                         TESTS_WITHOUT_A_LANE)
-
-    def test_eng_simulator_tests_reads_its_named_classes_as_xcodebuild_does(self):
-        self.write("App/AUITests/Flow.swift", XCTEST.format(name="Flow"))
-        run = ("python3", "scripts/qk", "simulator-tests", "--scheme", "P", "--device", "iPhone-17-Pro", "--")
-        self.assertEqual(self.selected(*run, "-only-testing:AUITests/Flow")["result"], EVERY_TEST_HAS_A_LANE)
-        self.assertEqual(self.selected(*run, "-only-testing:AUITests/Elsewhere")["result"], TESTS_WITHOUT_A_LANE)
-        # A device type's own selection adds or narrows, and is not read as every device's (vocaro/queuekeeper#663).
-        own = self.selected(*run[:-1], "--device-test-arg", "iPhone-17-Pro=-skip-testing:AUITests/Flow", "--",
-                            "-only-testing:AUITests/Flow")
-        self.assertEqual(own["result"], COULD_NOT_TELL)
-        self.assertIn("--device-test-arg", own["unreadLanes"]["lane"])
-        # Negative controls: what a scheme holds, a whole target and a skip are not spelled out class by class.
-        for words in ((), ("-only-testing:AUITests",), ("-skip-testing:AUITests/Flow",)):
-            with self.subTest(words):
-                self.assertEqual(self.selected(*run, *words)["result"], COULD_NOT_TELL)
-
     def test_commands_that_run_no_test_select_none_and_are_read(self):
-        self.write("App/AUITests/Flow.swift", XCTEST.format(name="Flow"))
-        for command in (["xcodebuild", "build", "-scheme", "A"], ["swift", "build"], ["swift", "run", "Tool"],
-                        ["python3", "scripts/qk", "docs", "check"], ["python3", "scripts/qk", "run", "--serial", "group"]):
+        self.write("App/AUITests/test_flow.py", PYTHON.format(name="Flow"))
+        for command in (["python3", "scripts/qk", "docs", "check"], ["python3", "scripts/qk", "run", "--serial", "group"]):
             with self.subTest(command):
                 self.assertEqual(self.selected(*command)["result"], TESTS_WITHOUT_A_LANE)
 
     def test_a_group_of_lanes_needs_no_reading(self):
         self.package()
-        result = self.report({"tests": lane("swift", "test"), "all": {"parallel": ["tests"]}})
+        result = self.report({"tests": lane(*SUITE), "all": {"parallel": ["tests"]}})
         self.assertEqual((result["result"], result["unreadLanes"]), (EVERY_TEST_HAS_A_LANE, {}))
 
     def python(self):
@@ -297,41 +235,7 @@ class Reading(Project):
 
     def test_a_python_file_named_for_tests_that_holds_none_is_no_test(self):
         self.write("tests/testing_support.py", "def helper(): pass\n")
-        self.assertEqual(self.selected("swift", "build")["result"], NO_TESTS_FOUND)
-
-
-class Finding(Project):
-    def found(self, **files):
-        for name, text in files.items(): self.write(f"{name}.swift", text)
-        result = self.report({"none": lane("swift", "build")})
-        return sorted(line.split(": ")[1] for line in result["noLane"])
-
-    def test_xctest_classes_and_swift_testing_suites(self):
-        self.assertEqual(self.found(A=XCTEST.format(name="A"), B=SWIFT_TESTING.format(name="B")), ["A", "B"])
-
-    def test_a_class_deriving_from_another_files_test_case_is_found_and_a_bare_base_is_not(self):
-        self.assertEqual(self.found(
-            Base="import XCTest\nclass Base: XCTestCase { func helper() { } }\n",
-            Derived="import XCTest\nfinal class Derived: Base { func testIt() { } }\n"), ["Derived"])
-
-    def test_a_test_in_a_struct_without_suite_is_its_structs_and_a_free_test_its_files(self):
-        self.assertEqual(self.found(
-            InStruct="import Testing\nstruct Plain {\n    @Test func a() { }\n}\n",
-            Free="import Testing\n@Test func b() { }\n"), ["Free", "Plain"])
-
-    def test_a_test_in_a_comment_or_a_string_is_no_test(self):
-        self.assertEqual(self.found(
-            Quiet='import XCTest\n// final class Hidden: XCTestCase { func testA() { } }\n'
-                  'let text = """\nfinal class Quoted: XCTestCase { func testB() { } }\n"""\n'
-                  'let line = "class Inline: XCTestCase { func testC() { } }"\n'), [])
-
-    def test_a_class_method_declares_no_class(self):
-        self.assertEqual(self.found(
-            Holder="import XCTest\nfinal class Holder: XCTestCase {\n    class func make() { }\n    func testIt() { }\n}\n"),
-            ["Holder"])
-
-    def test_at_test_without_the_testing_import_is_no_test(self):
-        self.assertEqual(self.found(Macro="@Test func notSwiftTesting() { }\n"), [])
+        self.assertEqual(self.selected("qk", "docs", "check")["result"], NO_TESTS_FOUND)
 
 
 class Doctor(Project):
@@ -350,17 +254,17 @@ class Doctor(Project):
 
     def test_doctor_states_every_test_has_a_lane(self):
         self.package()
-        status, shown = self.doctor({"tests": {**lane("swift", "test"), "timeout": 60}})
+        status, shown = self.doctor({"tests": {**lane(*SUITE), "timeout": 60}})
         self.assertEqual((status, shown["testLanes"]["result"]), (0, EVERY_TEST_HAS_A_LANE))
         self.assertFalse([w for w in shown["warnings"] if "belong to no lane" in w or "every test has a lane" in w])
 
     def test_doctor_warns_of_a_test_with_no_lane_and_still_exits_zero(self):
         """A warning, which changes no gate: whether this ever fails is the owner's to decide (#289)."""
         self.package()
-        self.write("Examples/UITests/Stale.swift", XCTEST.format(name="Stale"))
-        status, shown = self.doctor({"tests": {**lane("swift", "test"), "timeout": 60}})
+        self.write("Examples/UITests/test_stale.py", PYTHON.format(name="Stale"))
+        status, shown = self.doctor({"tests": {**lane(*SUITE), "timeout": 60}})
         self.assertEqual((status, shown["testLanes"]["result"]), (0, TESTS_WITHOUT_A_LANE))
-        self.assertTrue(any("belong to no lane" in w and "Stale" in w for w in shown["warnings"]))
+        self.assertTrue(any("belong to no lane" in w and "test_stale" in w for w in shown["warnings"]))
 
     def test_doctor_notes_when_a_stock_launcher_copy_differs(self):
         source = config.TOOLKIT_ROOT / "scripts/qk"
@@ -388,7 +292,7 @@ class Doctor(Project):
 
     def test_doctor_keeps_could_not_tell_apart_from_a_pass(self):
         self.package()
-        self.write("Examples/UITests/Stale.swift", XCTEST.format(name="Stale"))
+        self.write("Examples/UITests/test_stale.py", PYTHON.format(name="Stale"))
         status, shown = self.doctor({"ui": {**lane(*SCRIPT), "timeout": 60}})
         self.assertEqual((status, shown["testLanes"]["result"]), (0, COULD_NOT_TELL))
         self.assertTrue(any("could not tell" in w for w in shown["warnings"]))
@@ -400,13 +304,42 @@ class ThisRepository(unittest.TestCase):
         modules = [path.relative_to(root).as_posix() for path in (root / "tests").rglob("test_*.py")]
         result = lane_coverage.report(root, config.load(root), tracked=modules)
         self.assertEqual((result["result"], result["withLane"]), (EVERY_TEST_HAS_A_LANE, len(modules)))
-        # Over the whole tree: a lane filtered to Swift classes, storekit-tests, reads as unread among Python tests alone.
-        whole = lane_coverage.report(root, config.load(root))
-        self.assertEqual(whole["unreadLanes"], {})
-        for suite in ("AppKitSnapshotTests", "GoldenTests", "OffscreenWindowTests", "SRGBPixelSamplerTests",
-                      "VoiceOverSpeechTests", "UIKitSnapshotTests", "SpeechFixtureTests"):
-            with self.subTest(suite):
-                self.assertFalse([line for line in whole["noLane"] if line.endswith(f": {suite}")], "belongs to a gate lane")
+
+
+class PluginReader(plugins.TestReader):
+    """A language of a plugin's: a file NAME.spec is one test, and `spec PATH` runs those under PATH."""
+    def source(self, path): return path.endswith(".spec")
+    def holds(self, text): return "it" in text
+    def tests(self, sources): return {lane_coverage.Test("spec", path, path) for path, text in sources.items() if "it" in text}
+
+    def selection(self, root, words):
+        if words[0] == "qk": return lane_coverage.NOTHING if words[1] == "spec-lint" else None
+        if words[0] != "spec": return None
+        if len(words) < 2: raise lane_coverage.Unread("it names no folder")
+        return lane_coverage.Selection(lambda test: test.kind == "spec" and lane_coverage.under(test.path, words[1]), False)
+
+
+class Plugins(Project):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(plugins, "TEST_READERS", [PluginReader()]))
+        self.write("a/x.spec", "it")
+        self.write("b/y.spec", "it")
+
+    def test_a_plugins_tests_and_commands_are_read_beside_the_cores(self):
+        self.package()
+        result = self.report({"python": lane(*SUITE), "spec": lane("spec", "a"), "lint": lane("python3", "scripts/qk", "spec-lint")})
+        self.assertEqual((result["result"], result["tests"], result["noLane"]), (TESTS_WITHOUT_A_LANE, 3, ["b/y.spec: b/y.spec"]))
+
+    def test_a_command_the_plugin_cannot_read_is_could_not_tell_and_a_record_is_counted(self):
+        result = self.report({"spec": lane("spec")}, skip={"b/": "kept"})
+        self.assertEqual((result["result"], result["skipped"], result["unreadLanes"]), (COULD_NOT_TELL, 1, {"spec": "it names no folder"}))
+
+    def test_without_the_plugin_its_command_is_unread_and_never_a_pass(self):
+        with patch.object(plugins, "TEST_READERS", []):
+            result = self.report({"spec": lane("spec", "a"), "lint": lane("qk", "spec-lint")})
+        self.assertEqual((result["tests"], sorted(result["unreadLanes"])), (0, ["lint", "spec"]))
+        self.assertNotEqual(result["result"], EVERY_TEST_HAS_A_LANE)
 
 
 if __name__ == "__main__":

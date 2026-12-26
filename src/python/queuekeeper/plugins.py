@@ -555,6 +555,33 @@ class Reruns:
         self.rerun, self.failed, self.no_verdict = list(rerun), failed, no_verdict
 
 
+class TestReader:
+    """How a plugin reads the tests of its language and which of them a lane's command selects, from the tracked source
+    and the command's words alone, for `qk doctor` (lane_coverage). Register one in TEST_READERS. The core reads
+    Python's itself. Test, Selection, NOTHING and Unread are lane_coverage's."""
+
+    def source(self, path):
+        """Whether the tracked path is a file of this language, which tests and holds are then given."""
+        return False
+
+    def holds(self, text):
+        """Whether a file left out as a record holds a test, for the count of those left out."""
+        return False
+
+    def tests(self, sources):
+        """The Tests in sources, {path: text}, all of the project's files of this language that are not left out."""
+        return set()
+
+    def selection(self, root, words):
+        """The Selection of a command, whose words begin with its tool, "qk" for Queuekeeper's own; None when it is no
+        command of this plugin's; or Unread raised, with why, for one of its own that cannot be read."""
+        return None
+
+
+# Each a TestReader. The Apple plugin reads Swift's tests, and the commands of swift, xcodebuild, qk xctest and
+# qk simulator-tests.
+TEST_READERS = []
+
 # Each (lane) -> a Reruns for a lane, a lane's settings in queuekeeper.json, whose command runs tests the plugin reads,
 # or None. The merge queue then reruns a failed run's tests alone before a bisect, as it does a qk unittest lane's, and
 # records one that passes alone as a flake (vocaro/queuekeeper#109). The Unity plugin reads a qk unity test lane's, and
