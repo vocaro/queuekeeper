@@ -10,10 +10,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
+import tempfile
 import time
 
-from . import desktop_service, guest_desktop, tart_picker, tart_runner
+from queuekeeper import offload_host as host
+from . import desktop_service, guest_desktop, tart_bootstrap, tart_picker, tart_runner
 
 PAYLOAD = "desktop-service.json"
 INSTALLER = "install-desktop.py"
@@ -30,6 +33,17 @@ def approval(value):
             or any(not isinstance(digest, str) or not SHA.fullmatch(digest) for digest in value.values())):
         raise ValueError("invalid private desktop service approval")
     return value
+
+
+def earlier(recipe):
+    """The recipe as it was for the service that this one replaces: only the runner and the service differ."""
+    previous = recipe["previousService"]
+    if (not isinstance(previous, dict) or set(previous) != {"runnerVersion", "runnerSha256", "desktopService"}
+            or previous["runnerVersion"] not in tart_runner.PACKAGED_RUNNER_VERSIONS
+            or not isinstance(previous["runnerSha256"], str) or not SHA.fullmatch(previous["runnerSha256"])):
+        raise ValueError("invalid record of the earlier desktop service")
+    approval(previous["desktopService"])
+    return {**{key: value for key, value in recipe.items() if key != "previousService"}, **previous}
 
 
 def digest(raw):
@@ -72,6 +86,145 @@ def build(directory, recipe, runner, python, python_sha256, agent_sha256, *, key
     for name, raw in ((PAYLOAD, payload), (INSTALLER, installer), (APPROVAL, desktop_service.canonical(record))):
         write_new(directory / name, raw)
     return {key: value for key, value in record.items() if key != "key"}
+
+
+def replacement_materials(directory, profile, recipe, materials):
+    """The candidate's reviewed materials with the service and installer that replace its earlier ones."""
+    artifacts = tart_bootstrap.approved(directory, profile, only=tart_bootstrap.DESKTOP_FILES)
+    replaced = {**materials, **{name: {"sha256": artifacts[key]["sha256"], "size": artifacts[key]["size"]}
+                                for key, name in tart_bootstrap.DESKTOP_FILES.items()}}
+    verify_materials(recipe, replaced)
+    return replaced
+
+
+# Runs as qk-test in the attended guest. Its one input holds the administrator's password, so nothing it reads from the
+# terminal is ever printed: it answers with one fixed word.
+REPLACE = r"""
+import json, os, pty, re, select, shlex, shutil, signal, sys, tempfile, time
+LOAD = ("import hashlib, sys; raw = open(sys.argv[1], 'rb').read(); "
+        "hashlib.sha256(raw).hexdigest() == sys.argv[2] or sys.exit(3); "
+        "sys.argv = [sys.argv[1], *sys.argv[3:]]; exec(compile(raw, 'install-desktop.py', 'exec'), {'__name__': '__main__'})")
+ASK = "qk-administrator-password:"
+request = json.loads(sys.stdin.buffer.read())
+password = request["password"].encode() + b"\n"
+folder = tempfile.mkdtemp(prefix="qk-service-", dir="/private/tmp")
+answer, pid = "unanswered", None
+try:
+    for name in ("payload", "installer"):
+        with open(os.path.join(folder, name), "x") as stream: stream.write(request[name])
+    command = ["/usr/bin/sudo", "-k", "-p", ASK, "--", request["python"], "-I", "-S", "-c", LOAD,
+               os.path.join(folder, "installer"), request["installerSha256"], "replace",
+               os.path.join(folder, "payload"), request["payloadSha256"], request["previousSha256"]]
+    pid, terminal = pty.fork()
+    if pid == 0: os.execv("/usr/bin/su", ["su", "qk-admin", "-c", "exec " + shlex.join(command)])
+    seen, asked, end = b"", 0, time.monotonic() + 150
+    while time.monotonic() < end:
+        if not select.select([terminal], [], [], 1)[0]: continue
+        try: read = os.read(terminal, 4096)
+        except OSError: read = b""
+        if not read:
+            _, status = os.waitpid(pid, 0)
+            pid = None
+            answer = "replaced" if status == 0 and b"desktop service operation completed" in seen else (
+                "not-started" if b"did not start" in seen else "refused" if asked == 2 else "password")
+            break
+        seen = (seen + read)[-4096:]
+        prompt = re.search(rb"assword:\s*$", seen) if asked == 0 else seen.endswith(ASK.encode())
+        if prompt:
+            if asked == 2:
+                answer = "password"
+                break
+            os.write(terminal, password)
+            asked, seen = asked + 1, b""
+finally:
+    if pid:
+        os.kill(pid, signal.SIGHUP)
+        os.close(terminal)
+    shutil.rmtree(folder, ignore_errors=True)
+print(answer)
+"""
+REFUSED = {"password": "the VM did not accept its recorded qk-admin password",
+           "refused": "the VM's desktop service is not the reviewed earlier one, or it was in use",
+           "not-started": "the VM's new desktop service was installed but did not start",
+           "unanswered": "the VM did not finish replacing its desktop service"}
+
+
+def replace_guest(directory, profile, recipe, previous, password, execute):
+    """Have the attended guest replace exactly its earlier service, as its administrator. ServiceUnavailable says why not."""
+    service = approval(recipe["desktopService"])
+    artifacts = tart_bootstrap.approved(directory, profile, only=tart_bootstrap.DESKTOP_FILES)
+    raw = {key: Path(artifacts[key]["path"]).read_bytes() for key in tart_bootstrap.DESKTOP_FILES}
+    if digest(raw["desktop-service"]) != service["payloadSha256"] or digest(raw["desktop-installer"]) != service["installerSha256"]:
+        raise ValueError("review the approved offline desktop service payload and installer")
+    config = json.loads(base64.b64decode(json.loads(raw["desktop-service"])["config.json"]))
+    request = {"password": password, "payload": raw["desktop-service"].decode("ascii"),
+               "installer": raw["desktop-installer"].decode("utf-8"), "python": config["python"]["path"],
+               "payloadSha256": service["payloadSha256"], "installerSha256": service["installerSha256"],
+               "previousSha256": previous}
+    try: result = execute("-c", REPLACE, data=json.dumps(request).encode(), timeout=180, limit=4096)
+    except TimeoutError: raise ServiceUnavailable(REFUSED["unanswered"]) from None
+    answer = result.stdout.decode("ascii", "replace").strip()
+    if result.returncode or answer != "replaced":
+        raise ServiceUnavailable(REFUSED.get(answer, REFUSED["unanswered"]))
+
+
+def write_private(path, value):
+    """Replace one of the operator's private JSON files whole."""
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".service-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(value, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+
+def update(directory, profile):
+    """Build this version's runner and service for a set-up desktop profile, and approve them in its recipe in place of
+    the ones its VM has. The VM itself changes at its next --prepare-runner."""
+    from . import tart_provisioning
+    baselines = directory / "tart-baselines"
+    path, manifest = baselines / (profile + ".json"), baselines / (profile + "-bootstrap.json")
+    for private in (path, manifest):
+        info = private.lstat()
+        if private.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("the profile's recipe and bootstrap manifest must be your own private files")
+    recipe, entries = json.loads(path.read_text()), json.loads(manifest.read_text())
+    current = {key: recipe[key] for key in ("runnerVersion", "runnerSha256", "desktopService")}
+    approval(current["desktopService"])
+    if not isinstance(recipe.get("template"), str) or not host.LABEL.fullmatch(recipe["template"]):
+        raise ValueError("the recipe names no VM to update")
+    policy = json.loads((baselines / (recipe["template"] + ".json")).read_text())["freshProvisioning"]["policyId"]
+    if policy != tart_provisioning.policy(recipe):
+        # An update that was approved and never applied: the VM still has the one before it.
+        if "previousService" not in recipe or policy != tart_provisioning.policy(earlier(recipe)):
+            raise ValueError("the VM was not set up with this recipe")
+        previous = recipe["previousService"]
+    else: previous = current
+    payload = json.loads(Path(entries["desktop-service"]["path"]).read_bytes())
+    python = json.loads(base64.b64decode(payload["config.json"]))["python"]
+    if python["sha256"] != current["desktopService"]["pythonSha256"]:
+        raise ValueError("the earlier payload names another Python than the recipe")
+    runner = baselines / tart_runner.RUNNER_VERSION
+    native = digest(tart_runner.artifact_bytes(runner)) if runner.exists() else tart_runner.build(runner)
+    if (current["runnerVersion"] == tart_runner.RUNNER_VERSION and native == current["runnerSha256"]
+            and digest(SOURCE.read_bytes()) == current["desktopService"]["serviceSha256"]
+            and digest(BOOTSTRAP.read_bytes()) == current["desktopService"]["bootstrapSha256"]):
+        return False
+    recipe = {**{key: value for key, value in recipe.items() if key != "previousService"},
+              "runnerVersion": tart_runner.RUNNER_VERSION, "runnerSha256": native}
+    folder = Path(tempfile.mkdtemp(prefix=profile + "-service-", dir=baselines)).resolve()
+    build(folder, recipe, runner, python["path"], python["sha256"], current["desktopService"]["agentSha256"])
+    recipe.update(desktopService=json.loads((folder / APPROVAL).read_bytes()), previousService=previous)
+    for key, name in tart_bootstrap.DESKTOP_FILES.items():
+        entries[key] = {"path": str(folder / name), "sha256": digest((folder / name).read_bytes())}
+    write_private(manifest, entries)
+    write_private(path, recipe)
+    return True
 
 
 def verify_materials(recipe, materials):
@@ -223,7 +376,25 @@ def verify_guest(recipe, endpoint):
     return {**console, "startingConditions": starting_conditions(recipe["desktop"]["mode"], reply.get("startingConditions"))}
 
 
+def update_main(words):
+    parser = argparse.ArgumentParser(prog="tart_desktop_service update", description=update.__doc__)
+    parser.add_argument("profile")
+    args = parser.parse_args(words)
+    try:
+        if not host.LABEL.fullmatch(args.profile): raise ValueError("invalid profile name")
+        if update(host.EnvironmentRegistry().path.parent, args.profile):
+            print(f"{args.profile}'s recipe now names the new desktop service. Its VM runs no tests until you review and "
+                  "apply --prepare-runner, which replaces the service in the VM, and qualify it again.")
+        else: print(f"{args.profile}'s recipe already names this version's desktop service.")
+        return 0
+    except ValueError as error: print(f"desktop service update refused: {error}", file=sys.stderr)
+    except (OSError, TypeError, KeyError, subprocess.SubprocessError):
+        print("desktop service update refused: the recipe, its VM's record or its artifacts are missing or unreadable", file=sys.stderr)
+    return 2
+
+
 def main():
+    if sys.argv[1:2] == ["update"]: return update_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("recipe", type=Path)

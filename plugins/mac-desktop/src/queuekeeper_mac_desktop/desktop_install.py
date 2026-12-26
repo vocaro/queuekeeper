@@ -198,6 +198,34 @@ def remove(contents, config, *, root, state, socket, plist, owner, launch, bound
     plist.unlink()
 
 
+def installed(root, owner):
+    """The installed files and the digest of the payload they came from, which is rebuilt from them."""
+    safe_directory(root, owner)
+    contents = {}
+    with os.fdopen(os.open(root / "config.json", os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        config = json.loads(stream.read(LIMIT))
+    for name in file_modes(config):
+        with os.fdopen(os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+            contents[name] = stream.read(LIMIT)
+    payload = json.dumps({name: base64.b64encode(raw).decode("ascii") for name, raw in contents.items()},
+                         sort_keys=True, separators=(",", ":"))
+    return contents, config, digest(payload.encode("ascii"))
+
+
+def replace(contents, config, sha256, previous, *, root, state, socket, plist, owner, launch, boundary=Path("/")):
+    """Install over exactly the reviewed earlier service. One that an interrupted update already finished, or only
+    removed, is completed; anything else is refused before it is touched."""
+    options = dict(root=root, state=state, plist=plist, owner=owner, launch=launch, boundary=boundary)
+    if root.exists() or root.is_symlink():
+        ancestors(root, owner, boundary)
+        old, old_config, found = installed(root, owner)
+        if found == sha256: return
+        if found != previous:
+            raise ValueError("the installed service is not the reviewed earlier one")
+        remove(old, old_config, socket=socket, **options)
+    install(contents, config, **options)
+
+
 def launch(*args, check=True):
     result = subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=20)
     if check and result.returncode:
@@ -207,17 +235,21 @@ def launch(*args, check=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("install", "remove"))
+    parser.add_argument("operation", choices=("install", "remove", "replace"))
     parser.add_argument("payload", type=Path)
     parser.add_argument("sha256")
+    parser.add_argument("previous", nargs="?", help="with replace, the SHA-256 of the installed service's own payload")
     args = parser.parse_args()
+    if (args.operation == "replace") != (args.previous is not None):
+        parser.error("replace, and only replace, takes the earlier payload's SHA-256")
     try:
         if os.geteuid() != 0:
             raise ValueError("guest root approval is required")
         contents, config = approved(args.payload, args.sha256)
         options = dict(root=ROOT, state=STATE, plist=PLIST, owner=0, launch=launch)
-        if args.operation == "install":
-            install(contents, config, **options)
+        if args.operation != "remove":
+            if args.operation == "install": install(contents, config, **options)
+            else: replace(contents, config, args.sha256, args.previous, socket=SOCKET, **options)
             confirm(config, root=ROOT, socket=SOCKET, owner=0)
         else:
             remove(contents, config, socket=SOCKET, **options)

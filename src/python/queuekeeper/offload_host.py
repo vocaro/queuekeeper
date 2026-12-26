@@ -2623,12 +2623,14 @@ class BaselineJournal:
         return hashlib.sha256(json.dumps(setup, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def reserve(self, name, profile, revision, *, cost, slots, model, storage, network, image, recipe,
-                existing=False, staging=False, staged_from=None):
+                existing=False, staging=False, staged_from=None, replacing=False):
         """Charge the Mac for setting up the resource `name` before the provider creates or changes it. `revision` is
         the registration's reviewed revision (None for none), `cost` the reviewed budget, `slots` and `model` what
         admission holds. `existing` says the resource already exists, so it must not be a ready baseline; `staging`
         adds an unbound offline staging directory; `staged_from` is the fingerprint a runner stage starts from, which
-        lets a recovery account for that stage's boot. Also writes the marker that makes a lost journal fail closed."""
+        lets a recovery account for that stage's boot. `replacing` says that this setup replaces the service of an
+        existing resource: a ready baseline then stops being one in this same write, until it qualifies again. Also
+        writes the marker that makes a lost journal fail closed."""
         with self.registry._changing() as data:
             if data.get("baselineSetups"): raise ValueError("an earlier baseline setup needs recovery")
             item = self.registry.find(data, ("tart", profile))
@@ -2636,9 +2638,12 @@ class BaselineJournal:
                 raise ValueError("registration changed before baseline setup")
             if item and item.get("doctorReplacement"):
                 raise ValueError("registration has a pending doctor replacement")
-            if existing and any(registration["source"] == name and registration["verifiedAt"]
-                                for registration in data["registrations"] if registration["provider"] == "tart"):
+            using = [registration for registration in data["registrations"]
+                     if registration["provider"] == "tart" and registration["source"] == name and registration["verifiedAt"]]
+            if existing and using and not replacing:
                 raise ValueError("candidate became a ready baseline")
+            if replacing and any(registration["leases"] or registration.get("doctorReplacement") for registration in using):
+                raise ValueError("a profile is running tests from this baseline")
             placement = environment_placement(data)
             if refusal := environment_cost_refusal(placement, "tart", profile):
                 raise ValueError(refusal[1])
@@ -2650,6 +2655,10 @@ class BaselineJournal:
                                              "recipeId": recipe, "identity": None,
                                              **({"bootstrapDirectory": None} if staging else {}),
                                              **({"stagedFrom": staged_from} if staged_from else {})}}
+            if replacing:
+                for registration in using:
+                    registration.update(verifiedAt=None, baselineId=None, revision=data["revision"])
+                    registration.pop("baseline", None)
             marker = self.registry.path.parent / BASELINE_SETUP_MARKER
             with marker.open("ab") as stream: os.fsync(stream.fileno())
 

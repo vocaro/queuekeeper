@@ -61,8 +61,8 @@ DAEMON = plistlib.dumps({
 })
 
 
-def approved(directory, profile):
-    """Read only an operator-owned manifest and verify each local artifact."""
+def approved(directory, profile, *, only=None):
+    """Read only an operator-owned manifest and verify each local artifact, or just those that `only` names."""
     path = directory / "tart-baselines" / (profile + "-bootstrap.json")
     try:
         info = path.lstat()
@@ -74,6 +74,7 @@ def approved(directory, profile):
             raise ValueError()
         if bool(set(value) & set(DESKTOP_FILES)) and not set(DESKTOP_FILES) <= set(value):
             raise ValueError()
+        if only is not None: value = {key: value[key] for key in only}
         result = {}
         for key, entry in value.items():
             fields = {"path", "sha256"} | ({"sourceSha256"} if key == COPY_KEY else set())
@@ -105,7 +106,7 @@ def approved(directory, profile):
         if "xcode" in result and result["xcode"]["sha256"] in accepted_licenses(directory):
             result["xcode"]["licenseAccepted"] = True
         return result
-    except (OSError, ValueError):
+    except (KeyError, OSError, ValueError):
         raise ValueError("approve private local bootstrap artifacts and their SHA-256 digests") from None
 
 

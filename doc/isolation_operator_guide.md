@@ -231,7 +231,7 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 ### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-7` executable's Swift source. Existing pinned `qk-cli-3`, `qk-cli-4`, `qk-cli-5` and `qk-cli-6` CLI baselines remain supported. It can
+Queuekeeper includes the standalone `qk-cli-8` executable's Swift source. Existing pinned `qk-cli-3`, `qk-cli-4`, `qk-cli-5`, `qk-cli-6` and `qk-cli-7` CLI baselines remain supported. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
 private Tart guest-agent channel. The command-line path requires neither a GUI
 login service nor the clean-user provider. The executable and preparation path
@@ -252,7 +252,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-7" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-8" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -281,7 +281,7 @@ already exists, add `--existing` to generate the recipe without rebuilding it.
 
 ```sh
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-7" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-8" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --mode fresh-provisioning \
   --ipsw /private/operator/approved.ipsw --ipsw-sha256 APPROVED_SHA256 \
   > "$settings/tart-baselines/cli-v1.json"
@@ -738,7 +738,7 @@ The scoped console observation never proves guest-wide account, key or privacy s
 
 ### Prepare the protected desktop service
 
-The current packaged desktop runner uses the same pinned qk-cli-7 executable
+The current packaged desktop runner uses the same pinned qk-cli-8 executable
 for the Tart relay and hardened console helper. The optional root broker runs
 only inside the disposable guest. Its signing key is a randomly generated
 request authentication secret, separate from the executable's ad-hoc code
@@ -779,7 +779,7 @@ mkdir -m 700 "$settings/tart-desktop-service"
 qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
   python3 -m queuekeeper_mac_desktop.tart_desktop_service \
   "$settings/tart-desktop-service" "$settings/tart-baselines/PROFILE.json" \
-  "$settings/tart-baselines/qk-cli-7" --python GUEST_PYTHON \
+  "$settings/tart-baselines/qk-cli-8" --python GUEST_PYTHON \
   --python-sha256 PYTHON_SHA256 --agent-sha256 AGENT_SHA256
 ```
 
@@ -824,9 +824,28 @@ with a visible window, the isolated data link and no host clipboard, audio,
 USB or shared folders. The guest signs in `qk-test` by itself. If it shows its login window
 instead, use the password that the command shows in its Terminal window just before the
 guest starts, which also shows the administrator's.
-Once `qk-test` is signed in, the guest opens the target app and shows macOS's own questions
-about Accessibility, Screen Recording and Automation. Answer them yourself, with the
-`qk-admin` password where System Settings asks for one; Queuekeeper grants nothing.
+At its first sign-in, macOS shows `qk-test` its Setup Assistant, which covers everything else: click
+through it, without an Apple Account. The guest then opens the target app and shows macOS's own
+questions. Answer them yourself, with the `qk-admin` password each time System Settings asks for
+one; Queuekeeper grants nothing. On macOS 27 there are four:
+
+1. **Automation**: allow Python to control System Events.
+2. **Screen & System Audio Recording**, under **Privacy & Security** in System Settings: turn on
+   `python3.15`, or the version that the guest has.
+3. **Accessibility**, which macOS 27 keeps for Python under **System & App Protection Override** in
+   **Privacy & Security**, not in the Accessibility list. If Python is not listed there, click **+**, press
+   Command-Shift-G, enter the interpreter's path, such as
+   `/Library/Frameworks/Python.framework/Versions/3.15/bin/python3.15`, and open it. Click
+   **Override System Protections**, confirm each item, and click **Allow System & App Protection Override**.
+4. **The window picker**: once the other three are allowed, the guest makes a short recording, and macOS
+   says that Python is requesting to bypass the system private window picker. Click **Allow**.
+
+![macOS asking which apps Python may control](../assets/tart-protection-override-apps.png)
+
+![macOS's warning before it allows the override](../assets/tart-protection-override-warning.png)
+
+![macOS asking to bypass the window picker](../assets/tart-window-picker.png)
+
 The command prints what the guest still needs each time that changes, and the receiving Mac
 says it aloud while it waits. For Books, open the system Books app within that synthetic login if
 requested for the read-only diagnostic. Queuekeeper waits up to 15
@@ -851,7 +870,7 @@ sudo GUEST_PYTHON -I -S BOOTSTRAP_MOUNT/install-desktop.py \
 ```
 
 The installer creates the fixed root-owned broker, hardened native helper,
-trusted Python bootstrap, private configuration and system launch daemon. It
+trusted Python bootstrap, private configuration and system launch daemon. `install`
 will not replace an existing service. It never changes the dedicated user's
 permissions or privacy settings. Shut down the candidate and follow the
 existing `--prepare-runner` and disposable qualification workflow. The receiving
@@ -859,9 +878,27 @@ Mac checks a challenged, authenticated service status when staging, qualifying
 and before every attempt. A service status identifies the installed broker and
 artifacts; it does not establish actual console readiness or a qualified lane.
 
-To update, prepare a separate owned candidate with the newly reviewed payload,
-runner and private recipe. A failed replacement leaves the original ready
-generation intact. To remove from a disposable candidate, use the original
+When a new Queuekeeper version changes the service or its runner, replace them in the VM that a
+`provisioned-desktop` profile already has. The VM keeps its account and the permissions you allowed. On the
+receiving Mac, from a checkout of the new version:
+
+```sh
+qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
+  python3 -m queuekeeper_mac_desktop.tart_desktop_service update PROFILE
+```
+
+This builds the runner if it is missing and a new service payload with a new key, and approves both
+in `PROFILE.json` and `PROFILE-bootstrap.json`. The recipe keeps the approval that it replaces as
+`previousService`; leave it there. The VM has not changed yet, but the profile runs no tests from here on.
+Then review and apply `--prepare-runner` as for the first setup. Its plan names the service that it replaces
+as `replacesService`. In the VM, the new installer runs as `qk-admin` with the password recorded for the
+candidate, and replaces only a service whose files match the recorded payload exactly and that no test
+holds. The step then waits only for permissions that are still missing. The replacement is recorded in the
+VM's private history, and a profile that was ready has to qualify again. If the step fails, review and
+apply it again: it finishes a replacement that was interrupted between removing and installing.
+A VM whose `qk-admin` password was not recorded, or that was set up by hand, needs a separate candidate instead.
+
+To remove from a disposable candidate, use the original
 reviewed installer and payload with `remove` in place of `install`. The installer
 fences an in-flight request, refuses unresolved leases, verifies the exact
 installed files and confirms the launch daemon has stopped before removing its

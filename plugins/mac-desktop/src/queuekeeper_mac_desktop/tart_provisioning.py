@@ -9,7 +9,7 @@ def policy(recipe):
     # The operator names the candidate after restore. The separate, opt-in
     # observation policy is approved at staging and execution, not restore.
     # All material and restore approvals stay pinned to the original recipe.
-    restored_recipe = {key: value for key, value in recipe.items() if key != "template"}
+    restored_recipe = {key: value for key, value in recipe.items() if key not in ("template", "previousService")}
     restored_recipe["contract"] = {key: value for key, value in recipe["contract"].items()
                                    if key != "systemKeychain"}
     return tart.plan_id(restored_recipe)
@@ -32,6 +32,14 @@ def advance(origin, phase, before, after, **evidence):
     history = origin["freshProvisioning"]
     return dict(origin, freshProvisioning=dict(history, events=[
         *history["events"], {"phase": phase, "before": before, "after": after, **evidence}]))
+
+
+def replaced_service(origin, before, after, materials, recipe):
+    """The record of a candidate whose protected service was replaced by `recipe`'s, which it is bound to from here on."""
+    updated = advance(origin, "service-replaced", before, after, materials=materials,
+                      previousPolicyId=origin["freshProvisioning"]["policyId"])
+    updated["freshProvisioning"]["policyId"] = policy(recipe)
+    return dict(updated, bootstrapArtifacts=materials)
 
 
 def verify(origin, parent, recipe, installation, identity, *, staged=False):
@@ -92,7 +100,17 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                 if set(event) != expected or not materials_valid(event["materials"]):
                     raise ValueError()
                 materials = event["materials"]
-                tart_desktop_service.verify_materials(recipe, materials)
+                ready = False
+            elif phase == "service-replaced":
+                # Only the service and its installer may differ from what the first boot delivered.
+                service = set(tart_bootstrap.DESKTOP_FILES.values())
+                if (set(event) != keys | {"materials", "previousPolicyId"} or not materials
+                        or not host.provisioning_id(event["previousPolicyId"])
+                        or "desktopService" not in recipe or not materials_valid(event["materials"])
+                        or not service <= set(materials) or set(event["materials"]) != set(materials)
+                        or any(event["materials"][name] != materials[name] for name in set(materials) - service)):
+                    raise ValueError()
+                materials = event["materials"]
                 ready = False
             # stage-interrupted is a stage that never reported, recorded by its recovery. It approves nothing.
             elif phase in ("stage-check", "stage-interrupted", "staged"):
@@ -103,10 +121,15 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     if set(event) != keys | {"observations"}:
                         raise ValueError()
                     scope = "fileKeychains" in event["observations"]
+                    # A stage from before a service was replaced names the runner of its time, and approves nothing now.
+                    version = event["observations"]["runnerVersion"]
+                    if version not in tart_runner.PACKAGED_RUNNER_VERSIONS:
+                        raise ValueError()
                     tart_runner.fresh_probe(json.dumps(dict(event["observations"], mode=host.FRESH_MODE)),
-                                            desktop="desktop" in recipe, version=recipe["runnerVersion"],
+                                            desktop="desktop" in recipe, version=version,
                                             system_keychain=scope)
-                    ready = scope == bool(recipe["contract"].get("systemKeychain"))
+                    ready = (version == recipe["runnerVersion"]
+                             and scope == bool(recipe["contract"].get("systemKeychain")))
                 else:
                     if set(event) != keys:
                         raise ValueError()
@@ -118,6 +141,8 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
             raise ValueError()
         if materials != origin.get("bootstrapArtifacts"):
             raise ValueError()
+        if materials is not None:
+            tart_desktop_service.verify_materials(recipe, materials)
         return tart.plan_id({"image": image, "history": history, "generation": identity}), materials
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError("fresh-provisioning history is missing, changed or incomplete; restore and prepare a new approved candidate") from None
