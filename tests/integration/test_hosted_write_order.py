@@ -264,7 +264,8 @@ class WriteOrder(HostedProject):
 
 
 # Each path's writes, as recorded before the hosted round was split from the worker (vocaro/queuekeeper#626), except that a
-# failure is journaled and its journal removed only once it is settled (vocaro/queuekeeper#594): journal saves
+# failure is journaled and its journal removed only once it is settled (vocaro/queuekeeper#594), and that a combined
+# batch's originals are read again once its local gate has passed: journal saves
 # with what the journal then held, entry writes, GitHub calls, and the batch branch's pushes.
 ORDER = {
     "lands": """
@@ -282,7 +283,7 @@ ORDER = {
     """,
     "combined": """
         mark queued | github read 7 | record e7 originalChecks | github protection | journal | drop candidateChecks |
-        drop batchPullRequest | mark testing e7 | gate | journal localPassed | branch push |
+        drop batchPullRequest | mark testing e7 | gate | journal localPassed | github read 7 | branch push |
         journal creating localPassed | github create_batch | journal creating number localPassed |
         journal creating number localPassed checks=passed | record e7 batchPullRequest,candidateChecks,logs |
         github read 7 | github protection | github read batch | journal creating number localPassed checks=passed |
@@ -413,7 +414,7 @@ ORDER = {
         journal rejected | drop candidateChecks | drop batchPullRequest | failed 2 | mark queued e7 e8 |
         journal removed | github read 7 |
         record e7 originalChecks | github protection | journal | drop candidateChecks | drop batchPullRequest |
-        mark testing e7 | gate | journal localPassed | branch push | journal creating localPassed |
+        mark testing e7 | gate | journal localPassed | github read 7 | branch push | journal creating localPassed |
         github create_batch | journal creating number localPassed | journal creating number localPassed checks=passed |
         record e7 batchPullRequest,candidateChecks,logs | github read 7 | github protection | github read batch |
         journal creating number localPassed checks=passed | record e7 batchPullRequest,candidateChecks,logs |
@@ -431,12 +432,12 @@ ORDER = {
     """,
     "stale-receipt": """
         mark queued | github read 7 | record e7 originalChecks | github protection | journal | drop candidateChecks |
-        drop batchPullRequest | mark testing e7 | gate | journal localPassed | branch push |
+        drop batchPullRequest | mark testing e7 | gate | journal localPassed | github read 7 | branch push |
         journal creating localPassed | github create_batch | journal creating number localPassed |
         journal creating number localPassed checks=waiting | record e7 batchPullRequest,candidateChecks,logs |
         mark queued e7 | resume | mark queued | github read batch | github read 7 | record e7 originalChecks |
         journal creating number checks=waiting | mark testing e7 | gate |
-        journal creating number localPassed checks=waiting | github read batch |
+        journal creating number localPassed checks=waiting | github read 7 | github read batch |
         journal creating number localPassed checks=passed | record e7 batchPullRequest,candidateChecks,logs |
         github read 7 | github protection | github read batch | journal creating number localPassed checks=passed |
         record e7 batchPullRequest,candidateChecks,logs | github read 7 | record e7 originalChecks |

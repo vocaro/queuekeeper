@@ -3145,6 +3145,7 @@ def _land(root, args, directory=None, details=None):
                                       first_settled=True, unqueued=unqueued)
                     if waited == resources.BUSY: return waited
                     unqueued.read()
+                    if pull_request: still_approved(target, pull_request)
                     identifier, refused = submit()
                     if refused is not None and not refused.waits_for:
                         if not unqueued.entry():
@@ -3179,6 +3180,21 @@ def _land(root, args, directory=None, details=None):
         if details is not None and tidied is not None: details["branchCleanup"] = tidied
     warn(target)
     return status_
+
+
+def still_approved(root, pull_request):
+    """Raise ValueError when pull_request, looked up before qk land waited to queue it, may no longer be queued at that
+    head. While GitHub cannot say it stands: it is asked again before anything is published (pull_requests_lapsed).
+    One merged meanwhile stands too, as add then finds that main holds it."""
+    from . import pull_requests
+    number = pull_request["number"]
+    try: found = pull_requests.for_queue(root, number, pull_request["label"])
+    except pull_requests.NotApproved as error:
+        if error.unsure: return
+        raise
+    except pull_requests.AlreadyMerged: return
+    if found["head"] != pull_request["head"]:
+        raise ValueError(f"pull request {number} was pushed again while it waited to be queued")
 
 
 def tidy_branch(root, identifier, say=print, detach_landed=False):
@@ -12026,7 +12042,8 @@ def queue_labeled(root, say=print, quiet=True, *, start_project=None):
     no entry at its head yet, waiting, landed, failed or in conflict (vocaro/queuekeeper#376): the label is then the
     person's only step. An entry removed at that head does not count, so a label taken off and put back queues it
     again, and taking it off is how a person stops it. A pull request refused at a head, as one holding a merge is, is
-    not tried again until its head moves. Other projects ask GitHub nothing. 0, or 1 when gh could not list them.
+    not tried again until its head moves, but one whose label does not approve its head (pull_requests.NotApproved) is
+    looked at each time, as the label put back approves it, and said once. Other projects ask GitHub nothing. 0, or 1 when gh could not list them.
     quiet leaves out a project that is not pull-request-queue and a scan that queued nothing."""
     from . import pull_requests
     # origin/main as last fetched says whether to ask GitHub at all, so that no other project's look reaches out.
@@ -12055,18 +12072,35 @@ def queue_labeled(root, say=print, quiet=True, *, start_project=None):
     # Each refusal as {"head", "why"}; an older file kept the head alone.
     refused = {number: value if isinstance(value, dict) else {"head": value, "why": None}
                for number, value in refused.items() if isinstance(value, (dict, str))}
-    skipped = []
+    skipped, unapproved = [], []
     held = {(entry.get("branch"), entry.get("tip")) for entry in queue.all() if entry.get("state") != REMOVED}
     queued = blocked = 0
     for request in found:
         number, head = request["number"], request["head"]
         if (f"pull/{number}", head) in held: continue
-        if refused.get(str(number), {}).get("head") == head:
+        before = refused.get(str(number), {})
+        if before.get("head") == head and not before.get("unapproved"):
             skipped.append(f"#{number}" + (f" ({refused[str(number)]['why']})" if refused[str(number)].get("why") else ""))
             continue
         try:
             request = pull_requests.for_queue(root, number, label)
             identifier = add(root, request["head"], quiet_wait=True, pull_request=request, start_project=start_project)
+        except pull_requests.NotApproved as error:
+            why = str(error)
+            unapproved.append(why)
+            known = before if before.get("head") == head else {}
+            # A look GitHub did not answer takes back nothing said of this head, and is itself said once.
+            if error.unsure and known: continue
+            told = known.get("why") == why
+            posted = error.unsure or told and known.get("posted", False)
+            if not posted:
+                with contextlib.suppress(Exception):
+                    posted = pull_requests.post(root, head, "gate", "error", f"not queued: {why}",
+                                                say=(lambda words: None) if told else say)
+            refused[str(number)] = {"head": head, "why": why, "unapproved": True, "posted": bool(posted)}
+            if told: continue
+            say(f"pull request {number}, labeled {label}, was not queued at {head[:12]}: {why}")
+            continue
         except (ValueError, subprocess.SubprocessError, OSError) as error:
             if isinstance(error, (isolation.Invalid, isolation.Unavailable)): blocked = error.status
             refused[str(number)] = {"head": head, "why": str(error).split(":")[0][:120]}
@@ -12075,6 +12109,7 @@ def queue_labeled(root, say=print, quiet=True, *, start_project=None):
                 pull_requests.post(root, head, "gate", "error", f"not queued: {error}", say=say)
             say(f"pull request {number}, labeled {label}, was not queued at {head[:12]}: {error}")
             continue
+        refused.pop(str(number), None)
         if identifier:
             queued += 1
             say(f"queued pull request {number}, labeled {label}, at {head[:12]} as {identifier}")
@@ -12084,7 +12119,8 @@ def queue_labeled(root, say=print, quiet=True, *, start_project=None):
     with contextlib.suppress(OSError): refused_file.write_text(json.dumps(refused))
     if not queued and not quiet:
         say(f"no pull request labeled {label} is waiting to be queued"
-            + (f"; skipped until pushed again: {', '.join(skipped)}" if skipped else ""))
+            + (f"; skipped until pushed again: {', '.join(skipped)}" if skipped else "")
+            + "".join(f"; {why}" for why in unapproved))
     return blocked
 
 

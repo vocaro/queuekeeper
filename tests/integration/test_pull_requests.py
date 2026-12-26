@@ -23,6 +23,11 @@ case "$1 $2" in
   "pr view") cat "$FAKE_GH_PR" ;;
   "pr list") cat "${FAKE_GH_LIST:-$FAKE_GH_PR}" ;;
   "auth status") [ -z "$FAKE_GH_SIGNED_OUT" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; } ;;
+  "api --paginate") cat "$FAKE_GH_EVENTS" ;;
+  "api repos/"*"/activity?"*) [ -e "$FAKE_GH_PUSHES" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$FAKE_GH_PUSHES" ;;
+  "api repos/"*"/permission") [ -s "$FAKE_GH_PERMISSION" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$FAKE_GH_PERMISSION" ;;
   "api --method") exit "${FAKE_GH_POST_STATUS:-0}" ;;
   *) echo "fake gh: unexpected $*" >&2; exit 1 ;;
 esac
@@ -37,12 +42,15 @@ class PullRequestCheck(unittest.TestCase):
         bin_.mkdir()
         host_isolation.executable(bin_ / "gh", FAKE_GH)
         self.log, self.request = self.root / "gh.log", self.root / "pr.json"
+        self.events, self.pushes, self.permission = (self.root / name for name in ("events", "pushes", "permission"))
         identity = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Test",
                     "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "Test",
                     "GIT_COMMITTER_EMAIL": "test@example.com"}
         without = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
         self.enterContext(patch.dict(os.environ, {**without, **identity, "PATH": f"{bin_}:{os.environ['PATH']}",
-                                                  "FAKE_GH_LOG": str(self.log), "FAKE_GH_PR": str(self.request)},
+                                                  "FAKE_GH_LOG": str(self.log), "FAKE_GH_PR": str(self.request),
+                                                  "FAKE_GH_EVENTS": str(self.events), "FAKE_GH_PUSHES": str(self.pushes),
+                                                  "FAKE_GH_PERMISSION": str(self.permission)},
                                      clear=True))
         self.origin, self.project = self.root / "origin.git", self.root / "project"
         self.git(self.root, "init", "-q", "--bare", "-b", "main", str(self.origin))
@@ -65,6 +73,7 @@ class PullRequestCheck(unittest.TestCase):
         self.git(self.project, "push", "-q", "origin", "main")
         self.git(self.project, "checkout", "-q", "feature")
         self.pull_request()
+        self.approve()
         self.ran = []
 
     def git(self, directory, *words):
@@ -81,7 +90,18 @@ class PullRequestCheck(unittest.TestCase):
 
     def pull_request(self, **fields):
         self.request.write_text(json.dumps({"number": 7, "headRefOid": self.head, "baseRefName": "main",
-                                            "url": "https://github.com/o/r/pull/7", "state": "OPEN", "isDraft": False, **fields}))
+                                            "url": "https://github.com/o/r/pull/7", "state": "OPEN", "isDraft": False,
+                                            "headRefName": "feature", "headRepository": {"name": "r"},
+                                            "headRepositoryOwner": {"login": "o"}, **fields}))
+
+    def approve(self, *events, pushed="2026-12-01T10:00:00Z", after=None, permission="write"):
+        """What GitHub records of the pull request: each (time, label, who) labeling, one after the push by default;
+        when its branch was last pushed, and to what; and the access of whoever is asked about."""
+        events = events or (("2026-12-01T11:00:00Z", "queue", "owner"),)
+        self.events.write_text(json.dumps([[{"event": "labeled", "created_at": at, "label": {"name": label},
+                                             "actor": {"login": who} if who else None} for at, label, who in events]]))
+        self.pushes.write_text(json.dumps([{"after": after or self.head, "timestamp": pushed}] if pushed else []))
+        self.permission.write_text(json.dumps({"permission": permission}) if permission else "")
 
     def lane(self, *statuses):
         """Patch the lane runner to exit with statuses in turn, recording each lane and what its tree held."""
@@ -272,9 +292,9 @@ class PullRequestCheck(unittest.TestCase):
     def test_the_queue_takes_an_open_labeled_pull_request_on_main(self):
         self.pull_request(labels=[{"name": "queue"}], isDraft=False, title="Add the feature", headRefName="feature")
         found = pull_requests.for_queue(self.project, 7, "queue")
-        self.assertEqual(found, {"number": 7, "head": self.head, "title": "Add the feature", "headRefName": "feature",
+        self.assertEqual(found, {"number": 7, "head": self.head, "title": "Add the feature", "headRefName": "o/feature",
                                  "url": "https://github.com/o/r/pull/7", "label": "queue"})
-        self.assertEqual(pull_requests.merge_message(found), "Merge pull request #7 from feature\n\nAdd the feature")
+        self.assertEqual(pull_requests.merge_message(found), "Merge pull request #7 from o/feature\n\nAdd the feature")
         # As GitHub's own merge subject names it, OWNER/BRANCH, when gh names the head's owner.
         self.pull_request(labels=[{"name": "queue"}], headRefName="feature", headRepositoryOwner={"login": "o"})
         self.assertEqual(pull_requests.for_queue(self.project, 7, "queue")["headRefName"], "o/feature")
@@ -285,10 +305,81 @@ class PullRequestCheck(unittest.TestCase):
                              ({"labels": [{"name": "queue"}], "headRefOid": "0" * 40}, "land it again")):
             with self.subTest(said=said):
                 self.pull_request(**fields)
+                self.approve(after=fields.get("headRefOid"))
                 with self.assertRaisesRegex(ValueError, said): pull_requests.for_queue(self.project, 7, "queue")
+        self.pull_request(labels=[{"name": "queue"}], state="MERGED")
+        with self.assertRaises(pull_requests.AlreadyMerged): pull_requests.for_queue(self.project, 7, "queue")
         # Another label name, as pullRequests.label gives.
         self.pull_request(labels=[{"name": "ship-it"}])
+        self.approve(("2026-12-01T11:00:00Z", "ship-it", "owner"))
         self.assertEqual(pull_requests.for_queue(self.project, 7, "ship-it")["label"], "ship-it")
+
+    def test_the_label_approves_only_the_commit_it_was_added_to(self):
+        """By GitHub's own record of the last push to the branch and of the label, never a commit's date."""
+        self.pull_request(labels=[{"name": "queue"}])
+        request = {"number": 7, "label": "queue"}
+        label = lambda at, who="owner", name="queue": (at, name, who)
+        for name, events, fields, said in (
+                ("pushed after the label", [label("2026-12-01T09:00:00Z")], {}, "pushed after its queue label"),
+                ("pushed in the label's second", [label("2026-12-01T10:00:00Z")], {}, "pushed after its queue label"),
+                ("another label since", [label("2026-12-01T09:00:00Z"), label("2026-12-01T11:00:00Z", name="docs")], {},
+                 "pushed after its queue label"),
+                ("the record still names another commit", [], {"after": "1" * 40}, "no record"),
+                ("no push on record", [], {"pushed": None}, "no record"),
+                ("labeled by someone who may not write", [], {"permission": "read"}, "not someone with write access"),
+                ("labeled by no collaborator", [], {"permission": None}, "not someone with write access"),
+                ("labeled again by someone who may not write",
+                 [label("2026-12-01T11:00:00Z"), label("2026-12-01T12:00:00Z", None)], {},
+                 "not someone with write access"),
+                ("no labeling on record", [label("2026-12-01T11:00:00Z", name="docs")], {}, "no record")):
+            with self.subTest(name):
+                self.approve(*events, **fields)
+                with self.assertRaisesRegex(pull_requests.NotApproved, said) as refused:
+                    pull_requests.for_queue(self.project, 7, "queue")
+                self.assertFalse(refused.exception.unsure)
+                approved, why = pull_requests.recheck(self.project, request, self.head)
+                self.assertIs(approved, False)
+                self.assertIn(said, why)
+        # The label taken off and put back after the push approves what was pushed.
+        self.approve(label("2026-12-01T09:00:00Z"), label("2026-12-01T10:00:01Z"))
+        self.assertEqual(pull_requests.for_queue(self.project, 7, "queue")["head"], self.head)
+        self.assertEqual(pull_requests.recheck(self.project, request, self.head), (True, None))
+        # Nor has a fork gh may not read, or one that is gone.
+        self.pushes.unlink()
+        with self.assertRaisesRegex(pull_requests.NotApproved, "no record") as refused:
+            pull_requests.for_queue(self.project, 7, "queue")
+        self.assertFalse(refused.exception.unsure)
+        self.approve()
+        self.pull_request(labels=[{"name": "queue"}], headRepository=None)
+        with self.assertRaisesRegex(pull_requests.NotApproved, "no record"):
+            pull_requests.for_queue(self.project, 7, "queue")
+
+    def test_an_approval_github_cannot_confirm_is_neither_given_nor_refused(self):
+        self.pull_request(labels=[{"name": "queue"}])
+        for name in ("events", "pushes", "permission"):
+            with self.subTest(name):
+                self.approve()
+                getattr(self, name).write_text("not json")
+                with self.assertRaises(pull_requests.NotApproved) as refused:
+                    pull_requests.for_queue(self.project, 7, "queue")
+                self.assertTrue(refused.exception.unsure)
+                self.assertIsNone(pull_requests.recheck(self.project, {"number": 7, "label": "queue"}, self.head)[0])
+        # Nor does a lookup that failed before the approval was asked for refuse anything.
+        self.approve()
+        for name, text in (("no answer", "not json"), ("a head pushed over", None)):
+            with self.subTest(name), self.assertRaises(pull_requests.NotApproved) as refused:
+                if text: self.request.write_text(text)
+                else:
+                    self.pull_request(labels=[{"name": "queue"}], headRefOid="0" * 40)
+                    self.approve(after="0" * 40)
+                pull_requests.for_queue(self.project, 7, "queue")
+            self.assertTrue(refused.exception.unsure)
+
+    def test_the_push_is_looked_up_on_the_branch_it_was_made_to(self):
+        self.pull_request(labels=[{"name": "queue"}], headRefName="fix/a&b#1", headRepository={"name": "fork"},
+                          headRepositoryOwner={"login": "someone"})
+        pull_requests.for_queue(self.project, 7, "queue")
+        self.assertIn("repos/someone/fork/activity?ref=refs/heads/fix/a%26b%231&per_page=1", self.log.read_text())
 
     def test_the_queue_rechecks_a_pull_request_before_pushing_it(self):
         request = {"number": 7, "label": "queue"}
@@ -319,11 +410,12 @@ class PullRequestCheck(unittest.TestCase):
 
     def test_open_pull_requests_without_a_status_of_the_lanes_are_checked_one_by_one(self):
         self.request.write_text(json.dumps([
-            {"number": 7, "isDraft": False, "statusCheckRollup": []},
-            {"number": 8, "isDraft": False, "statusCheckRollup": [{"__typename": "StatusContext",
+            {"number": 7, "isDraft": False, "isCrossRepository": False, "statusCheckRollup": []},
+            {"number": 8, "isDraft": False, "isCrossRepository": False, "statusCheckRollup": [{"__typename": "StatusContext",
                                                                      "context": "queuekeeper/gate", "state": "SUCCESS"}]},
             {"number": 9, "isDraft": True, "statusCheckRollup": []},
-            {"number": 10, "isDraft": False, "statusCheckRollup": [{"__typename": "CheckRun", "name": "ci"}]}]))
+            {"number": 10, "isDraft": False, "isCrossRepository": False,
+             "statusCheckRollup": [{"__typename": "CheckRun", "name": "ci"}]}]))
         self.assertEqual(pull_requests.unchecked(self.project, ["gate"]), [7, 10])
         self.assertEqual(pull_requests.unchecked(self.project, ["gate", "build"]), [7, 8, 10])
         checked = []
@@ -339,6 +431,37 @@ class PullRequestCheck(unittest.TestCase):
         self.assertIn("every open pull request on main has its queuekeeper/gate status", said[0])
         self.request.write_text("not json")
         with self.assertRaisesRegex(ValueError, "JSON"): pull_requests.unchecked(self.project, ["gate"])
+
+    def test_a_look_leaves_a_pull_request_from_another_repository_to_a_person(self):
+        """One from a fork, or whose origin gh does not say, is named and not run; qk pr check NUMBER runs it."""
+        self.request.write_text(json.dumps([
+            {"number": 7, "isDraft": False, "isCrossRepository": True, "statusCheckRollup": []},
+            {"number": 8, "isDraft": False, "statusCheckRollup": []},
+            {"number": 9, "isDraft": False, "isCrossRepository": False, "statusCheckRollup": []},
+            {"number": 11, "isDraft": False, "isCrossRepository": True,
+             "statusCheckRollup": [{"context": "queuekeeper/gate"}]}]))
+        checked, said = [], []
+        with patch.object(pull_requests, "check", lambda root, number, lanes: checked.append(number) or 0):
+            self.assertEqual(pull_requests.check_open(self.project, ["gate"], say=said.append), 0)
+        self.assertEqual(checked, [9])
+        self.assertIn("not checking pull requests 7, 8, from another repository", " ".join(said))
+        self.assertIn("qk pr check NUMBER", " ".join(said))
+        self.pull_request(isCrossRepository=True)
+        with self.lane(0): status, told = self.qk("7")
+        self.assertEqual((status, [lane for lane, _ in self.ran]), (0, ["gate"]), told)
+
+    def test_a_check_runs_this_queuekeeper_and_never_the_pull_requests_launcher(self):
+        (self.project / "scripts").mkdir()
+        self.write("scripts/qk", "raise SystemExit(0)\n")
+        with patch.object(pull_requests.subprocess, "run") as ran, \
+                patch.dict(os.environ, {"QUEUEKEEPER_ROOT": "vendored"}):
+            ran.return_value.returncode = 5
+            self.assertEqual(pull_requests.run_lane(self.project, "gate"), 5)
+        [command] = ran.call_args.args
+        self.assertEqual(command[1:], [str(pull_requests.configuration.TOOLKIT_ROOT / "bin/qk"), "--project",
+                                       str(self.project), "run", "gate"])
+        # bin/qk hands over to the Queuekeeper this names, and would find "vendored" in the pull request's checkout.
+        self.assertEqual(ran.call_args.kwargs["env"]["QUEUEKEEPER_ROOT"], str(pull_requests.configuration.TOOLKIT_ROOT))
 
     def test_qk_pr_check_open_takes_no_number(self):
         with self.assertRaises(SystemExit) as stopped: self.qk("--open", "7")

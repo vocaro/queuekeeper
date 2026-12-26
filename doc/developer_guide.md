@@ -5323,6 +5323,16 @@ cannot identify its blocked stack; they include the wait channels of other proce
 uninterruptible wait when that state is read. A quiet probe does not rule out an intermittent stall, and
 a timeout without arguments does not establish that argument reads never stall too.
 
+### What a pull request's label approves
+
+A label names no commit, so `pull_requests.approval` decides which one it approves: the last push to the
+branch must be of the pull request's head and older than the label's last adding, and whoever added it must
+have write access. It uses GitHub's repository activity and issue events, whose times GitHub sets. Commit
+dates are the author's to choose, and recording the head at the launcher's next look would approve a push made
+in the two minutes before it. Where the record is missing or names another commit nothing is approved, and where
+GitHub cannot answer the look tries again and a landing holds. `for_queue` asks before queuing, and `recheck` and
+`hosted_batches.original_lapse` before anything is published.
+
 ### No hosted CI
 
 The gate runs only through the merge queue, on the owner's Macs, and that is Queuekeeper's CI. No

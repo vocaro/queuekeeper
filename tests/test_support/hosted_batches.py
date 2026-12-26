@@ -22,6 +22,8 @@ class FakeGitHub:
         self.lost_reply = False
         self.lost_create_reply = False
         self.divergent_merge = False
+        # What GitHub's records say of an original's approval at its head, unless a test says otherwise.
+        self.approvals = {}
 
     def protection(self, required):
         assert required == (hosted_validation.RequiredCheck("Candidate CI", 123),)
@@ -34,6 +36,9 @@ class FakeGitHub:
         return {"head": {"sha": original}, "base": {"ref": "main", "repo": {"full_name": self.repository}},
                 "labels": self.labels.get(number, [{"name": "queue"}]), "draft": False,
                 "merged": merged, "state": "closed" if merged else "open"}
+
+    def approval(self, number, original, label):
+        return self.approvals.get(number, (True, None))
 
     def find_batch(self, branch):
         return [dict(request) for request in self.requests.values() if request["head"]["ref"] == branch]
