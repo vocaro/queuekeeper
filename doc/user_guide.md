@@ -3100,7 +3100,8 @@ check could move to `release.lanes`. Add a reading to an existing proposal only 
 materially different evidence, such as a much higher median or fewer runs left out for load. The
 owner approves a move or a higher budget.
 
-`qk doctor` also warns of a `gate` with no budget, and of a `gate` that takes a physical device.
+`qk doctor` also warns of a `gate` with no budget and, in a project that loads a mobile platform's plugin, of a
+`gate` that takes a physical device.
 
 **Release lanes and when they are due.** `release.lanes` names the checks that run on the release
 commit instead of on every landing. The toolkit's checkpoint calls a release lane due once main holds
