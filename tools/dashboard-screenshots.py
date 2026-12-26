@@ -74,7 +74,8 @@ from queuekeeper.checkout import activate
 activate(CHECKOUT)
 from queuekeeper import health, host_health, landing_estimate, lane_timing, queue_logs, round_feed, trends, views  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
-from queuekeeper_dashboard import flow as flows, panels, server  # noqa: E402
+from queuekeeper_dashboard import panels, server  # noqa: E402
+from queuekeeper_sections import flow as flows, queue as answers  # noqa: E402
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 REPOSITORY, WIDTH, SCALE = "lumen-ios", 1000, 2
@@ -129,7 +130,7 @@ ESTIMATE = {"from": ago(-180), "to": ago(-540), "rounds": 1, "basis": ["20 passi
 # The Claude session two of lumen-ios's entries came from, which the Claude pane's picture is taken in
 # (tools/claude-pane-screenshot.py).
 SESSION = "local_readme"
-# Each entry as the panel gives it, with whose it is (queue.agent) as "by".
+# Each entry as the panel gives it, with whose it is (flow.agent) as "by".
 WAITING = [
     {"id": E["0412"], "state": "testing", "subject": "Cache decoded thumbnails between launches",
      "branch": "claude/thumbnail-cache", "commits": 2, "submitted": ago(410), "by": "Claude", "session": SESSION, "landing": ESTIMATE},
@@ -521,11 +522,11 @@ for name, found in MADE_UP.items():
         round_ = found["queue"].get("round") or {}
         found["queue"].update(order({**found["queue"], "round": {**round_, "gates": {
             gate["role"]: gate for gate in round_.get("gates") or []}}}))
-    testing, pending = panels.load("queue").split(found["queue"])
+    testing, pending = answers.split(found["queue"])
     found["queue"]["blocks"] = landing_estimate.stack((found["queue"].get("round") or {}).get("gates"), testing,
                                                       sorted(pending, key=lambda one: one.get("submitted") or 0),
                                                       found["queue"]["overview"]["trend"].get("medianGateSeconds") or 300, NOW)
-    found["queue"] = panels.load("queue").finish(name, found["queue"])
+    found["queue"] = answers.finish(name, found["queue"])
 OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": ago(5)},
                              {"name": ORBIT + "-gate.log", "size": 88213, "modified": ago(5), "round": ORBIT[:15], "commit": ORBIT[16:],
                               "lane": "gate", "running": True}],
@@ -548,8 +549,7 @@ def everywhere(tab, query, data=MADE_UP):
         if query.get("admission"):
             detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
             return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None})
-        queue = panels.load("queue")
-        return presented("farm", {**PANELS["farm"], "flow": flows.model(queue.combine([(name, found["queue"], None) for name, found in data.items()]))})
+        return presented("farm", {**PANELS["farm"], "flow": flows.model(answers.combine([(name, found["queue"], None) for name, found in data.items()]))})
     if tab == "about": return panels.load("about").answer()
     if tab == "logs":
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
@@ -561,7 +561,7 @@ def everywhere(tab, query, data=MADE_UP):
     parts = [(name, found[tab], None) for name, found in data.items()]
     # One session's alone only when asked, so that --compare can draw an older checkout's page, whose combine has no session.
     alone = {"session": query["session"]} if query.get("session") else {}
-    combined = panels.load(tab).combine(parts, now=NOW, **alone) if tab == "queue" else panels.load(tab).combine(parts)
+    combined = answers.combine(parts, now=NOW, **alone) if tab == "queue" else panels.load(tab).combine(parts)
     if tab == "history": return presented(tab, combined, query, several=True)
     return presented(tab, combined) if tab == "activity" else combined
 
@@ -625,7 +625,7 @@ class App(server.App):
                 # A missing entry may make the panel look for its record. Only an empty private directory is available.
                 with tempfile.TemporaryDirectory() as folder:
                     repository = type("Repository", (), {"name": name, "root": Path(folder), "directory": Path(folder)})()
-                    return {**own["queue"], "detail": panels.load("queue").detail(repository, query, state)}
+                    return {**own["queue"], "detail": answers.detail(repository, query, state)}
             if parts[3] == "farm" and query.get("admission"):
                 detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
                 for host in PANELS["farm"]["hosts"]:
@@ -664,7 +664,7 @@ class DemoApp(App):
                                                    "suggestedCommands": [["qk", "queue", "resume"]]}}]
         held["attention"] = [{"level": "warning", "title": "Queue held", "at": ago(300),
                               "text": "Waiting for the owner to resume the queue", "reason": "The gate gave no verdict twice"}]
-        data["harbor-mac"]["queue"] = panels.load("queue").finish("harbor-mac", held)
+        data["harbor-mac"]["queue"] = answers.finish("harbor-mac", held)
         next(row for row in listings if row["name"] == "harbor-mac").update(
             level="danger", headline=headline, detail=detail)
         super().__init__(data=data, repositories=listings)
@@ -946,7 +946,7 @@ def comparison_cases():
             queue["round"]["gates"][0]["began"] = ago(1800)
         elif scenario == "other-panels":
             overview["lines"] = [{"level": "warning", "panel": "farm", "title": "Host busy", "text": "All slots are in use"}]
-        data[REPOSITORY]["queue"] = panels.load("queue").finish(REPOSITORY, queue)
+        data[REPOSITORY]["queue"] = answers.finish(REPOSITORY, queue)
         # In the all-repository variants, show the scenario on the lively repository beside the others.
         # For the completely empty view the all-repository picker and panel have no repositories at all.
         if scenario == "empty":

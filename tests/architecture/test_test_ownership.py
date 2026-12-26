@@ -248,7 +248,7 @@ class Controls(unittest.TestCase):
                         "tests/test_support/new.py: test_support.new has no owner", "USES = ()", "REGISTERS")
         self.assert_one({"apple/fixture_data.py": ""}, "apple.fixture_data has no owner")
         self.assert_one({"visibility/test_new.py": "import queuekeeper_watch\n"},
-                        "visibility.test_new has no owner", "test_FEATURE.py", "dashboard, notify, watch")
+                        "visibility.test_new has no owner", "test_FEATURE.py", "claude-pane, codex-pane, dashboard, notify, watch")
 
     def test_a_declaration_names_components(self):
         for declaration in ("USES = ('queuekeeper_aple',)", "USES = tuple(NAMES)", "USES = 3"):

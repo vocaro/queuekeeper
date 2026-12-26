@@ -9,10 +9,11 @@ It serves 127.0.0.1 unless --bind names another address; --https adds a password
 """
 from queuekeeper import plugins
 
+REQUIRES = ("queuekeeper_sections",)
+
 HELP = "open the web dashboard of every queue and Mac"
 
 
 def register():
-    from . import command, registry
+    from . import command
     plugins.COMMANDS["dashboard"] = (HELP, command.main)
-    plugins.AFTER_EVENT.append(registry.note)

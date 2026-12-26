@@ -221,10 +221,11 @@ run `/queue` in a session to open it.
 On a release newer than v2.0.0, or on `main`, install it with:
 
 ```sh
-qk agents pane setup
+qk features enable claude-pane
+qk claude-pane setup
 ```
 
-v2.0.0 has no `pane setup`. With that release checked out, install it with:
+v2.0.0 has no `claude-pane`. With that release checked out, install it with:
 
 ```sh
 claude plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane

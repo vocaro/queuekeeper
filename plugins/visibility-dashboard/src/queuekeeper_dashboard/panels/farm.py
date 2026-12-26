@@ -7,9 +7,11 @@ import math
 import time
 
 from queuekeeper import views
-from .. import admission_ids, flow as flows, now as words, sources
+from queuekeeper_sections import flow as flows, now as words, sources
+from queuekeeper_sections.farm import HELD, ORDER, summary  # noqa: F401 -- summary is Home's
+from .. import admission_ids
 
-TITLE, ORDER = "Farm", 20
+TITLE = "Farm"
 
 
 def project_of(found):
@@ -135,30 +137,10 @@ def everywhere(repositories, query, source=None):
     return present(answer, None)
 
 
-def summary(repository, source=None):
-    fleet = (source or sources.LIVE).fleet()
-    reading, error = fleet.reading, fleet.error
-    if not reading: return {"title": "Farm", "text": error or "Reading the Macs…", "level": "warning" if error else "plain"}
-    hosts = [host(found) for found in reading.get("hosts", [])]
-    read_ = [found for found in hosts if found["state"] == "observed"]
-    unread, held = reading.get("unread") or [], reading.get("heldBack") or {}
-    waiting = sum(len(found["waiters"]) for found in read_)
-    text = (f"{len(read_)} {'Mac' if len(read_) == 1 else 'Macs'} read, {sum(found['slots']['used'] for found in read_)} of "
-            f"{sum(found['slots']['most'] for found in read_)} slots in use" + (f", {waiting} waiting" if waiting else ""))
-    # What holds each Mac back (views.macs), as its card says it too.
-    for name, why in held.items():
-        text += f"; {name} " + " and ".join(HELD.get(one, one) for one in why)
-    if unread: text += f"; {', '.join(map(str, unread))} could not be read"
-    return {"title": "Farm", "text": text, "level": "warning" if unread or held else "plain"}
-
-
 # What the page draws, in its words. The judgments are the core's: how a Mac stands and what holds it back
 # (views.macs), how a device stands (views.devices) and why a request waits
 # (views.macs).
 
-# What holds a Mac back (host_health.holding_back), said after its name.
-HELD = {"cpu": "is over its CPU limit", "memory": "is under memory pressure", "shortage": "is short of memory",
-        "screen": "has its screen locked"}
 KINDS = {"ordinary": "Shared", "wholeHost": "Whole host", "exclusive": "Exclusive"}
 CONNECTIONS = {"connected": "Connected", "disconnected": "Disconnected", "connecting": "Connecting",
                "unavailable": "Unavailable", "notDetected": "Not detected", "unknown": "Connection unknown",

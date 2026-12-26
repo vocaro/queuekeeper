@@ -89,7 +89,7 @@ test('qk is asked for this session and the whole queue, and its sections are dra
     return ran(JSON.stringify(reading(of([row], [gate]), of([row], [], '1 waiting'))))
   } })
   await opened($, clock)
-  expect(runs).toEqual(['qk dashboard pane --session local_me'])
+  expect(runs).toEqual(['qk claude-pane read --session local_me'])
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text).toMatch(/number 2 in line · lands about .* · queued 1m 30s ago/)
@@ -239,9 +239,9 @@ test('the dropdown lists qk\'s repositories and reads the one chosen', async ($,
   expect(picker).toMatch(/All repositories/)
   expect(picker).toMatch(/example-project · Testing 1 entry/)
   await ui.select({ key: 'scope', value: 'example-project' })
-  expect(runs).toContain('qk dashboard pane --session local_me --scope example-project')
+  expect(runs).toContain('qk claude-pane read --session local_me --scope example-project')
   await ui.select({ key: 'scope', value: 'all' })
-  expect(runs).toContain('qk dashboard pane --session local_me --scope all')
+  expect(runs).toContain('qk claude-pane read --session local_me --scope all')
   await ui.unmount()
 })
 

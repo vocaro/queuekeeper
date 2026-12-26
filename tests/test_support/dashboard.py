@@ -19,7 +19,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import cli, events, log_index, plugins, merge_queue as mq, queue_logs, views, visibility
-from queuekeeper_dashboard import admission_ids, panels, registry, repository, server, sources
+from queuekeeper_dashboard import admission_ids, panels, server
+from queuekeeper_sections import registry, repository, sources
 from test_support import queue as test_merge_queue
 
 USES = ("queuekeeper_dashboard",)

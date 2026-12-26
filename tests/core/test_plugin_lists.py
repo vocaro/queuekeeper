@@ -22,11 +22,12 @@ def platform_plugins(root):
     """Each platform plugin's README path from the root, from the workspace and from plugins/ alike.
 
     A visibility plugin is left out: the README and guides list those under Visibility features instead. So is an
-    interface, such as the MCP server (`"interface"` in the workspace), which the agent sections link instead."""
+    interface, such as the MCP server (`"interface"` in the workspace), which the agent sections link instead, and the
+    library the visibility features draw from (`"library"`), which nobody turns on."""
     workspace = json.loads((root / "queuekeeper-workspace.json").read_text())
     readmes = {f"{entry['source']}/{package}/README.md": entry["source"].split("/")[1]
-               for package, entry in workspace.items() if "visibility" not in entry and "interface" not in entry}
-    interfaces = {entry["source"].split("/")[1] for entry in workspace.values() if "interface" in entry}
+               for package, entry in workspace.items() if not {"visibility", "interface", "library"} & set(entry)}
+    interfaces = {entry["source"].split("/")[1] for entry in workspace.values() if {"interface", "library"} & set(entry)}
     folders = {path.name for path in (root / "plugins").iterdir()
                if path.is_dir() and not path.name.startswith("visibility-") and path.name not in interfaces}
     return readmes, sorted(folders - set(readmes.values()))

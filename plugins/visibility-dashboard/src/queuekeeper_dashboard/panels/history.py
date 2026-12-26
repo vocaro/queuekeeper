@@ -10,7 +10,7 @@ so that the page's script decides nothing (the developer guide's "Python decides
 import math
 from queuekeeper import views
 from . import each
-from .. import now as words
+from queuekeeper_sections import now as words
 
 TITLE, ORDER = "Trends", 40
 TONES = {"passed": "good", "unmeasured": "unknown", "failed": "danger", "running": "active"}

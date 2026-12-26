@@ -10,8 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import health, merge_queue as mq, views
-from queuekeeper_dashboard import flow as flows, now
-from queuekeeper_dashboard.panels import queue
+from queuekeeper_sections import flow as flows, now, queue
 from test_support import dashboard as test_dashboard
 
 # Each kind of text a section holds as an object rather than as a string.
@@ -213,10 +212,10 @@ class Sections(unittest.TestCase):
 
     def test_the_command_asks_no_mac_but_takes_what_is_kept(self):
         from queuekeeper import readings
-        from queuekeeper_dashboard import command
+        from queuekeeper_sections import panes
         readings.store_fleet({"here": {"memory": "normal"}}, {"devices": []}, at=500.0)
         with patch.object(readings, "start") as started:
-            source = command.from_kept([])
+            source = panes.from_kept([])
         self.assertFalse(started.called)  # asked for no repository, it starts no reading
         self.assertTrue(source.unasked)
         fleet = source.fleet()

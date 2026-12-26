@@ -6,16 +6,17 @@ import unittest
 import host_isolation
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "plugins/visibility-dashboard/src/queuekeeper_dashboard"
+# The dashboard's own modules, then those every dashboard shares, which come first where both have a name.
+PACKAGES = ("plugins/visibility-dashboard/src/queuekeeper_dashboard", "plugins/sections/src/queuekeeper_sections")
 # Each module and the panels it may not import: Queue and Farm not each other, and what both draw from, none.
-BARRED = {"panels/queue.py": {"farm"}, "panels/farm.py": {"queue"}, "flow.py": {"farm", "queue"},
+BARRED = {"panels/queue.py": {"farm"}, "panels/farm.py": {"queue"}, "queue.py": {"farm"}, "farm.py": {"queue"}, "flow.py": {"farm", "queue"},
           "sources.py": {"farm", "queue"}}
 OWNER = "sources.py"
 SOURCE = frozenset({"fleet", "findings", "unasked"})
 
 
 def violations(path, source):
-    """Each way source, the dashboard module at path within its package, reaches what is not its own."""
+    """Each way source, the module at path within its package, reaches what is not its own."""
     found = []
     barred = BARRED.get(path, set())
     for node in ast.walk(ast.parse(source)):
@@ -39,8 +40,8 @@ def violations(path, source):
 
 class DashboardPanels(unittest.TestCase):
     def test_no_module_reaches_across_the_boundary(self):
-        folder = ROOT / PACKAGE
-        modules = {path.relative_to(folder).as_posix(): path for path in folder.rglob("*.py")}
+        modules = {path.relative_to(ROOT / folder).as_posix(): path for folder in PACKAGES
+                   for path in (ROOT / folder).rglob("*.py")}
         self.assertLessEqual(set(BARRED), set(modules))
         self.assertEqual([found for name, path in sorted(modules.items())
                           for found in violations(name, path.read_text(encoding="utf-8"))], [])

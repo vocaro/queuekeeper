@@ -15,11 +15,11 @@ from unittest.mock import patch
 
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import events, visibility
-from queuekeeper_dashboard.panels import queue
+from queuekeeper_sections import queue
 from queuekeeper_notify import deliver
 from test_support import boundaries
 
-USES = ("queuekeeper_dashboard", "queuekeeper_notify")
+USES = ("queuekeeper_dashboard", "queuekeeper_sections", "queuekeeper_notify")
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())

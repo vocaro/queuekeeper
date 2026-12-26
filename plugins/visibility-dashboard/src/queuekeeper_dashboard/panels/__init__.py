@@ -7,18 +7,20 @@ A panel module has:
     TAB       optional: False for a page reached from the others' links rather than from a tab of its own
     data(repository, query)   what its script draws, as JSON: query is the request's, as {name: text}
     everywhere(repositories, query)   what its script draws for every repository at once, the page's first view:
-                              repositories is {name: repository.Repository} in the order listed. A panel without
+                              repositories is {name: queuekeeper_sections.repository.Repository} in the order listed. A panel without
                               it has no tab there.
     summary(repository, source)   optional: its line on Home, {"title", "text", "level"}, or None for none
 
 and NAME.js, which calls QK.panel(NAME, {render(element, data, context)}): context.repository is None where it
-draws every repository. A panel reads a repository through `repository` (repository.Repository), the Macs, devices
-and doctor through a source (sources), and imports no other panel but through `load`, as Home does for their
-summaries, and Queue does for Home's overview. Queue and Farm never load each other; what both draw is flow's. A panel that raises is answered as an error for
+draws every repository. A panel reads a repository through its Repository, the Macs, devices and doctor through a
+source (queuekeeper_sections.sources), and imports no other panel but through `load`, as Home does for their
+summaries, and Queue does for Home's lines. Queue and Farm never load each other; what both draw is flow's. A panel that raises is answered as an error for
 that panel alone, and one repository that cannot be read in `everywhere` is said so beside the others (each)."""
 import importlib
 from pathlib import Path
 import pkgutil
+
+from queuekeeper_sections.repository import each  # noqa: F401 -- for the panels
 
 FOLDER = Path(__file__).parent
 
@@ -45,14 +47,3 @@ def listed():
         except Exception as error:  # noqa: BLE001
             found.append({"name": name, "title": name.capitalize(), "order": 1000, "everywhere": True, "tab": True, "error": str(error)})
     return sorted(found, key=lambda panel: (panel["order"], panel["name"]))
-
-
-def each(repositories, read):
-    """[(name, what read(repository) gives, None)] for each of repositories, in order, or (name, None, why) for one
-    that raises, so that one repository that cannot be read leaves the others shown."""
-    found = []
-    for name, repository in repositories.items():
-        try: found.append((name, read(repository), None))
-        except Exception as error:  # noqa: BLE001
-            found.append((name, None, str(error) or type(error).__name__))
-    return found

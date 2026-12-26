@@ -148,7 +148,7 @@ class Packages(unittest.TestCase):
 
     def test_the_view_rule_covers_each_feature_and_the_mcp_server_by_their_workspace_roles(self):
         self.assertEqual(set(boundaries.uis(COMPONENTS)),
-                         {name for name, item in COMPONENTS.items() if "visibility" in item or "interface" in item})
+                         {name for name, item in COMPONENTS.items() if {"visibility", "interface", "library"} & set(item)})
         self.assertIn("queuekeeper_mcp", boundaries.uis(COMPONENTS))
         self.assertNotIn("queuekeeper_apple", boundaries.uis(COMPONENTS))
 

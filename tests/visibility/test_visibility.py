@@ -80,6 +80,18 @@ class Switch(unittest.TestCase):
         self.assertEqual(self.command("disable", "hello")[:2], (0, "hello is off\n"))
         self.assertEqual(visibility.enabled(), [])
 
+    def test_a_feature_split_from_another_is_as_that_one_is_until_the_owner_chooses(self):
+        (self.base / "qk_broken.py").write_text('"""Split off."""\nFOLLOWS = "hello"\n')
+        self.assertEqual(visibility.enabled(), [])
+        visibility.switch("hello", True)
+        self.assertEqual(visibility.enabled(), ["broken", "hello"])
+        self.assertIn("on   broken  Split off.", self.command("status")[1])
+        visibility.switch("broken", False)
+        self.assertEqual(visibility.enabled(), ["hello"])
+        visibility.switch("hello", False)
+        visibility.switch("broken", True)
+        self.assertEqual(visibility.enabled(), ["broken"])
+
     def test_a_feature_that_is_not_installed_is_refused_by_name(self):
         status, _, errors = self.command("enable", "nope")
         self.assertEqual(status, 2)

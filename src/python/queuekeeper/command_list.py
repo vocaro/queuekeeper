@@ -77,7 +77,8 @@ def text():
             lines += textwrap.wrap(line, WIDTH, initial_indent=f"  {name}".ljust(column),
                                    subsequent_indent=" " * column, break_on_hyphens=False)
         if heading == SEE and (off := features_off()):
-            lines.append(f"  Off until you run qk features enable NAME: {', '.join(off)}")
+            lines += textwrap.wrap(f"Off until you run qk features enable NAME: {', '.join(off)}", WIDTH,
+                                   initial_indent="  ", subsequent_indent="    ", break_on_hyphens=False)
         lines.append("")
     lines += textwrap.wrap(f"Run by hooks, lanes and repairs: {', '.join(INTERNAL)}", WIDTH, subsequent_indent="  ",
                            break_on_hyphens=False)

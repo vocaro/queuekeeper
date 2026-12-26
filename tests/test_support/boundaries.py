@@ -337,8 +337,8 @@ def features(workspace):
 
 def uis(workspace):
     """The components that show the queue, by their role in the workspace: each visibility feature, and each
-    interface to agents, such as the MCP server."""
-    return tuple(sorted(name for name, item in workspace.items() if item.get("visibility") or item.get("interface")))
+    interface to agents, such as the MCP server, and each library that the features draw from."""
+    return tuple(sorted(name for name, item in workspace.items() if any(map(item.get, ("visibility", "interface", "library")))))
 
 
 def pyprojects(workspace):
@@ -351,7 +351,9 @@ def pyprojects(workspace):
 OPEN = frozenset({"queuekeeper", "queuekeeper.views", "queuekeeper.__version__", "queuekeeper.visibility"})
 # How a UI's own long-running process, the dashboard's server, restarts itself when the checkout it runs from moves:
 # running the process, which reads nothing of the queue; what the UI shows of it comes from a view (views.about).
-RUNNING = frozenset({"queuekeeper.restartable"})
+# Beside it, the lasting path of a UI's own files, for another program's settings (installed.lasting).
+# And what leaves a moved module's old name working (forwarding.forward).
+RUNNING = frozenset({"queuekeeper.restartable", "queuekeeper.installed", "queuekeeper.forwarding"})
 # The plugin hooks a UI may register its commands and hooks in; any other is a read of the core's.
 REGISTERING = frozenset({"COMMANDS", "AFTER_EVENT", "HOST_COMMAND"})
 
