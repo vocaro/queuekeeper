@@ -2524,8 +2524,10 @@ The existing pinned runner supplies all other scoped diagnostics. The
 classifier checks each search-list entry and the known test-login locations,
 without retrieving key contents or attempting authentication. Unavailable
 or ambiguous categories refuse the new policy. A missing search-list entry
-is explicitly unobserved and never asserts guest-wide key absence. Strict and
-desktop observations retain their original checks.
+is explicitly unobserved and never asserts guest-wide key absence. Strict
+observations retain their original checks. A desktop profile accepts a visible
+private key, since macOS creates some itself, and instead refuses a signing
+identity that the helper finds from inside the signed-in session.
 
 Provider staging and the inner guest command use the canonical private
 guest directory. macOS temporary path aliases must resolve to the same

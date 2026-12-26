@@ -244,10 +244,16 @@ class ServiceTest(unittest.TestCase):
                     KEY, {"challenge": request["challenge"], "waiting": answer})))
             return call
 
-        with mock.patch.object(tart_desktop_service.time, "sleep"):
-            answers = [None, "sign-in", "app", "window", "nothing"]
+        silent = tart_desktop_service.ServiceUnavailable("no answer")
+        with mock.patch.object(tart_desktop_service.time, "sleep"), \
+                mock.patch.object(tart_desktop_service, "verify_guest") as verify:
+            answers = [None, "sign-in", "app", "window", "nothing", "nothing", "nothing"]
+            verify.side_effect = [silent, {"signingIdentity": "unknown"}, {"signingIdentity": "absent"}]
             tart_desktop_service.open_target(recipe, endpoint(answers))
             self.assertEqual(answers, [])
+            verify.side_effect = ValueError("the VM holds a signing identity")
+            with self.assertRaisesRegex(ValueError, "signing identity"):
+                tart_desktop_service.open_target(recipe, endpoint(["nothing"]))
             with mock.patch.object(tart_desktop_service.time, "monotonic", side_effect=[0, 1, 121]), \
                     self.assertRaisesRegex(ValueError, "still waited for a macOS notification"):
                 tart_desktop_service.open_target(recipe, endpoint(["app", "system-window"]))

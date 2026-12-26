@@ -221,7 +221,7 @@ struct NativeFacts {
 
     func freshReport(desktop: Bool = false) throws -> [String: Any] {
         guard testIdentity == true, localMounts == true, noRoutableAddresses == true,
-              transportParent == true, visibleFileKeysEmpty != false, primaryConsole != "user-present",
+              transportParent == true, desktop || visibleFileKeysEmpty != false, primaryConsole != "user-present",
               desktop || primaryConsole != "test-user-present" else {
             throw ProbeFailure.fresh
         }
@@ -250,6 +250,39 @@ func measure() -> NativeFacts {
     return NativeFacts(testIdentity: standard, visibleFileKeysEmpty: visibleFileKeysEmpty(),
                        primaryConsole: primaryConsole(), localMounts: localMountsOnly(),
                        noRoutableAddresses: noRoutableAddresses(), transportParent: transportParent())
+}
+
+// Whether a desktop login could sign anything: a private key with its
+// certificate, in its search list, its login keychain or System. macOS puts
+// private keys of its own in both at the first login, so a key alone says
+// nothing. Only an opaque reference, immediately discarded.
+func signingIdentity() -> String {
+    guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return "unknown" }
+    var searchList: CFArray?
+    guard SecKeychainCopySearchList(&searchList) == errSecSuccess,
+          var keychains = searchList as? [SecKeychain] else { return "unknown" }
+    var login: SecKeychain?
+    var status: SecKeychainStatus = 0
+    // A locked login keychain does not say what it holds.
+    guard SecKeychainOpen("/Users/qk-test/Library/Keychains/login.keychain-db", &login) == errSecSuccess, let login,
+          SecKeychainGetStatus(login, &status) == errSecSuccess,
+          status & SecKeychainStatus(kSecUnlockStateStatus) != 0 else { return "unknown" }
+    var system: SecKeychain?
+    guard SecKeychainOpen("/Library/Keychains/System.keychain", &system) == errSecSuccess, let system else { return "unknown" }
+    keychains += [login, system]
+    let query: [String: Any] = [
+        kSecClass as String: kSecClassIdentity,
+        kSecUseDataProtectionKeychain as String: false,
+        kSecMatchSearchList as String: keychains,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+        kSecReturnRef as String: true
+    ]
+    var result: CFTypeRef?
+    switch SecItemCopyMatching(query as CFDictionary, &result) {
+    case errSecItemNotFound: return "absent"
+    case errSecSuccess: return "present"
+    default: return "unknown"
+    }
 }
 
 // Use the same two independent lock observations as Queuekeeper's native

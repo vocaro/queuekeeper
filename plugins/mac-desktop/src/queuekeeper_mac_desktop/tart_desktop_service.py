@@ -113,7 +113,7 @@ def scoped_diagnostics(status):
     readiness = {"confirmed", "refused", "unknown"}
     allowed = {key: readiness for key in ("testConsole", "displayAwake", "unlocked", "accessibilityPreflight", "capturePreflight",
                                                 "automationPreflight")}
-    allowed.update(continuousGuard={"unavailable"},
+    allowed.update(continuousGuard={"unavailable"}, signingIdentity={"absent", "present", "unknown"},
                    booksAccountMenu={"sign-in-shown", "sign-out-shown", "unknown"},
                    booksLibrary={"unknown"}, booksSync={"unknown"}, voicePublication={"readable", "unknown"})
     return {name: status[name] for name, values in allowed.items()
@@ -134,6 +134,8 @@ def missing(recipe, status):
     if (not needed and recipe["desktop"]["mode"] == "books"
             and status.get("booksAccountMenu") not in ("sign-in-shown", "sign-out-shown")):
         needed.append("open Books in the VM")
+    if not needed and status.get("signingIdentity") != "absent":
+        needed.append("restart the VM if this stays: its login keychain cannot be read")
     return needed
 
 
@@ -145,7 +147,7 @@ WAITING = {"service": "its protected desktop service", "sign-in": "qk-test to be
 def open_target(recipe, endpoint, *, seconds=120):
     """Have a fresh clone open the approved app, which nobody is there to do. Refuses with what it still waits for."""
     if recipe["desktop"]["mode"] != "ui": return
-    end, waiting = time.monotonic() + seconds, "service"
+    end, waiting = time.monotonic() + seconds, WAITING["service"]
     while True:
         challenge = os.urandom(16).hex()
         request = guest_desktop.signed_request(recipe, {"operation": "open", "challenge": challenge})
@@ -159,11 +161,17 @@ def open_target(recipe, endpoint, *, seconds=120):
                 raise ValueError("protected desktop service answer exceeds its limit")
             reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout))
             guest_desktop.require(reply, challenge=challenge)
-            waiting = reply.get("waiting")
-            if waiting == "nothing": return
-            if waiting not in WAITING: raise ValueError("unknown guest desktop answer")
+            answer = reply.get("waiting")
+            if answer == "nothing":
+                # Whatever checked the service before may have asked it before anyone was signed in.
+                try:
+                    if verify_guest(recipe, endpoint).get("signingIdentity") == "absent": return
+                    waiting = "its login keychain to be readable"
+                except ServiceUnavailable: waiting = WAITING["service"]
+            elif answer in WAITING: waiting = WAITING[answer]
+            else: raise ValueError("unknown guest desktop answer")
         if time.monotonic() >= end:
-            raise ValueError("the guest's screen was not ready for a test: it still waited for " + WAITING[waiting])
+            raise ValueError("the guest's screen was not ready for a test: it still waited for " + waiting)
         time.sleep(1)
 
 
@@ -207,6 +215,8 @@ def verify_guest(recipe, endpoint):
     console = reply.get("console")
     if not isinstance(console, dict):
         raise ValueError("protected desktop console diagnostics unavailable")
+    if console.get("signingIdentity") == "present":
+        raise ValueError("the VM holds a signing identity, which a test VM must not have; remove it, or prepare a new candidate")
     return {**console, "startingConditions": starting_conditions(recipe["desktop"]["mode"], reply.get("startingConditions"))}
 
 

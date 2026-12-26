@@ -992,6 +992,9 @@ func desktopConsole() throws {
                 do {
                     if operation == "status" {
                         var diagnostics = desktopDiagnostics()
+                        if diagnostics["testConsole"] as? String == "confirmed" {
+                            diagnostics["signingIdentity"] = signingIdentity()
+                        }
                         if diagnostics["testConsole"] as? String == "confirmed",
                            let policy = request["policy"] as? [String: Any], policy["mode"] as? String != "picker",
                            let bundle = policy["bundle"] as? String {
