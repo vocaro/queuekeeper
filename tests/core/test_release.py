@@ -235,6 +235,7 @@ if sys.argv[1:3] == ["release", "view"]: print({NOTES!r})
         self.git(self.base, "clone", "-q", str(self.origin), str(self.repo))
         tree(self.repo)
         write(self.repo, "CHANGELOG.md", CHANGELOG)
+        write(self.repo, release.FORMULA, (ROOT / release.FORMULA).read_text())
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "Start")
         self.git(self.repo, "tag", "-a", "v1.0.0", "-m", "Queuekeeper 1.0.0")
@@ -270,6 +271,17 @@ if sys.argv[1:3] == ["release", "view"]: print({NOTES!r})
         """Bump to 1.1.0 and push the bump to origin's main, as the queue would."""
         self.assertEqual(self.step("bump", "1.1.0")[0], 0)
         self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+
+    def archive(self, version, *without):
+        """A release's source archive as GitHub makes it, less the files named."""
+        path = self.base / f"queuekeeper-{version}.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for name, text in {release.CORE: pyproject("queuekeeper", version), release.PACKAGED: ""}.items():
+                if name in without: continue
+                entry = tarfile.TarInfo(f"queuekeeper-{version}/{name}")
+                entry.size = len(text)
+                archive.addfile(entry, io.BytesIO(text.encode()))
+        return path
 
     def land_changelog(self, contents):
         """Move origin/main to the given changelog, leaving the local checkout at that same commit."""
@@ -400,9 +412,21 @@ class Bump(Repository):
 
 
 class Publish(Repository):
+    """Publishing, with an empty Homebrew tap beside origin and an archive made here in place of GitHub's."""
+
     def setUp(self):
         super().setUp()
         self.notes = self.base / "notes.md"
+        self.tap = self.base / "homebrew-tap.git"
+        self.git(self.base, "init", "-q", "--bare", "-b", "main", str(self.tap))
+        def download(url): return self.archive(url.rpartition("/v")[2].removesuffix(".tar.gz")).read_bytes()
+        self.enterContext(patch.object(release, "download", download))
+
+    def offered(self):
+        """The release the tap's formula installs, and the subjects of the tap's commits."""
+        text = self.git(self.tap, "show", f"main:{release.TAP_FORMULA}")
+        return (text.partition("/tags/v")[2].partition(".tar.gz")[0],
+                self.git(self.tap, "log", "--format=%s", "main").splitlines())
 
     def test_it_refuses_until_origin_main_holds_the_bump(self):
         err = self.refused("origin/main", "publish", "1.1.0", "--notes", str(self.notes))
@@ -421,8 +445,9 @@ class Publish(Repository):
         self.assertEqual(status, 0, err)
         self.assertIn(f"  git tag -a v1.1.0 -m 'Queuekeeper 1.1.0' {main}\n", out)
         self.assertIn("  git push origin v1.1.0\n", out)
-        self.assertIn(f"  gh release create v1.1.0 --verify-tag --title 'Queuekeeper 1.1.0' --notes-file {self.notes}\n",
-                      out)
+        self.assertIn(f"  gh release create v1.1.0 --verify-tag --title 'Queuekeeper 1.1.0' --notes-file {self.notes}\n"
+                      f"Then the Homebrew tap at {self.tap} is updated to 1.1.0.\n", out)
+        self.assertEqual(self.git(self.tap, "for-each-ref"), "")
         self.assertEqual(self.notes.read_text(), f"""### Summary
 
 #{SUMMARY}
@@ -472,9 +497,50 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
         self.assertIn("refs/tags/v1.1.0", self.git(self.repo, "ls-remote", "--tags", "origin", "v1.1.0"))
         self.assertEqual(self.gh(), [["release", "create", "v1.1.0", "--verify-tag", "--title", "Queuekeeper 1.1.0",
                                       "--notes-file", str(self.notes)]])
+        self.assertEqual(self.offered(), ("1.1.0", ["queuekeeper 1.1.0"]))
+        self.assertIn(f"The Homebrew tap at {self.tap} now offers 1.1.0.\n", out)
         # Once tagged, it refuses the same release again.
         self.refused("tag v1.1.0 already exists", "publish", "1.1.0", "--notes", str(self.notes), "--yes")
         self.assertEqual(len(self.gh()), 1)
+
+    def test_without_a_tap_a_dry_run_says_how_to_make_it_and_yes_publishes_nothing(self):
+        self.land()
+        shutil.rmtree(self.tap)
+        create = "`gh repo create vocaro/homebrew-tap --public`"
+        status, out, err = self.step("publish", "1.1.0", "--notes", str(self.notes))
+        self.assertEqual(status, 0, err)
+        self.assertIn(f"Before --yes: cannot read the Homebrew tap at {self.tap}", out)
+        self.assertIn(create, out)
+        err = self.refused("nothing is published: cannot read the Homebrew tap", "publish", "1.1.0", "--notes",
+                           str(self.notes), "--yes")
+        self.assertIn(create, err)
+        self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
+        self.assertNotIn(["release", "create"], [call[:2] for call in self.gh()])
+
+    def test_a_tap_that_publish_could_not_update_is_updated_by_the_tap_step(self):
+        self.land()
+        with patch.object(release, "download", side_effect=release.Refused("cannot download it")):
+            err = self.refused("v1.1.0 is published, but the Homebrew tap does not offer it yet: cannot download it",
+                               "publish", "1.1.0", "--notes", str(self.notes), "--yes")
+        self.assertIn("Finish with `python3 tools/release.py tap 1.1.0`.", err)
+        self.assertEqual(self.gh()[-1][:3], ["release", "create", "v1.1.0"])
+        for said in ("now offers 1.1.0", "already offers 1.1.0"):
+            status, out, err = self.step("tap", "1.1.0")
+            self.assertEqual(status, 0, err)
+            self.assertIn(said, out)
+        self.assertEqual(self.offered(), ("1.1.0", ["queuekeeper 1.1.0"]))
+
+    def test_the_tap_moves_to_a_newer_release_and_never_back_and_keeps_its_other_files(self):
+        other = self.base / "other"
+        self.git(self.base, "clone", "-q", str(self.tap), str(other))
+        write(other, "Formula/another.rb", "class Another < Formula\nend\n")
+        self.git(other, "add", ".")
+        self.git(other, "commit", "-qm", "Add another")
+        self.git(other, "push", "-q", "origin", "HEAD:main")
+        for version in ("1.9.0", "1.10.0"): self.assertEqual(self.step("tap", version)[0], 0)
+        self.refused("already offers 1.10.0, which is newer than 1.9.0", "tap", "1.9.0")
+        self.assertEqual(self.offered(), ("1.10.0", ["queuekeeper 1.10.0", "queuekeeper 1.9.0", "Add another"]))
+        self.assertIn("class Another", self.git(self.tap, "show", "main:Formula/another.rb"))
 
     def test_with_yes_it_refuses_notes_that_still_hold_the_placeholder_summary(self):
         self.land()
@@ -530,20 +596,6 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
 class Formula(Repository):
     """The Homebrew formula of a published release (vocaro/queuekeeper#679), with an archive made here in place of
     GitHub's."""
-
-    def setUp(self):
-        super().setUp()
-        write(self.repo, release.FORMULA, (ROOT / release.FORMULA).read_text())
-
-    def archive(self, version, *without):
-        path = self.base / f"queuekeeper-{version}.tar.gz"
-        with tarfile.open(path, "w:gz") as archive:
-            for name, text in {release.CORE: pyproject("queuekeeper", version), release.PACKAGED: ""}.items():
-                if name in without: continue
-                entry = tarfile.TarInfo(f"queuekeeper-{version}/{name}")
-                entry.size = len(text)
-                archive.addfile(entry, io.BytesIO(text.encode()))
-        return path
 
     def test_it_names_the_published_archive_and_its_checksum(self):
         data = self.archive("1.0.0").read_bytes()

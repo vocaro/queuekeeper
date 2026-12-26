@@ -88,7 +88,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `queuekeeper-workspace.json` | Which plugins a checkout is composed of |
 | `tests/` | Component suites, `integration/`, architecture checks and `test_support/` fixtures |
 | `tools/` | Install script, screenshot script and other one-off tools |
-| `packaging/homebrew/queuekeeper.rb` | The template of the Homebrew formula, which `tools/release.py formula` fills in ([cutting a release](#cutting-a-release)) |
+| `packaging/homebrew/queuekeeper.rb` | The template of the Homebrew formula, which `tools/release.py` fills in for the tap ([cutting a release](#cutting-a-release)) |
 
 Tests set up host isolation first (`import host_isolation`); follow the neighboring tests, and see
 [Test fixtures and plugins](#test-fixtures-and-plugins).
@@ -5742,13 +5742,21 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
    and tag `vX.Y.Z` is available. It drafts the notes with that section as the summary, the
    installation instructions from v1.0.0 updated for the new tag, and the commit subjects since
    the previous tag, excluding the release's own bump. Review the draft and use `--yes` to run the
-   printed tag, push and GitHub release commands. The script keeps an existing draft. Delete that
-   file to regenerate it from the landed changelog.
-4. **Update the Homebrew tap, at the owner's word.** `python3 tools/release.py formula X.Y.Z --output
-   TAP/Formula/queuekeeper.rb` downloads the published tag's source archive and writes the formula that
-   installs it, with the archive's checksum, into a checkout of the tap at `TAP`. Commit and push it
-   there. No commit of the release can hold that checksum, so this repository keeps only the template,
-   `packaging/homebrew/queuekeeper.rb`. The script refuses v2.0.0 and earlier, which need a checkout.
+   printed tag, push and GitHub release commands and update the Homebrew tap. The script keeps an
+   existing draft. Delete that file to regenerate it from the landed changelog.
+4. **Check the Homebrew tap.** `brew install vocaro/tap/queuekeeper` installs from the repository
+   `vocaro/homebrew-tap`. `publish --yes` ends by downloading the new tag's source archive and pushing
+   the formula that installs it, with the archive's checksum, to that repository. Its last line says
+   that the tap now offers X.Y.Z. If the release was published and the tap was not updated, it exits 1
+   and says why: run `python3 tools/release.py tap X.Y.Z`, which does that part alone and can be
+   repeated. No commit of the release can hold the checksum, so this repository keeps only the
+   template, `packaging/homebrew/queuekeeper.rb`.
+
+**Creating the tap, once.** Before the first release after v2.0.0, the owner creates the repository with
+`gh repo create vocaro/homebrew-tap --public`. It may stay empty: `publish --yes` adds the formula.
+Until it exists, a dry run of `publish` says so and `--yes` refuses before it tags anything. After that
+first release, install from the tap on a Mac and run `brew audit --strict vocaro/tap/queuekeeper` and
+`brew style vocaro/tap/queuekeeper`, which nothing here has run yet. Fix what they find in the template.
 
 **Choosing the number.** Raise the major number (2.0.0) when a project must change to keep working:
 a setting, command, exit code, `--json` field or importable module removed or changed in meaning,
