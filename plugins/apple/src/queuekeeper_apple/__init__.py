@@ -6,7 +6,7 @@ REQUIRES = ("queuekeeper_mac_desktop", "queuekeeper_mobile")
 
 def register():
     """Add the plugin to the core (queuekeeper.plugins.load)."""
-    from . import agents, disk, doctor, flakes, host_hooks, lane, settings, shims, stale_toolchain, stall_sample, system_crash, xcode_files
+    from . import agents, disk, doctor, flakes, host_hooks, lane, lane_tests, settings, shims, stale_toolchain, stall_sample, system_crash, xcode_files
     from queuekeeper import plugins
     if shims.environment not in plugins.COMMAND_WRAPPERS:
         plugins.COMMAND_WRAPPERS.append(shims.environment)
@@ -23,6 +23,7 @@ def register():
     disk.register()
     doctor.register()
     lane.register()
+    if lane_tests.READER not in plugins.TEST_READERS: plugins.TEST_READERS.append(lane_tests.READER)
     flakes.register()
     # By hand, since a diagnosis may have imported the adapter before the plugin was switched on.
     from . import apple_platform

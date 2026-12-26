@@ -3364,10 +3364,11 @@ named on-demand lane whose runbook or issue says when to run it. Give any test w
 a lane or remove it. Label a retained qualification or measurement as a record and leave it
 out of the project's test coverage.
 
-`qk doctor` reports `testLanes`: whether every XCTest class, Swift Testing suite and Python test
-module in the tracked source is selected by some lane. It reads `swift test`, `qk xctest`,
-`qk unittest`, `python3 -m unittest discover`, `xcodebuild test` and `qk simulator-tests` commands
-and their filters. Its result is `every-test-has-a-lane`, `tests-without-a-lane` (listed under
+`qk doctor` reports `testLanes`: whether every Python test module in the tracked source, and with
+the Apple plugin every XCTest class and Swift Testing suite, is selected by some lane. It reads
+`qk unittest` and `python3 -m unittest discover` commands and their filters, and the Apple plugin
+reads `swift test`, `qk xctest`, `xcodebuild test` and `qk simulator-tests`. Without that plugin,
+Swift tests are not counted. Its result is `every-test-has-a-lane`, `tests-without-a-lane` (listed under
 `noLane`), `could-not-tell` (some lane runs a script it cannot read) or `no-tests-found`. Only the
 first is a pass, and none changes a gate.
 
