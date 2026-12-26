@@ -698,8 +698,9 @@ def remote_gone(run, main):
 def queue_workers(host, usage, sizes):
     """The merge queue's checkouts of each project, DEVELOPMENT/queuekeeper-workers/NAME/ (merge_queue.Queue.home):
     the worker's checkout, the toolkit's copy and those beside them for a bisect's newer half, a stacked gate or a
-    docs round. The queue locks each (merge_queue.CHECKOUT_REASON), so no sweep took them, and on 2026-11-27 the
-    workers of four projects whose repositories were deleted stayed (vocaro/queuekeeper#407).
+    docs round. The queue locks each (merge_queue.CHECKOUT_REASON, BESIDE_REASON and TOOLKIT_REASON), so no sweep
+    took them, and on 2026-11-27 the workers of four projects whose repositories were deleted stayed
+    (vocaro/queuekeeper#407).
 
     A project's whole folder is a candidate when its repository is gone, no process uses the folder and it is idle:
     no checkout under DEVELOPMENT names the project and its own checkout's Git directory is gone, so no queue entry
@@ -808,10 +809,8 @@ def worker_proof(host, child):
     roles = {name, name + merge_queue.BESIDE_SUFFIX, name + merge_queue.DOCS_SUFFIX,
              name + merge_queue.ISOLATION_STACK_SUFFIX}
     if child.name in roles:
-        expected = merge_queue.CHECKOUT_REASON
-        # The queue locks those beside its own checkout with BESIDE_REASON. Only a renamed project's are compared with
-        # it: an ordinary project's are compared with CHECKOUT_REASON, and so kept.
-        if main.name != name and child.name != name: expected = merge_queue.BESIDE_REASON
+        # The worker's own checkout, or one beside it (merge_queue.Beside.prepare).
+        expected = merge_queue.CHECKOUT_REASON if child.name == name else merge_queue.BESIDE_REASON
         if common.resolve() != (main / ".git").resolve():
             return "its registration belongs to another repository"
     else:
