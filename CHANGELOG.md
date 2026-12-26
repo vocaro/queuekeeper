@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk doctor`'s warnings about lanes that use a physical device, for a gate that takes one and for a device pass that would go to another Mac, now come with the mobile plugin, which the Apple and Android plugins load. A project that loads none of them no longer gets these warnings (vocaro/queuekeeper#686).
 - `qk farm vm setup` and `qk farm vm license` now come from the Mac desktop plugin that Queuekeeper itself holds. Nothing changes where it is installed, as in a checkout or with Homebrew; an install of the core alone no longer lists the two commands, which could not run there (vocaro/queuekeeper#686).
 - `qk doctor`'s `testLanes` now reads Swift tests, and the lanes that run them, only in a project that loads the Apple plugin. **A project with Swift tests and no Apple plugin should add it to its `queuekeeper.json`: without it those tests are no longer counted** (vocaro/queuekeeper#686).
 - `qk queue front ID` moves an entry that is already queued to the front of the merge queue, as `qk land --front` does for a commit already queued. It is for emergencies only: a gate already running finishes first, and the entry still gets its full gate. `--why` is optional. `qk queue status`, its `--json` `waiting` list, `qk watch` and the dashboard now list waiting entries in the order they will be tested, so an entry put first no longer keeps its old place in the list.

@@ -2271,15 +2271,11 @@ class BareQueuekeeperWord(unittest.TestCase):
         self.assertIsNone(mq.rerun_command(["qk", "--project", ".", "xctest", "unittest"]))
         self.assertIsNone(mq.lane_report.unittest_launcher(["tool", "unittest"]))
 
-    def test_what_reads_docs_and_devices_reads_the_bare_word(self):
+    def test_what_reads_docs_reads_the_bare_word(self):
         for command in (["qk", "docs", "check"], self.started(["qk", "docs", "check"])):
             with self.subTest(command=command[0]):
                 self.assertTrue(configuration.toolkit_docs({"lanes": {"docs": {"command": command}}}))
         self.assertFalse(configuration.toolkit_docs({"lanes": {"docs": {"command": ["tool", "docs", "check"]}}}))
-        for command in (["qk", "device-tests", "--device", "x"], self.started(["qk", "xctest", "--device", "x"])):
-            with self.subTest(command=command[0]):
-                self.assertTrue(mq.budgets.takes_device(command))
-        self.assertFalse(mq.budgets.takes_device(["qk", "simulator-tests", "iphone", "--device", "x"]))
 
 
 if __name__ == "__main__":

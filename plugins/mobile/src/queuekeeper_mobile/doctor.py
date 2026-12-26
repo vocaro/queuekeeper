@@ -1,5 +1,8 @@
-"""What the mobile plugins add to `qk doctor`: the devices the owner declared, as each Mac reaches them now."""
+"""What the mobile plugins add to `qk doctor`: the devices the owner declared, as each Mac reaches them now, and the
+lanes that use a device where they should not (device_lanes)."""
 from queuekeeper import plugins
+
+from . import device_lanes
 
 
 def declared_devices(root, config):
@@ -44,6 +47,8 @@ def register():
     if undeclared_uses not in plugins.DOCTOR_NOTES: plugins.DOCTOR_NOTES.append(undeclared_uses)
     if overdue_silences not in plugins.DOCTOR: plugins.DOCTOR.append(overdue_silences)
     plugins.DOCTOR_WITHOUT_REPAIRS[overdue_silences] = lambda root, config: overdue_silences(root, config, repair=False)
+    if device_lanes.warnings not in plugins.DOCTOR: plugins.DOCTOR.append(device_lanes.warnings)
+    plugins.DOCTOR_WITHOUT_REPAIRS[device_lanes.warnings] = device_lanes.warnings
     if offline_gates not in plugins.DOCTOR: plugins.DOCTOR.append(offline_gates)
     plugins.DOCTOR_WITHOUT_REPAIRS[offline_gates] = offline_gates
     if declared_devices not in plugins.DOCTOR_CHECKS: plugins.DOCTOR_CHECKS.append(declared_devices)
