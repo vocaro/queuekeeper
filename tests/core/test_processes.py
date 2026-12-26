@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
-from queuekeeper import processes, resources
+from queuekeeper import plugins, processes, resources
 import host_isolation
 from host_isolation import stretched
 
@@ -49,6 +49,13 @@ HELPERS_ROOT = ROOT.replace(
 DTSERVICEHUB = "Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"
 IBTOOLD = "Xcode.app/Contents/Developer/usr/bin/ibtoold"
 XCODEBUILD = "Xcode.app/Contents/Developer/usr/bin/xcodebuild"
+
+
+def xcode(command):
+    """A plugin's answer to plugins.ADOPTED_HELPERS, in short: Xcode's own programs but xcodebuild."""
+    program = command.split()[0]
+    return "Xcode" if "/Xcode.app/Contents/" in program and not program.endswith("/xcodebuild") else None
+
 # ROOT that stays once its descendants are adopted, until a signal ends it.
 STAYS = ROOT.replace("raise SystemExit(3)", "time.sleep(120)")
 # Logs each SIGTERM and takes half a second to shut down after the first, as a test runner can.
@@ -550,7 +557,8 @@ class ProcessTests(unittest.TestCase):
             self.assertNotIn("timed out", error.getvalue())
 
     def test_xcodes_own_programs_left_to_launchd_are_stopped_without_the_grace(self):
-        with tempfile.TemporaryDirectory() as directory, self.hold_stand_ins(directory):
+        with tempfile.TemporaryDirectory() as directory, self.hold_stand_ins(directory), \
+                patch.object(plugins, "ADOPTED_HELPERS", [xcode]):
             # Fixed: a grace of 600 s, which the run must not wait; the bound on it stretches by load.
             began = time.monotonic()
             result, error, births = self.outlive_the_root(directory, DTSERVICEHUB, IBTOOLD, root=HELPERS_ROOT,
@@ -566,11 +574,12 @@ class ProcessTests(unittest.TestCase):
         for name, descendants in (("beside a process of its own", (DTSERVICEHUB, "ordinary-program")),
                                   ("xcodebuild itself", (XCODEBUILD,)),
                                   ("a process of its own", ("ordinary-program",))):
-            with self.subTest(name), tempfile.TemporaryDirectory() as directory, self.hold_stand_ins(directory):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory, self.hold_stand_ins(directory), \
+                    patch.object(plugins, "ADOPTED_HELPERS", [xcode]):
                 # Fixed: waiting out the grace is the behavior under test. Only the stall bound stretches.
                 grace = 2
                 began = time.monotonic()
-                with patch.object(processes, "xcode_helper", wraps=processes.xcode_helper) as classify:
+                with patch.object(processes, "adopted_helper", wraps=processes.adopted_helper) as classify:
                     result, error, _births = self.outlive_the_root(directory, *descendants, root=HELPERS_ROOT,
                                                                    LINGER=grace, kill_after=0.5)
                 self.assertGreaterEqual(time.monotonic() - began, grace)
@@ -581,21 +590,14 @@ class ProcessTests(unittest.TestCase):
                 if XCODEBUILD in descendants:
                     self.assertIn(call(1, str(Path(directory) / XCODEBUILD)), classify.call_args_list)
 
-    def test_an_xcode_helper_is_a_program_inside_an_xcode_that_launchd_adopted_other_than_xcodebuild(self):
-        hub = "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"
-        for parent, command, expected in (
-                (1, hub, True),
-                (1, "/Applications/Xcode.app/Contents/Developer/usr/bin/ibtoold --sending-client-environment", True),
-                (1, "/Applications/Xcode-beta.app/Contents/Developer/usr/bin/ibtoold", True),
-                (4242, hub, False),
-                (1, "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building", False),
-                (1, "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", False),
-                (1, f"/usr/bin/python3 {hub}", False),
-                (1, "/Applications/MyXcode.app/Contents/MacOS/tool", False),
-                (1, "/Applications/Xcode.app.old/Contents/MacOS/tool", False),
-                (1, None, False), (1, "", False)):
-            with self.subTest(parent=parent, command=command):
-                self.assertEqual(processes.xcode_helper(parent, command), expected)
+    def test_a_helper_is_what_a_plugin_names_once_launchd_adopted_it(self):
+        with patch.object(plugins, "ADOPTED_HELPERS", [lambda command: None, xcode]):
+            for parent, command, expected in ((1, f"/Applications/{DTSERVICEHUB}", "Xcode"), (4242, f"/Applications/{DTSERVICEHUB}", None),
+                                              (1, "ordinary-program", None), (1, None, None), (1, "", None)):
+                with self.subTest(parent=parent, command=command):
+                    self.assertEqual(processes.adopted_helper(parent, command), expected)
+        with patch.object(plugins, "ADOPTED_HELPERS", []):
+            self.assertIsNone(processes.adopted_helper(1, f"/Applications/{DTSERVICEHUB}"))
 
     def test_a_descendant_that_ends_within_the_grace_is_awaited_and_never_signaled(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -184,22 +184,22 @@ class HostProgramTests(unittest.TestCase):
         def ssh(host, script, **options):
             sent.append(script)
             return subprocess.CompletedProcess(script, 0, stdout='{"images": [], "free": 1, "left": []}\n', stderr="")
-        with patch.object(remote, "ssh", side_effect=ssh), patch.object(remote, "runtime_pins", return_value=["P"]):
+        with patch.object(remote, "ssh", side_effect=ssh), patch.object(runtimes, "runtime_pins", return_value=["P"]):
             self.assertEqual(runtimes.runtime_images("fake", "fake", "/X.app"), {"images": [], "free": 1, "left": []})
         program, request = shlex.split(sent[0])[2:]
         packed = re.search(r"b64decode\('([^']+)'\)", program).group(1)
         self.assertEqual(zlib.decompress(base64.b64decode(packed)).decode(), runtimes.PROGRAM.read_text())
-        self.assertEqual(json.loads(request), {"images": "/X.app", "staging": remote.RUNTIME_STAGING, "clear": False,
+        self.assertEqual(json.loads(request), {"images": "/X.app", "staging": runtimes.RUNTIME_STAGING, "clear": False,
                                                "pinned": ["P"]})
 
     def test_a_delete_there_is_asked_of_the_plugins_program_and_here_runs_it_here(self):
         with patch.object(remote, "ask", return_value={"problem": None}) as ask, \
-                patch.object(remote, "runtime_pins", return_value=["P"]):
+                patch.object(runtimes, "runtime_pins", return_value=["P"]):
             self.assertIsNone(runtimes.delete_runtime("fake", "fake", "/X.app", "B"))
         ask.assert_called_once_with("fake", {"deleteRuntime": {"developer": "/X.app", "build": "B", "pinned": ["P"]}},
                                     program=runtimes.PROGRAM)
         with patch.object(runtime_host, "delete_runtime", return_value="in use") as delete, \
-                patch.object(remote, "runtime_pins", return_value=["P"]):
+                patch.object(runtimes, "runtime_pins", return_value=["P"]):
             self.assertEqual(runtimes.delete_runtime("fake", runtimes.HERE, "/X.app", "B"), "in use")
         delete.assert_called_once_with("/X.app", "B", ["P"])
 
@@ -255,7 +255,7 @@ class MixedVersionTests(unittest.TestCase):
                 patch.object(offload_host, "delete_runtime", create=True, side_effect=record("delete here")), \
                 patch.object(remote, "ask", side_effect=lambda *arguments, **options: calls.append(
                     ("ask", arguments, options)) or {"problem": None}), \
-                patch.object(remote, "runtime_pins", return_value=[]):
+                patch.object(runtimes, "runtime_pins", return_value=[]):
             del remote.send_file
             self.assertTrue(runtimes.older_core())
             self.assertEqual(runtimes.runtime_images("fake", "fake", "/X.app"), {"images": []})

@@ -11,6 +11,34 @@ from queuekeeper import offload_host, remote
 from queuekeeper_apple import shims, stale_packages
 
 
+class Forget(unittest.TestCase):
+    """What the merge queue clears in a checkout it moved (plugins.CHECKOUT_MOVED)."""
+
+    def test_only_the_package_state_that_names_an_old_path_goes(self):
+        # As example-project's suite-root failed on 2026-11-02: its moved .build named ~/Development/example-project-queue (#114).
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="forget-"))).resolve()
+        old, checkout = base / "project-queue", base / "checkout"
+        stale = (".build", "app/.build/check-app/SourcePackages", ".build/DerivedData/ios-tests/SourcePackages")
+        for folder in stale:
+            (checkout / folder).mkdir(parents=True)
+            (checkout / folder / "workspace-state.json").write_text(json.dumps({"path": str(old / folder / "checkouts")}))
+        kept = ("debug/product", "DerivedData/ios-tests/Build/product")
+        for name in ("artifacts/bundle/info.json", "checkouts/tokenizers/Package.swift", "repositories/tokenizers/HEAD", *kept):
+            (checkout / ".build" / name).parent.mkdir(parents=True, exist_ok=True)
+            (checkout / ".build" / name).write_text("built\n")
+        # A package resolved at the new path keeps its state.
+        current = checkout / "Packages/Reader/.build"
+        (current / "artifacts").mkdir(parents=True)
+        (current / "workspace-state.json").write_text(json.dumps({"path": str(current)}))
+        self.assertCountEqual(stale_packages.forget(checkout, {str(old)}), [checkout / folder for folder in stale])
+        for name in stale_packages.PACKAGE_STATE: self.assertFalse((checkout / ".build" / name).exists(), name)
+        for folder in stale[1:]: self.assertFalse((checkout / folder).exists(), folder)
+        for name in kept: self.assertEqual((checkout / ".build" / name).read_text(), "built\n")
+        self.assertTrue((current / "workspace-state.json").exists())
+        self.assertTrue((current / "artifacts").exists())
+        self.assertEqual(stale_packages.forget(checkout, {str(old)}), [])
+
+
 class MovedCheckout(unittest.TestCase):
     def setUp(self):
         home = self.enterContext(tempfile.TemporaryDirectory(prefix="stale-packages-"))

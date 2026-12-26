@@ -5,11 +5,13 @@ directory, for `qk remote setup --runtimes` (queuekeeper.plugins.REMOTE_SETUP_RU
 The plan and its order are the Apple platform's: which runtime each Mac lacks, whether it is deleted where nothing
 uses it, copied as its disk image, or downloaded by its build, and how much free space each must leave. This plugin
 runs the download (download_runtime) and uses its own standalone host program (runtime_host.py) for Xcode runtime
-inventory and image operations. Core queuekeeper.remote provides the lock that keeps a second change from starting
-(runtime_lock) and the SSH transport for the plugin's host program and image files (ask, send_file, fetch_file).
+inventory and image operations. It also holds where a copied image is staged, the lock that keeps a second change from
+starting (runtime_lock) and the builds to keep (runtime_pins). Core queuekeeper.remote provides the SSH transport for
+the plugin's host program and image files (ask, send_file, fetch_file).
 
 An older core, from before that transport (older_core), answers the inventory itself and lists, deletes and copies
 the images, and this module then asks it to."""
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -21,6 +23,11 @@ from . import runtime_host
 
 # How messages name this Mac beside another Mac.
 HERE = remote.HERE
+# Where a runtime image copied from another Mac is staged until simctl adds it: on another Mac
+# under ~/Development/queuekeeper-farm, and here among the toolkit's durable state, never in /private/tmp,
+# which a reboot empties. Both are relative to the Mac's home.
+RUNTIME_STAGING = f"{remote.ROOT}/runtimes"
+LOCAL_RUNTIME_STAGING = "Library/Application Support/queuekeeper/runtimes"
 # Free bytes a runtime's copy or download must leave on the volume that receives it: room for simctl
 # to copy the image once more where it cannot clone it, as its help says it may, and for the 8-14 GB
 # building worktrees of the sessions that share the volume.
@@ -36,6 +43,26 @@ RUNTIME = re.compile(r"^(.*) \(([^()]+)\)$")
 
 # The host program another Mac runs for toolchains, runtime_images, delete_runtime and send_runtime.
 PROGRAM = Path(runtime_host.__file__)
+
+
+def runtime_pins():
+    """The runtime builds the toolkit pins (disk.pinned_builds), which a host program cannot read on another
+    Mac, since it imports nothing but itself there: a superseded one keeps its users."""
+    from .. import disk  # which imports this module
+    return sorted(disk.pinned_builds())
+
+
+def runtime_lock():
+    """An flock that keeps a second runtime copy from starting on this Mac while one runs, or None."""
+    directory = Path.home() / LOCAL_RUNTIME_STAGING
+    directory.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return None
+    return descriptor
 
 
 def older_core():
@@ -54,19 +81,19 @@ def toolchains(host, developer):
 def runtime_images(host, side, developer, clear=False):
     """A Mac's runtime images, the free space where a copy to it is staged, and what an earlier copy
     left staged there, which clear removes: runtime_host.images and runtime_host.stage on side. Each side
-    is given the builds the toolkit pins (remote.runtime_pins), which keep their users there though superseded."""
+    is given the builds the toolkit pins (runtime_pins), which keep their users there though superseded."""
     if older_core(): return remote.runtime_images(host, side, developer, clear)
     if side == HERE:
-        return {"images": runtime_host.images(developer, remote.runtime_pins()),
-                **runtime_host.stage(Path.home() / remote.LOCAL_RUNTIME_STAGING, clear)}
-    return remote.ask(host, {"images": developer, "staging": remote.RUNTIME_STAGING, "clear": clear,
-                             "pinned": remote.runtime_pins()}, program=PROGRAM)
+        return {"images": runtime_host.images(developer, runtime_pins()),
+                **runtime_host.stage(Path.home() / LOCAL_RUNTIME_STAGING, clear)}
+    return remote.ask(host, {"images": developer, "staging": RUNTIME_STAGING, "clear": clear,
+                             "pinned": runtime_pins()}, program=PROGRAM)
 
 
 def delete_runtime(host, side, developer, build):
     """Delete build's runtime image on side as runtime_host.delete_runtime does, given the builds the toolkit pins.
     Return None once it is deleted, else why not."""
-    pins = remote.runtime_pins()
+    pins = runtime_pins()
     if side == HERE:
         return (offload_host if older_core() else runtime_host).delete_runtime(developer, build, pins)
     return remote.ask(host, {"deleteRuntime": {"developer": developer, "build": build, "pinned": pins}},
@@ -77,7 +104,7 @@ def send_runtime(host, image, developer, report):
     """Send this Mac's image of a runtime to host, where runtime_host.receive stages it and simctl adds
     it. Return None once it is added there, else why not."""
     if older_core(): return remote.send_runtime(host, image, developer, report)
-    request = {"receive": {"staging": remote.RUNTIME_STAGING, "build": image["build"], "size": image["sizeBytes"],
+    request = {"receive": {"staging": RUNTIME_STAGING, "build": image["build"], "size": image["sizeBytes"],
                            "developerDir": developer}}
     answer, failure = remote.send_file(host, PROGRAM, request, image["file"], report)
     return failure or answer.get("failed")
@@ -87,7 +114,7 @@ def fetch_runtime(host, image, developer, report):
     """Fetch host's image of a runtime over SSH, then stage and add it here as runtime_host.receive does
     there. Return None once it is added here, else why not."""
     if older_core(): return remote.fetch_runtime(host, image, developer, report)
-    staging = Path.home() / remote.LOCAL_RUNTIME_STAGING
+    staging = Path.home() / LOCAL_RUNTIME_STAGING
     return remote.fetch_file(host, image["file"], lambda stream: runtime_host.receive(
         stream, staging, image["build"], image["sizeBytes"], developer, report))
 
@@ -198,7 +225,7 @@ def match_runtimes(host, check):
         return 1
     lock = None
     if not check:
-        lock = remote.runtime_lock()
+        lock = runtime_lock()
         if lock is None:
             print("runtimes: another `qk remote setup --runtimes` is running on this Mac; run it again once that "
                   "one ends", flush=True)

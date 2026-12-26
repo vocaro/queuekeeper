@@ -2248,7 +2248,7 @@ def perform(argv, report, *, start_project=None):
         f"ignore is applied here, as for qk admit, and exit {remote.UNAPPLIED} says it could not be, and names the "
         "patch kept")
     remote_setup = operations.add_parser("setup", help="install on another Mac, with Homebrew, the tools "
-        f"every project's gates use ({', '.join(remote.SETUP_FORMULAE)}) and the formulae named, then check them as "
+        f"every project's gates use ({', '.join(remote.formulae())}) and the formulae named, then check them as "
         "qk remote sees another Mac; Homebrew itself the owner installs")
     remote_setup.add_argument("formulae", nargs="*", metavar="formula", help="a further Homebrew formula to install")
     remote_setup.add_argument("--import", dest="imports", action="append", metavar="MODULE",

@@ -4713,8 +4713,8 @@ qk remote setup [FORMULA ...] [--host NAME] [--check]
 ```
 
 It puts Homebrew on the login shell's `PATH` in `~/.zprofile`, since work there runs in that
-Mac's login shell, and installs Homebrew's Python, `uv`, `shellcheck`, `xcodegen`, `zstd` and
-each formula you name. A new login shell then checks every tool.
+Mac's login shell, and installs Homebrew's Python, `uv`, `shellcheck`, `zstd`, `xcodegen` for a
+project that loads the Apple plugin, and each formula you name. A new login shell then checks every tool.
 For Apple projects it also compares the Xcode versions at this Mac's developer directory.
 Each check prints a line and the command fails while anything is missing. Without Homebrew it stops
 with nothing changed. With `--check`, setup only reads. It reports the installed versions of each

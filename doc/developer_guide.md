@@ -3090,8 +3090,8 @@ command here.
 plugin registers its plan and its order there (`queuekeeper_apple/simulators/runtimes.py`): which
 runtime each Mac lacks, and whether it is deleted, copied as its disk image or downloaded by its
 build. `qk doctor` runs the same plan when the runtimes differ. The Apple plugin runs the
-planned Xcode download on the target Mac. Core `remote.py` provides `runtime_lock` and the
-SSH transport it uses for the download, the plugin's host program and image files.
+planned Xcode download on the target Mac, and holds the staging folders, the lock and the builds to keep.
+Core `remote.py` provides the SSH transport it uses for the download, the plugin's host program and image files.
 Without the plugin, the core refuses `--runtimes`.
 
 `qk doctor` asks each function in `plugins.HOST_INVENTORY_READS` to add its platform's inventory to the

@@ -226,8 +226,8 @@ SNAPSHOT_IDENTITY = {"GIT_AUTHOR_NAME": "queuekeeper snapshot", "GIT_AUTHOR_EMAI
                      "GIT_COMMITTER_NAME": "queuekeeper snapshot", "GIT_COMMITTER_EMAIL": "snapshot@queuekeeper.invalid"}
 
 
-# What every project's gates use on another Mac.
-SETUP_FORMULAE = ["python", "uv", "shellcheck", "xcodegen", "zstd"]
+# What every project's gates use on another Mac; a platform's own are in plugins.SETUP_FORMULAE.
+SETUP_FORMULAE = ["python", "uv", "shellcheck", "zstd"]
 # Where Homebrew's installer puts brew: Apple silicon, then Intel.
 BREW = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
 # The exit status of the setup script when another Mac has no Homebrew.
@@ -236,11 +236,6 @@ FORMULA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+/-]*$")
 
 # How messages name this Mac beside another Mac.
 HERE = "this Mac"
-# Where a runtime image copied from another Mac is staged until simctl adds it: on another Mac
-# under ~/Development/queuekeeper-farm, and here among the toolkit's durable state, never in /private/tmp,
-# which a reboot empties. Both are relative to the Mac's home.
-RUNTIME_STAGING = f"{ROOT}/runtimes"
-LOCAL_RUNTIME_STAGING = "Library/Application Support/queuekeeper/runtimes"
 
 
 class Lost(RuntimeError):
@@ -3901,6 +3896,11 @@ def crash_dialog_report(found, entry):
     return lines
 
 
+def formulae():
+    """The formulae `qk remote setup` installs for this project whatever it is asked: the core's and its plugins'."""
+    return [*SETUP_FORMULAE, *plugins.SETUP_FORMULAE]
+
+
 def install_script(formulae, where="that Mac"):
     """Find Homebrew, put it first on the login shell's PATH in ~/.zprofile, and install formulae.
 
@@ -4058,7 +4058,7 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
     return 0 if ready else 1
 
 
-def setup(host, formulae, modules, check, runtimes=False, root=None):
+def setup(host, named, modules, check, runtimes=False, root=None):
     """Install what the gates use on another Mac, then check it as `qk remote` will see it.
     With check, also report installed versions of named formulae on both Macs and warn on differences.
     With runtimes, give the Macs the same simulator runtimes instead, through the first
@@ -4067,14 +4067,14 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
     the clone that makes one it lacks, which it
     leaves to the owner (vocaro/queuekeeper#117)."""
     if runtimes:
-        if formulae or modules:
+        if named or modules:
             raise ValueError("--runtimes evens out only the simulator runtimes; name formulae and "
                              "--import modules in a setup of their own")
         if not plugins.REMOTE_SETUP_RUNTIMES:
             raise ValueError("--runtimes evens out the simulator runtimes, which a platform plugin such as the Apple "
                              "plugin does, and no plugin loaded here provides it")
         return plugins.REMOTE_SETUP_RUNTIMES[0](host, check)
-    for name in formulae:
+    for name in named:
         if not FORMULA.match(name): raise ValueError(f"Not a Homebrew formula name: {name}")
     for name in modules:
         if not toolchains.MODULE.fullmatch(name): raise ValueError(f"Not a Python module name: {name}")
@@ -4082,7 +4082,7 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
         print("queuekeeper: --import is deprecated; declare a toolchain verify with python and imports "
               "and use qk remote setup --check --toolchain LABEL. See Declared toolchains in the user guide.",
               file=sys.stderr)
-    wanted = list(dict.fromkeys([*SETUP_FORMULAE, *formulae]))
+    wanted = list(dict.fromkeys([*formulae(), *named]))
     if not check:
         # Line by line through this process, so a long brew install shows as it goes.
         with subprocess.Popen([*SSH, *moved(host), host, login(install_script(wanted, called(host)))], env=environment(), text=True,
@@ -4097,7 +4097,7 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
     checks = [check() for check in plugins.REMOTE_SETUP_CHECKS]
     siblings = [(name, sibling_clone(root, name), sibling_origin(root, name))
                 for name in sibling_folders(root)] if root else []
-    versioned = tuple(dict.fromkeys(formulae)) if check else ()
+    versioned = tuple(dict.fromkeys(named)) if check else ()
     script = verify_script(wanted, modules, siblings=siblings, checks=[probe for _, probe, _ in checks],
                            versioned=versioned)
     result = ssh(host, script, capture_output=True, text=True)
@@ -4122,10 +4122,11 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
     return status
 
 
-# What an older Apple plugin reads here for runtime images and downloads, which that plugin now holds
+# What an older Apple plugin reads here for runtime images, their staging and downloads, which that plugin now holds
 # (queuekeeper_apple/simulators/runtimes.py and runtime_host.py): a read of one is refused by name (__getattr__).
 MOVED_TO_PLUGINS = {name: "the Apple plugin's simulators.runtimes" for name in
-                    ("runtime_images", "send_runtime", "fetch_runtime", "download_runtime")}
+                    ("runtime_images", "send_runtime", "fetch_runtime", "download_runtime", "runtime_pins",
+                     "runtime_lock", "PINNED_BUILDS", "RUNTIME_STAGING", "LOCAL_RUNTIME_STAGING")}
 
 
 def __getattr__(name):
@@ -4136,29 +4137,8 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# What names runtime builds to keep: each returns {build: where}. The Apple plugin adds its disk items' pins.
-PINNED_BUILDS = []
 # Seconds Git may take to say what kind of object a hash names.
 OBJECT_TIMEOUT = 10
-
-
-def runtime_pins():
-    """The runtime builds something pins (PINNED_BUILDS), which a host program cannot read on another
-    Mac, since it imports nothing but itself there: a superseded one keeps its users."""
-    return sorted({build for pinned in PINNED_BUILDS for build in pinned()})
-
-
-def runtime_lock():
-    """An flock that keeps a second runtime copy from starting on this Mac while one runs, or None."""
-    directory = Path.home() / LOCAL_RUNTIME_STAGING
-    directory.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(descriptor)
-        return None
-    return descriptor
 
 
 # Bytes of a file send_file reads and sends at once.
@@ -4268,7 +4248,6 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
 # A root itself, spelled without its slash as PATH=/usr/bin:/bin spells it, is shared too (#379), though /binary is not.
 SHARED_PATHS = ("/usr/", "/bin/", "/sbin/", "/dev/", "/opt/homebrew/", "/Library/Developer/")
 SHARED_ROOTS = tuple(path.rstrip("/") for path in SHARED_PATHS)
-SHARED_PATTERNS = (re.compile(r"/Applications/Xcode[^/]*\.app(/|$)"),)
 # What separates paths within one word of a command: a shell's words in `sh -c '…'`, an option's value after = or :.
 PATH_SEPARATOR = re.compile(r"""[\s'"=:;&|()<>]+""")
 
@@ -4318,7 +4297,8 @@ def local_paths(command, top):
     """Why another Mac cannot run command as it runs here because a word names a path of this Mac's alone, or
     None: an absolute path outside the checkout, such as a session's scratchpad, /private/tmp, /tmp or the toolkit's
     checkout, or one under ~, none of which another Mac has. A path in the checkout says this checkout's path. The
-    system tools a command starts or uses as an interpreter are on the Macs: a path under SHARED_PATHS or Xcode, and
+    system tools a command starts or uses as an interpreter are on the Macs: a path under SHARED_PATHS or that a
+    plugin says they share (plugins.SHARED_PATHS), and
     one that is what PATH resolves its name to."""
     for word in _path_words(command):
         for part in PATH_SEPARATOR.split(word):
@@ -4327,7 +4307,7 @@ def local_paths(command, top):
             # A URL's //host/path, split at its scheme's colon, is no path.
             if not part.startswith("/") or part == "/" or part.startswith("//"): continue
             if part.startswith(SHARED_PATHS) or part in SHARED_ROOTS: continue
-            if any(pattern.match(part) for pattern in SHARED_PATTERNS): continue
+            if any(shared(part) for shared in plugins.SHARED_PATHS): continue
             found = shutil.which(Path(part).name)
             if found and os.path.realpath(found) == os.path.realpath(part): continue
             resolved = Path(os.path.realpath(part))
