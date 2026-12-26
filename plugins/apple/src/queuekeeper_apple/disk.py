@@ -836,7 +836,7 @@ def prime(host):
 
 
 def pins():
-    """What remote reads of pinned_builds, looked up when it asks."""
+    """What an older core's remote reads of pinned_builds, looked up when it asks."""
     return pinned_builds()
 
 
@@ -844,4 +844,6 @@ def register():
     """Add these items to `qk disk`."""
     from queuekeeper import remote  # remote imports the core's disk
     disk.extend(CATEGORIES, items, prime, Host, scoped=("derived-data", "swiftpm-artifacts"))
-    if pins not in remote.PINNED_BUILDS: remote.PINNED_BUILDS.append(pins)
+    # An older core lists and deletes the runtime images itself (simulators.runtimes.older_core), and asks for the pins.
+    kept = getattr(remote, "PINNED_BUILDS", None)
+    if kept is not None and pins not in kept: kept.append(pins)

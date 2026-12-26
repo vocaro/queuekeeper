@@ -284,6 +284,20 @@ REPORT_RESULTS = []
 # Each (command) -> why another Mac cannot run an admitted command as it runs here because its words name something
 # of this Mac's alone, or None (remote.first_command). The Apple plugin names a simulator of this Mac's pool.
 COMMAND_KEPT_HERE = []
+# Each (path) -> whether an absolute path a command names is one every Mac of the farm has, as the system's own tools are
+# (remote.local_paths). The Apple plugin names an Xcode in /Applications.
+SHARED_PATHS = []
+# The Homebrew formulae a platform's gates use on another Mac, which `qk remote setup` installs beside the core's
+# (remote.formulae). The Apple plugin adds xcodegen.
+SETUP_FORMULAE = []
+# Each (command) -> the name of the tool whose own program the command line is, or None. Once such a program is left to
+# launchd by the command that started it, nothing of the run waits on it, so it is stopped without the grace
+# (processes.adopted_helper). The Apple plugin names Xcode's.
+ADOPTED_HELPERS = []
+# Each (checkout, names) -> the folders cleared: called once the merge queue has moved a checkout that was at any of
+# names, to remove what a build left there that records its old path (merge_queue.Worker.move). The Apple plugin clears
+# the package state of SwiftPM and Xcode.
+CHECKOUT_MOVED = []
 # Each () -> the location this Mac selects a platform's toolchain at, or None: what `qk doctor` and a dispatch pass
 # on, opaque to the core, as the selected_location of HOST_INVENTORY_CHECKS (selected_location). The Apple plugin
 # answers with DEVELOPER_DIR or `xcode-select -p`, when that names a folder.

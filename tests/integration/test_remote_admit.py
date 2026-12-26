@@ -589,12 +589,16 @@ class RemoteAdmitTests(RemoteCase):
         # The fixture's Git symlink is a scratch path; this control names the actual system tool.
         which = str(Path(found).resolve()) if (found := shutil.which("git")) else None
         controls = ["/usr/bin/true", "/bin/sh", "2>/dev/null", "/opt/homebrew/bin/python3",
-                    "/Applications/Xcode-beta.app/Contents/Developer", "/Library/Developer/CommandLineTools",
+                    "/Library/Developer/CommandLineTools",
                     "pkg/README.md", "./pkg", "https://example.com/a/b", "--flag", *([which] if which else []),
                     # Each shared root bare as its trailing-slash spelling, as a PATH assignment names them (#379).
                     "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "/bin", "/sbin/", "/usr", "/dev", "/opt/homebrew",
-                    "/Library/Developer", "/Applications/Xcode.app"]
+                    "/Library/Developer"]
         self.assertIsNone(remote.local_paths(controls, top))
+        # What a plugin says the Macs share, and nothing it does not.
+        with patch.object(remote.plugins, "SHARED_PATHS", [lambda path: path.startswith("/Applications/Tool.app")]):
+            self.assertIsNone(remote.local_paths(["/Applications/Tool.app/bin/tool"], top))
+            self.assertIn("a path outside the checkout", remote.local_paths(["/Applications/Other.app"], top))
         for root in remote.SHARED_PATHS:
             with self.subTest(root=root):
                 self.assertIsNone(remote.local_paths([root, root.rstrip("/"), f"PATH={root.rstrip('/')}"], top))

@@ -2154,7 +2154,7 @@ class RemoteSetupTests(unittest.TestCase):
     def setup_version_checks(self):
         self.install_homebrew()
         self.brew.with_name("python3").symlink_to(sys.executable)
-        self.formula_inventory(self.prefix, **dict.fromkeys(remote.SETUP_FORMULAE, ["1"]))
+        self.formula_inventory(self.prefix, **dict.fromkeys(remote.formulae(), ["1"]))
         self.profile = self.home / ".zprofile"
         self.profile.write_text(f'eval "$({self.brew} shellenv)"\n')
 
@@ -2224,7 +2224,7 @@ class RemoteSetupTests(unittest.TestCase):
         self.assertEqual(status, 0, output + error)
         self.assertIn("--import is deprecated", error)
         self.assertIn("--toolchain LABEL", error)
-        self.assertEqual(self.installs(), [" ".join([*remote.SETUP_FORMULAE, "numpy", "epubcheck"])])
+        self.assertEqual(self.installs(), [" ".join([*remote.formulae(), "numpy", "epubcheck"])])
         profile = (self.home / ".zprofile").read_text()
         self.assertEqual(profile.count(f'eval "$({self.brew} shellenv)"'), 1)
         for line in ["ok      Homebrew at", f"ok      python3 is {self.prefix}/bin/python3", "ok      numpy",
@@ -3536,7 +3536,7 @@ class RemoteRuntimeTests(unittest.TestCase):
         self.home, self.local = base / "second-mac-home", base / "home"
         self.home.mkdir()
         self.local.mkdir()
-        self.staging = {"here": self.local / remote.LOCAL_RUNTIME_STAGING, "there": self.home / remote.RUNTIME_STAGING}
+        self.staging = {"here": self.local / simulator_runtimes.LOCAL_RUNTIME_STAGING, "there": self.home / simulator_runtimes.RUNTIME_STAGING}
         tools = base / "bin"
         tools.mkdir()
         for name, text in [("ssh", RUNTIME_SSH), ("login-shell", FAKE_SHELL),
@@ -4020,7 +4020,7 @@ class RemoteRuntimeTests(unittest.TestCase):
                           "27A9275 on fake; install this Mac's Xcode at that path there first", output)
             (self.runtimes / "there/version").unlink()
         with self.subTest("another run"):
-            lock = remote.runtime_lock()
+            lock = simulator_runtimes.runtime_lock()
             try:
                 status, output, error = self.qk()
             finally:

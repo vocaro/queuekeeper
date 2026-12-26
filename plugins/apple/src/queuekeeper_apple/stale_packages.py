@@ -20,6 +20,40 @@ DERIVED_DATA = frozenset({"Build", "Index", "Index.noindex", "Logs", "ModuleCach
                           "SDKStatCaches.noindex", "SDKExplicitPrecompiledModules", "CompilationCache.noindex",
                           "SourcePackages", "TextIndex", "ArchiveIntermediates", "info.plist"})
 
+# What SwiftPM keeps in a .build that records the checkout's absolute path: a moved checkout whose
+# workspace-state.json still named ~/Development/example-project-queue failed its build (#114). Xcode's
+# SourcePackages, a folder of a .build's DerivedData, keeps the same and goes whole.
+PACKAGE_STATE = (STATE, "artifacts", "checkouts", "repositories")
+# Folders outside a .build that hold no package of the project's, and are too large to walk.
+UNWALKED = {".git", ".venv", "node_modules"}
+
+
+def forget(checkout, names):
+    """Remove the package state under checkout whose workspace-state.json names any of names, the
+    checkout's old paths, so that SwiftPM and Xcode resolve its packages again, and return the folders
+    cleared. Build products stay. A workspace-state.json sits at the top of a .build, or in a
+    SourcePackages two or three levels below it (.build/LANE/, .build/DerivedData/LANE/), so a walk goes no
+    deeper than that inside one."""
+    cleared = []
+    for top, folders, files in os.walk(checkout):
+        here = Path(top)
+        inside = next((depth for depth, part in enumerate(reversed(here.relative_to(checkout).parts))
+                       if part == ".build"), None)
+        if "workspace-state.json" in files and any(
+                name in (here / "workspace-state.json").read_text(errors="replace") for name in names):
+            if here.name == "SourcePackages":
+                shutil.rmtree(here)
+                folders[:] = []
+            else:
+                for name in PACKAGE_STATE:
+                    state = here / name
+                    if state.is_dir() and not state.is_symlink(): shutil.rmtree(state)
+                    elif state.exists() or state.is_symlink(): state.unlink()
+            cleared.append(here)
+        folders[:] = [folder for folder in folders if folder not in UNWALKED] if inside is None else \
+            [folder for folder in folders if inside < 3 and folder not in PACKAGE_STATE[1:]]
+    return cleared
+
 
 def option(arguments, name):
     """The last explicit value of a path option before the argument separator."""
