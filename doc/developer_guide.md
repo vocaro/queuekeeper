@@ -2406,7 +2406,7 @@ both receiving host validators require absolute system-library load paths for
 this version and verify its code signature and pinned digest. Manual runner
 versions continue to use their existing recipe contract.
 
-The packaged `qk-cli-6` runner reports scoped native observations separately
+The packaged `qk-cli-7` runner reports scoped native observations separately
 through `baseline-diagnostics`. Its `baseline-probe` still implements the original
 typed qualification protocol and refuses when any fact is unavailable. It verifies
 the executing standard identity against the local directory record and effective
@@ -2639,7 +2639,7 @@ macOS ask its own questions. The broker refuses it for a picker baseline and aft
 A running process does not see a new Screen Recording grant, so the broker restarts its idle
 helper when that grant is all that is missing. `tart_desktop_service.missing` words what the
 operator still has to do.
-The packaged qk-cli-6 operations `desktop-v1` and `desktop-work-v1` relay
+The packaged qk-cli-7 operations `desktop-v1` and `desktop-work-v1` relay
 bounded requests through a fixed Unix socket to the optional root-owned broker
 in the disposable guest. The relay does not hold the key. The root broker
 authenticates the actual Tart daemon's child and a fresh challenge using

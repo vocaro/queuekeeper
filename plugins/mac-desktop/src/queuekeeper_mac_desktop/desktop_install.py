@@ -108,11 +108,14 @@ def install(contents, config, *, root, state, plist, owner, launch, boundary=Pat
         ancestors(target, owner, boundary)
         if target.exists() or target.is_symlink():
             raise ValueError("service installation already exists; use a fresh candidate")
-    root.mkdir(mode=0o755)
+    # The guest installer's umask takes others' access from mkdir's mode, and qk-test has to reach the runner.
+    root.mkdir()
+    root.chmod(0o755)
     state.mkdir(mode=0o700)
     modes = file_modes(config)
     for name in subdirectories(modes):
-        (root / name).mkdir(mode=0o755)
+        (root / name).mkdir()
+        (root / name).chmod(0o755)
     for name, data in contents.items():
         write_new(root / name, data, modes[name])
     write_new(plist, daemon(config, root), 0o644)

@@ -13,8 +13,8 @@ import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-6"
-PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", "qk-cli-5", RUNNER_VERSION)
+RUNNER_VERSION = "qk-cli-7"
+PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", "qk-cli-5", "qk-cli-6", RUNNER_VERSION)
 RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
