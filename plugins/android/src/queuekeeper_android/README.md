@@ -183,6 +183,38 @@ agent's `includeNoLocationClasses` and excludes `jdk.internal.*`. The project's 
   as outside it, so a function of one or two lines never narrows a change to itself alone: such a change runs every
   class that entered anything in the file.
 
+## Cargo builds for Android
+
+A Rust crate's test programs are far larger for Android than for macOS. Cargo's debug build links all of its debug
+information into each Android program. On macOS that information stays in the object files, since Cargo's
+[`split-debuginfo`](https://doc.rust-lang.org/cargo/reference/profiles.html#split-debuginfo) is `unpacked` there. In
+math-motif on 2026-12-26, the same 54 test programs averaged 92 MB for `aarch64-linux-android` and 14 MB on macOS.
+Debug information and symbols made up about 90% of an Android one.
+
+Give Android debug builds line tables alone, in the script that names the NDK's linker to Cargo and that every one of
+them goes through:
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+cargo test --target aarch64-linux-android
+```
+
+Clean builds of math-motif's tests for `aarch64-linux-android` took:
+
+| `CARGO_PROFILE_DEV_DEBUG` | Whole build | Its 55 test programs | A panic's backtrace names |
+|---|---|---|---|
+| `full`, Cargo's default | 6.55 GiB | 4.65 GiB | functions, files and lines |
+| `line-tables-only` | 2.85 GiB | 1.76 GiB | functions, files and lines |
+| `none` | 1.48 GiB | not recorded | functions alone |
+
+- **For a debugger**, run the same script with `CARGO_PROFILE_DEV_DEBUG=full`, which brings everything back. The line
+  above lets a value already in the environment win.
+- **Release builds** have a profile of their own, which this leaves alone. The library math-motif packages was the same
+  to the byte with the setting and without it.
+- **Set it in one place.** Cargo treats each value as a build of its own. Changing the value in one target folder
+  compiles the crates again and keeps both results, so a build that misses the setting adds its full size to the folder.
+- **Speed.** No faster build or test run has been established.
+
 ## Physical devices
 
 An Android phone is reserved in the same record as an iPhone, under its adb serial, and goes through the same
