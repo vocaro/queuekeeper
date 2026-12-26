@@ -231,7 +231,7 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 ### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-6` executable's Swift source. Existing pinned `qk-cli-3`, `qk-cli-4` and `qk-cli-5` CLI baselines remain supported. It can
+Queuekeeper includes the standalone `qk-cli-7` executable's Swift source. Existing pinned `qk-cli-3`, `qk-cli-4`, `qk-cli-5` and `qk-cli-6` CLI baselines remain supported. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
 private Tart guest-agent channel. The command-line path requires neither a GUI
 login service nor the clean-user provider. The executable and preparation path
@@ -252,7 +252,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-6" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-7" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -281,7 +281,7 @@ already exists, add `--existing` to generate the recipe without rebuilding it.
 
 ```sh
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-6" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-7" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --mode fresh-provisioning \
   --ipsw /private/operator/approved.ipsw --ipsw-sha256 APPROVED_SHA256 \
   > "$settings/tart-baselines/cli-v1.json"
@@ -731,7 +731,7 @@ The scoped console observation never proves guest-wide account, key or privacy s
 
 ### Prepare the protected desktop service
 
-The current packaged desktop runner uses the same pinned qk-cli-6 executable
+The current packaged desktop runner uses the same pinned qk-cli-7 executable
 for the Tart relay and hardened console helper. The optional root broker runs
 only inside the disposable guest. Its signing key is a randomly generated
 request authentication secret, separate from the executable's ad-hoc code
@@ -772,7 +772,7 @@ mkdir -m 700 "$settings/tart-desktop-service"
 qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
   python3 -m queuekeeper_mac_desktop.tart_desktop_service \
   "$settings/tart-desktop-service" "$settings/tart-baselines/PROFILE.json" \
-  "$settings/tart-baselines/qk-cli-6" --python GUEST_PYTHON \
+  "$settings/tart-baselines/qk-cli-7" --python GUEST_PYTHON \
   --python-sha256 PYTHON_SHA256 --agent-sha256 AGENT_SHA256
 ```
 

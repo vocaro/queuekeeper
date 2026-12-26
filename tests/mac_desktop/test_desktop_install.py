@@ -61,8 +61,12 @@ class Installation(unittest.TestCase):
                 return active
 
             options = dict(root=installed, state=state, plist=plist, owner=os.getuid(), launch=launch, boundary=root)
-            desktop_install.install(contents, config, **options)
+            # As the guest installer runs it. qk-test starts the runner, so it has to get through the folder.
+            before = os.umask(0o077)
+            try: desktop_install.install(contents, config, **options)
+            finally: os.umask(before)
             self.assertTrue(active)
+            self.assertEqual([path.stat().st_mode & 0o777 for path in (installed, installed / "runner", state)], [0o755, 0o755, 0o700])
             self.assertEqual((installed / "config.json").stat().st_mode & 0o777, 0o600)
             with self.assertRaises(ValueError):
                 desktop_install.install(contents, config, **options)
@@ -111,8 +115,11 @@ class Installation(unittest.TestCase):
 
             options = dict(root=installed, state=root / "state", plist=root / "daemon.plist",
                            owner=os.getuid(), launch=launch, boundary=root)
-            desktop_install.install(contents, config, **options)
+            before = os.umask(0o077)
+            try: desktop_install.install(contents, config, **options)
+            finally: os.umask(before)
             executable = installed / "picker.app/Contents/MacOS/qk-picker"
+            for folder in (executable.parent, executable.parent.parent, installed): self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
             self.assertEqual(executable.read_bytes(), files["Contents/MacOS/qk-picker"])
             self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
             desktop_install.remove(contents, config, socket=root / "socket", **options)

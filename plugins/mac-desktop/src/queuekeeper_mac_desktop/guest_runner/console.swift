@@ -517,7 +517,20 @@ func booksAccountIndicator(_ target: TargetIdentity) -> String {
     return booksAccountIndicator(menu.compactMap { axAttribute($0, kAXTitleAttribute) as? String })
 }
 
+// Whether macOS's Automation question is still open. Every query about that
+// permission, even one that asks nothing, then waits for the operator's answer.
+final class OpenQuestion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open = false
+    var isOpen: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return open }
+        set { lock.lock(); defer { lock.unlock() }; open = newValue }
+    }
+}
+let automationQuestion = OpenQuestion()
+
 func automationPreflight(_ bundle: String) -> String {
+    if automationQuestion.isOpen { return "unknown" }
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return "unknown" }
     let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
     return AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(kAECoreSuite), AEEventID(kAEGetData),
@@ -533,13 +546,15 @@ func askPermissions(_ bundle: String) -> Bool {
     _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     _ = CGRequestScreenCaptureAccess()
     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+        automationQuestion.isOpen = true
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { app, _ in
-            guard let app else { return }
+            guard let app else { automationQuestion.isOpen = false; return }
             let pid = app.processIdentifier
             DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
                 let target = NSAppleEventDescriptor(processIdentifier: pid)
                 _ = AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(kAECoreSuite),
                                                           AEEventID(kAEGetData), true)
+                automationQuestion.isOpen = false
             }
         }
     }

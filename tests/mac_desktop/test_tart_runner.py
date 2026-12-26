@@ -135,6 +135,9 @@ let desktop = desktopReadiness(identity: true, console: "test-user-present", ses
                                onConsole: true, loginDone: true, displayAwake: true,
                                accessibility: true, capture: true)
 precondition(desktop["desktopQualified"] as? Bool == false)
+// launchd is another account's process, as sudo is to the guest's helper.
+precondition(rootProcess(1))
+precondition(!rootProcess(getpid()))
 precondition(desktop["unlocked"] as? String == "unknown")
 precondition(desktop["continuousGuard"] as? String == "unavailable")
 let session = ["CGSSessionScreenIsLocked": false]
@@ -143,7 +146,13 @@ let console: [String: Any] = ["kCGSSessionOnConsoleKey": true, "kCGSSessionUserI
 precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: false) == true)
 precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: true) == false)
 precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: nil) == nil)
-precondition(unlockedObservation(uid: getuid(), session: [:], users: [console], consoleLocked: false) == nil)
+// A screen that was never locked has no flag of its own, only the console's.
+let unmarked: [String: Any] = ["kCGSSessionOnConsoleKey": true, "kCGSSessionUserIDKey": getuid()]
+precondition(unlockedObservation(uid: getuid(), session: [:], users: [unmarked], consoleLocked: false) == true)
+precondition(unlockedObservation(uid: getuid(), session: [:], users: [unmarked], consoleLocked: true) == false)
+precondition(unlockedObservation(uid: getuid(), session: [:], users: [unmarked], consoleLocked: nil) == nil)
+precondition(unlockedObservation(uid: getuid(), session: ["CGSSessionScreenIsLocked": true], users: [unmarked], consoleLocked: false) == false)
+precondition(unlockedObservation(uid: getuid(), session: ["CGSSessionScreenIsLocked": 0], users: [unmarked], consoleLocked: false) == nil)
 precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: 0) == nil)
 precondition(unlockedObservation(uid: getuid(), session: session, users: [console, console], consoleLocked: false) == nil)
 

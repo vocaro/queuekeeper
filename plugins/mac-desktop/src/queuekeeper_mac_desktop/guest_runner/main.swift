@@ -9,7 +9,7 @@ import ApplicationServices
 import IOKit
 import AppKit
 
-let runnerVersion = "qk-cli-6"
+let runnerVersion = "qk-cli-7"
 let runnerProtocol = 1
 
 enum ProbeFailure: String, Error {
@@ -253,7 +253,8 @@ func measure() -> NativeFacts {
 }
 
 // Use the same two independent lock observations as Queuekeeper's native
-// host check, but do not infer the unlocked guest state from an absent flag.
+// host check. macOS leaves the session's flag out until a screen has been
+// locked, so its absence says nothing: the console's own flag has to be there.
 // Neither the console registry nor its private account fields leave the process.
 func booleanFact(_ value: Any?) -> Bool? {
     guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
@@ -265,8 +266,8 @@ func unlockedObservation(uid: uid_t, session: [String: Any], users: [[String: An
     guard let users else { return nil }
     let consoles = users.filter { booleanFact($0["kCGSSessionOnConsoleKey"]) == true }
     guard consoles.count == 1, consoles[0]["kCGSSessionUserIDKey"] as? uid_t == uid else { return nil }
-    let facts = [booleanFact(session["CGSSessionScreenIsLocked"]),
-                 booleanFact(consoles[0]["CGSSessionScreenIsLocked"]), booleanFact(consoleLocked)]
+    let flags = [session["CGSSessionScreenIsLocked"], consoles[0]["CGSSessionScreenIsLocked"]].compactMap { $0 }
+    let facts = flags.map(booleanFact) + [booleanFact(consoleLocked)]
     if facts.contains(where: { $0 == true }) { return false }
     return facts.allSatisfy { $0 == false } ? true : nil
 }
@@ -377,12 +378,17 @@ func desktopRelay(work: Bool) throws {
 // The persistent console helper is started by the root broker in the assigned
 // GUI bootstrap domain. Its code is the same reviewed hardened artifact. No
 // project or arbitrary parent receives a native command channel.
+// macOS refuses the full PROC_PIDTBSDINFO about another account's process to a
+// standard account, and gives it only this short form.
+func rootProcess(_ pid: pid_t) -> Bool {
+    var info = proc_bsdshortinfo()
+    let count = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdshortinfo>.size))
+    return count == Int32(MemoryLayout<proc_bsdshortinfo>.size) && info.pbsi_uid == 0
+}
+
 func rootParent() -> Bool {
     let parent = getppid()
-    var info = proc_bsdinfo()
-    let count = proc_pidinfo(parent, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
-    return parent > 1 && count == Int32(MemoryLayout<proc_bsdinfo>.size) &&
-        info.pbi_uid == 0 && getppid() == parent
+    return parent > 1 && rootProcess(parent) && getppid() == parent
 }
 
 
