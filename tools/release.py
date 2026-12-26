@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Cut a Queuekeeper release in two steps, then write its Homebrew formula (vocaro/queuekeeper#348, #679; the developer
+"""Cut a Queuekeeper release in two steps, and offer it in the Homebrew tap (vocaro/queuekeeper#348, #679; the developer
 guide's "Cutting a release").
 
     python3 tools/release.py check                 list the version references and unlisted modules; exit 1 on any problem
     python3 tools/release.py bump X.Y.Z            rewrite the references and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
-    python3 tools/release.py publish X.Y.Z --yes   ... and run them
+    python3 tools/release.py publish X.Y.Z --yes   ... and run them, then update the Homebrew tap
+    python3 tools/release.py tap X.Y.Z             update the Homebrew tap alone, when publish could not
     python3 tools/release.py formula X.Y.Z         print the Homebrew formula that installs the published release
 
 `bump` refuses a tree with any change or untracked file, a HEAD other than origin/main once origin is fetched, and a
@@ -20,14 +21,16 @@ It drafts the release notes from that section, the install section of
 v1.0.0's notes with the new tag and the subjects of the commits since the previous tag other than the release's own bump
 commit, to --notes (by default a file in the temporary folder), and keeps a notes file that is already there, so that an
 edit made after a dry run is what --yes publishes. Without --yes it runs nothing and prints the commands it would run;
-with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354).
+with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354), and refuses, before it
+tags anything, when it cannot read the Homebrew tap, the repository homebrew-tap beside this one's origin.
 
-`formula` runs after the release is published, since only then does the archive exist whose checksum a formula names. It
-downloads the tag's source archive from GitHub, fills in packaging/homebrew/queuekeeper.rb with its address and checksum,
-and prints the result or writes it to --output, such as Formula/queuekeeper.rb in a checkout of the tap. It changes
-nothing in the tap's repository itself. It refuses an archive of another version, and one of a release that needs a Git
-checkout to run. With --archive FILE it uses that archive, and the formula installs from it: a way to try a formula
-before there is a release.
+`tap` is the last thing `publish --yes` does, since only a published release has the archive whose checksum a formula
+names. It downloads the tag's source archive from GitHub, fills in packaging/homebrew/queuekeeper.rb with its address and
+checksum, and commits and pushes the result to the tap from a temporary clone. Run it by itself when the release was
+published and the tap was not updated. It changes nothing when the tap already offers the release, and refuses one older
+than the tap offers. `formula` prints the same formula, or writes it to --output, and changes no repository. Both refuse
+an archive of another version, and one of a release that needs a Git checkout to run. With --archive FILE `formula` uses
+that archive, and the formula installs from it: a way to try a formula before there is a release.
 
 The references are the `version` fields of the core's pyproject.toml and of each plugins/*/pyproject.toml
 (vocaro/queuekeeper#350), and every dependency there on one of this repository's packages, which is an exact pin such as
@@ -43,6 +46,7 @@ from datetime import UTC, datetime
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -73,6 +77,8 @@ LAND = "python3 scripts/qk land --wait --json"
 BUMP = "Release Queuekeeper {version}"  # The subject of the commit bump makes, which the drafted notes leave out.
 FORMULA = "packaging/homebrew/queuekeeper.rb"  # The formula's template, with @URL@ and @SHA256@ to fill in.
 ARCHIVE = "https://github.com/vocaro/queuekeeper/archive/refs/tags/v{version}.tar.gz"
+TAP = "vocaro/homebrew-tap"  # What `brew install vocaro/tap/queuekeeper` installs from.
+TAP_FORMULA = "Formula/queuekeeper.rb"
 PACKAGED = "src/python/queuekeeper/packaged.py"  # What a release needs to run from a package manager's folder.
 # Drafts kept from older versions of the tool may still contain this marker.
 PLACEHOLDER = "(Summary to write before `publish --yes`"
@@ -442,6 +448,9 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
     if unwritten and yes:
         raise Refused(f"the release notes at {path} still hold the placeholder summary; delete the draft "
                       f"to regenerate it from {CHANGELOG} and run this step again")
+    address = tap_address(root)
+    unread = tap_unread(address)
+    if unread and yes: raise Refused(f"nothing is published: {unread}")
     commands = [["git", "tag", "-a", tag, "-m", f"Queuekeeper {version}", main],
                 ["git", "push", "origin", tag],
                 ["gh", "release", "create", tag, "--verify-tag", "--title", f"Queuekeeper {version}",
@@ -449,7 +458,9 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
     print(("Running:" if yes else "Dry run; with --yes these run:"), file=out)
     for command in commands:
         print(f"  {shlex.join(command)}", file=out)
+    print(f"Then the Homebrew tap at {address} is updated to {version}.", file=out)
     if not yes:
+        if unread: print(f"Before --yes: {unread}", file=out)
         if unwritten:
             print(f"Before --yes, delete the old draft at {path} to regenerate it from {CHANGELOG}.", file=out)
         return
@@ -457,8 +468,11 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
         out.flush()
         if subprocess.run(command, cwd=root).returncode:
             raise Refused(f"{shlex.join(command)} failed; the steps before it are done")
-    print(f"Published {tag} at {main[:12]}. For the Homebrew tap, write its formula with:\n\n"
-          f"  python3 tools/release.py formula {version} --output TAP/Formula/queuekeeper.rb", file=out)
+    print(f"Published {tag} at {main[:12]}.", file=out)
+    try: tap(root, version, out)
+    except Refused as refusal:
+        raise Refused(f"{tag} is published, but the Homebrew tap does not offer it yet: {refusal}\n"
+                      f"Finish with `python3 tools/release.py tap {version}`.") from refusal
 
 
 def download(url):
@@ -478,7 +492,8 @@ def archived(data, path):
     return None
 
 
-def formula(root, version, archive=None, output=None, out=sys.stdout):
+def rendered(root, version, archive=None):
+    """The formula that installs a release from its published archive, or from the local one given."""
     parse(version)
     url = Path(archive).resolve().as_uri() if archive else ARCHIVE.format(version=version)
     try:
@@ -496,12 +511,59 @@ def formula(root, version, archive=None, output=None, out=sys.stdout):
         if text.count(name) != 1: raise Refused(f"{FORMULA} does not hold {name} once")
         text = text.replace(name, value)
     # The comment about the template is for this repository.
-    text = text[:text.index("#\n# This is a template.")] + text[text.index("class Queuekeeper"):]
+    return text[:text.index("#\n# This is a template.")] + text[text.index("class Queuekeeper"):]
+
+
+def formula(root, version, archive=None, output=None, out=sys.stdout):
+    text = rendered(root, version, archive)
     if output:
         Path(output).write_text(text)
         print(f"Wrote the formula of {version} to {output}.", file=out)
     else:
         print(text, end="", file=out)
+
+
+def tap_address(root):
+    """The tap's address: the repository beside this one's origin, reached as the release's tag is pushed."""
+    origin = git(root, "remote", "get-url", "origin").rstrip("/")
+    return f"{origin[:origin.rfind('/')]}/{TAP.partition('/')[2]}.git"
+
+
+def tap_unread(address):
+    """Why the tap cannot be read and what to do about it, or None when it can."""
+    done = subprocess.run(["git", "ls-remote", "-q", address], capture_output=True, text=True,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if done.returncode == 0: return None
+    return (f"cannot read the Homebrew tap at {address}: {' '.join(done.stderr.split())}\nIf it does not exist yet, the "
+            f"owner creates it, once, with `gh repo create {TAP} --public`. It may stay empty.")
+
+
+def tap(root, version, out=sys.stdout):
+    """Commit the formula of a published release to the tap and push it, from a temporary clone."""
+    parse(version)
+    address = tap_address(root)
+    unread = tap_unread(address)
+    if unread: raise Refused(unread)
+    text = rendered(root, version)
+    # The clone has none of this repository's own configuration, which may hold who commits here.
+    identity = [word for key in ("user.name", "user.email") if (value := git(root, "config", "--default", "", "--get", key))
+                for word in ("-c", f"{key}={value}")]
+    with tempfile.TemporaryDirectory() as folder:
+        clone = Path(folder) / "tap"
+        git(folder, "clone", "-q", "--depth", "1", address, str(clone))
+        file = clone / TAP_FORMULA
+        held = re.search(r"/v(\d+\.\d+\.\d+)\.tar\.gz", file.read_text()) if file.is_file() else None
+        if held and parse(held.group(1)) > parse(version):
+            raise Refused(f"the Homebrew tap at {address} already offers {held.group(1)}, which is newer than {version}")
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(text)
+        git(clone, "add", TAP_FORMULA)
+        if not git(clone, "status", "--porcelain"):
+            print(f"The Homebrew tap at {address} already offers {version}.", file=out)
+            return
+        git(clone, *identity, "commit", "-q", "-m", f"queuekeeper {version}")
+        git(clone, "push", "-q", "origin", "HEAD")
+    print(f"The Homebrew tap at {address} now offers {version}.", file=out)
 
 
 def check(root, out=sys.stdout):
@@ -522,10 +584,12 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     steps.add_parser("check", help="list every version reference and each problem")
     step = steps.add_parser("bump", help="cut the changelog and commit the version references on release-X.Y.Z")
     step.add_argument("version")
-    step = steps.add_parser("publish", help="tag the landed bump and create its GitHub release")
+    step = steps.add_parser("publish", help="tag the landed bump, create its GitHub release and update the Homebrew tap")
     step.add_argument("version")
     step.add_argument("--yes", action="store_true", help="run the commands instead of printing them")
     step.add_argument("--notes", help="the release notes file to draft or keep")
+    step = steps.add_parser("tap", help="update the Homebrew tap to a published release, when publish could not")
+    step.add_argument("version")
     step = steps.add_parser("formula", help="write the Homebrew formula of a published release")
     step.add_argument("version")
     step.add_argument("--output", metavar="FILE", help="the file to write; printed when absent")
@@ -534,6 +598,7 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     try:
         if arguments.step == "check": check(root, out)
         elif arguments.step == "bump": bump(root, arguments.version, out)
+        elif arguments.step == "tap": tap(root, arguments.version, out)
         elif arguments.step == "formula": formula(root, arguments.version, arguments.archive, arguments.output, out)
         else: publish(root, arguments.version, arguments.yes, arguments.notes, out)
     except Refused as refusal:
