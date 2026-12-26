@@ -74,12 +74,13 @@ tool's source and documentation showed in November 2026. None was installed or r
 | [SelfCI](https://app.radicle.xyz/nodes/radicle.dpc.pw/rad:z2tDzYbAXxTQEKTGFVwiJPajkbeDU) | Local-first CI for Git and Jujutsu with a merge queue daemon that checks one candidate at a time and moves the local branch. Jobs and steps started from a script, deadlines that warn before they fail, and deadlines relative to past run times. Support for several machines is planned. MPL-2.0. |
 | [sluice](https://github.com/boomdrivedev/sluice) | Merge queue for agents in worktrees, for macOS and Linux. Tests each submission on top of those queued ahead, several at once or in batches, and blames one culprit. A Git hook and a Claude Code hook stop sessions from moving protected branches. Optional Seatbelt sandbox, reuse of earlier results, and hosts that share one queue through the Git remote. MIT. |
 
-They are simpler to set up than Queuekeeper, and several offer hooks that wire themselves into
-Claude Code, which Queuekeeper does not. Like merge-queue and mergetrain, Queuekeeper offers an
-[MCP server](../plugins/mcp/src/queuekeeper_mcp/README.md). Most run on one machine and gate one change
-at a time. mergetrain bisects, and sluice tests several changes at once across hosts, but none admits
-work by machine load or knows about simulators or devices. If one machine and one check command are
-enough, start with one of them.
+They are simpler to set up than Queuekeeper. Like several of them, Queuekeeper installs
+[Claude Code hooks](user_guide.md#claude-codes-hooks): `qk agents setup --guard` adds one that tells a
+starting session what became of its entries and one that refuses pushes to `main`. Like merge-queue
+and mergetrain, it offers an [MCP server](../plugins/mcp/src/queuekeeper_mcp/README.md). Most of the
+others run on one machine and gate one change at a time. mergetrain bisects, and sluice tests several
+changes at once across hosts, but none admits work by machine load or knows about simulators or
+devices. If one machine and one check command are enough, start with one of them.
 
 ## Where the others are better
 
