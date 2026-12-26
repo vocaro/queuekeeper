@@ -13,8 +13,8 @@ import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-7"
-PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", "qk-cli-5", "qk-cli-6", RUNNER_VERSION)
+RUNNER_VERSION = "qk-cli-8"
+PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", "qk-cli-5", "qk-cli-6", "qk-cli-7", RUNNER_VERSION)
 RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
@@ -395,14 +395,14 @@ import stat
 import sys
 import tempfile
 
-def verify(stream, digest):
+def verify(stream, *digests):
     info = os.fstat(stream.fileno())
-    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
-            and info.st_mode & 0o777 == 0o700
-            and hashlib.sha256(stream.read(16 * 1024 * 1024 + 1)).hexdigest() == digest)
+    found = hashlib.sha256(stream.read(16 * 1024 * 1024 + 1)).hexdigest()
+    return found if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                     and info.st_mode & 0o777 == 0o700 and found in digests) else None
 
 def stage():
-    digest = sys.argv[1]
+    digest, *earlier = sys.argv[1:]
     data = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
     if len(data) > 16 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
         raise ValueError()
@@ -412,15 +412,19 @@ def stage():
         if info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise ValueError()
         name = ".qk-guest"
+        replacing = False
         try:
             with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root), "rb") as existing:
-                if not verify(existing, digest):
+                found = verify(existing, digest, *earlier)
+                if not found:
                     raise ValueError()
-                return
+                if found == digest:
+                    return
+                replacing = True
         except FileNotFoundError:
             pass
         # An exclusive private temporary file and an exclusive link publish the
-        # bytes atomically. Never replace an installed artifact.
+        # bytes atomically. Replace only the reviewed earlier artifact.
         fd, temporary = tempfile.mkstemp(prefix=".qk-stage-", dir="/Users/qk-test")
         try:
             with os.fdopen(fd, "wb") as output:
@@ -428,10 +432,16 @@ def stage():
                 output.write(data)
                 output.flush()
                 os.fsync(output.fileno())
-            os.link(os.path.basename(temporary), name, src_dir_fd=root, dst_dir_fd=root)
+            if replacing:
+                os.replace(os.path.basename(temporary), name, src_dir_fd=root, dst_dir_fd=root)
+            else:
+                os.link(os.path.basename(temporary), name, src_dir_fd=root, dst_dir_fd=root)
             os.fsync(root)
         finally:
-            os.unlink(os.path.basename(temporary), dir_fd=root)
+            try:
+                os.unlink(os.path.basename(temporary), dir_fd=root)
+            except FileNotFoundError:
+                pass
         with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root), "rb") as installed:
             if not verify(installed, digest):
                 raise ValueError()

@@ -800,6 +800,158 @@ class Baseline(PrivateMac):
         self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"][-1]["phase"], "stage-check")
         self.assertFalse(self.registration().get("verifiedAt"))
 
+    def set_up_desktop(self):
+        """A desktop candidate after its first boot, set up with an earlier runner and service."""
+        from queuekeeper_mac_desktop import tart_desktop_service
+        with patch.object(tart_runner, "RUNNER_VERSION", "qk-cli-7"):
+            self.provisioned_fixture()
+            artifact = self.recipe_dir / "qk-cli-7"
+            artifact.chmod(0o600)
+            self.recipe["contract"]["gui"] = True
+            self.recipe.update(accountState="signed-out", guiGrants=["automation", "accessibility", "screen-capture"],
+                               desktop=profile("ui")["desktop"], firstBoot="provisioned-desktop")
+            folder = self.recipe_dir / "earlier-service"
+            folder.mkdir(mode=0o700)
+            with patch.object(tart_desktop_service, "SOURCE", Path(tart_desktop_service.__file__)):
+                tart_desktop_service.build(folder, self.recipe, artifact, "/approved/python3.14", "e" * 64,
+                                           hashlib.sha256(b"synthetic approved agent").hexdigest())
+            self.recipe["desktopService"] = json.loads((folder / tart_desktop_service.APPROVAL).read_bytes())
+            self.approve()
+            candidate = self.apply(template=None, ipsw="approved")["template"]
+            self.bootstrap_fixture(candidate)
+            manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
+            xcode = self.home / "approved-xcode"
+            xcode.write_bytes(b"synthetic Xcode")
+            entries = json.loads(manifest.read_text())
+            for key, path in (("xcode", xcode), *((key, folder / name) for key, name in tart_bootstrap.DESKTOP_FILES.items())):
+                entries[key] = {"path": str(path), "sha256": tart.digest(path)}
+            manifest.write_text(json.dumps(entries))
+            def boot(reviewed, name, directory): (self.baselines.vm(name) / "disk.img").write_text("first boot")
+            with patch.object(self.baselines, "operator_console", return_value=True), \
+                    patch.object(self.baselines, "native_first_boot", side_effect=boot):
+                self.apply(template=candidate, bootstrap=True)
+        return candidate
+
+    def update_service(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        def build(path):
+            path.write_bytes(b"new runner")
+            path.chmod(0o600)
+            return tart.digest(path)
+        with patch.object(tart_runner, "build", side_effect=build):
+            changed = tart_desktop_service.update(self.here, VM[1])
+        self.recipe = json.loads(self.recipe_file.read_text())
+        return changed
+
+    @contextlib.contextmanager
+    def staging(self, *, answer=b"replaced\n", status=None):
+        """The guest of one attended stage, whose disk changes as it runs."""
+        observed = {"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1, "testIdentity": "confirmed",
+                    "visibleFileKeysEmpty": "unknown", "primaryConsole": "test-user-present", "localMounts": "confirmed",
+                    "noRoutableAddresses": "confirmed", "transportParent": "confirmed", "guestWidePersonalAccounts": "unknown",
+                    "guestWideSigningKeys": "unknown", "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"}
+        sent = []
+        @contextlib.contextmanager
+        def running(plan, name):
+            disk = self.baselines.vm(name) / "disk.img"
+            disk.write_text(disk.read_text() + " and one more")
+            def read(*words):
+                if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
+                if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"
+                if words[0] == "/usr/bin/codesign": return ""
+                if words[-1] == "baseline-diagnostics": return json.dumps(observed)
+                self.fail("unexpected guest command")
+            yield read
+        def call(words, *, data, **options):
+            from queuekeeper_mac_desktop import tart_desktop_service
+            if tart_desktop_service.REPLACE not in words:
+                self.assertEqual(words[-2:], [self.recipe["runnerSha256"], self.recipe["previousService"]["runnerSha256"]])
+                return SimpleNamespace(returncode=0, stdout=b"installed\n")
+            self.assertNotIn(json.loads(data)["password"], " ".join(words))
+            sent.append(json.loads(data))
+            return SimpleNamespace(returncode=0, stdout=answer)
+        with (patch.object(self.baselines, "operator_console", return_value=True),
+              patch.object(self.baselines, "running_guest", side_effect=running),
+              patch.object(self.baselines, "show_desktop_password"), patch.object(self.baselines, "announce"),
+              patch.object(self.baselines, "check_bootstrap", return_value=["fixture-python"]),
+              patch.object(self.baselines, "attended_desktop_status", side_effect=[status or dict(self.GRANTED, startingConditions={})]),
+              patch.object(baseline.wire, "call", side_effect=call),
+              patch.object(tart_runner, "read_fresh", return_value=observed), patch("sys.stderr", new_callable=io.StringIO)):
+            yield sent
+
+    def phases(self, candidate):
+        return [event["phase"] for event in self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"]]
+
+    def test_a_desktop_service_is_replaced_in_the_vm_and_its_record_follows(self):
+        candidate = self.set_up_desktop()
+        self.assertIn("tart_desktop_service update", self.plan(template=candidate, stage=True)["reason"])
+        earlier = self.recipe
+        self.assertTrue(self.update_service())
+        self.assertFalse(self.update_service())
+        self.assertEqual(self.recipe["previousService"]["desktopService"], earlier["desktopService"])
+        self.assertNotEqual(self.recipe["desktopService"]["key"], earlier["desktopService"]["key"])
+        for path in (self.recipe_file, self.recipe_dir / (VM[1] + "-bootstrap.json")):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertIn("--prepare-runner", self.plan(template=candidate)["reason"])
+        plan = self.plan(template=candidate, stage=True)
+        self.assertEqual((plan["action"], plan["replacesService"]["runnerVersion"]), ("stage", "qk-cli-7"))
+        for service in (earlier["desktopService"], self.recipe["desktopService"]): self.assertNotIn(service["key"], json.dumps(plan))
+        # A VM that refuses keeps the record of the service it has, and can be tried again.
+        with self.staging(answer=b"refused\n"):
+            self.assertIn("not the reviewed earlier one", self.apply(template=candidate, stage=True)["reason"])
+        self.assertEqual(self.phases(candidate), ["restored", "attended", "stage-check"])
+        with self.staging() as sent:
+            result = self.apply(template=candidate, stage=True)
+        self.assertEqual(result["reason"], "runner staged; scoped diagnostics are not guest-wide qualification")
+        self.assertEqual([(each["previousSha256"], each["payloadSha256"]) for each in sent],
+                         [(earlier["desktopService"]["payloadSha256"], self.recipe["desktopService"]["payloadSha256"])])
+        self.assertEqual(self.phases(candidate), ["restored", "attended", "stage-check", "service-replaced", "staged"])
+        self.assertEqual(self.plan(template=candidate)["action"], "qualify")
+        self.assertNotIn("replacesService", self.plan(template=candidate, stage=True))
+        # The record cannot be made to say that anything but the service changed.
+        origin = self.baselines.managed_origin(candidate, VM[1])
+        changed = json.loads(json.dumps(origin))
+        changed["freshProvisioning"]["events"][3]["materials"]["python.pkg"]["size"] += 1
+        changed["bootstrapArtifacts"] = changed["freshProvisioning"]["events"][3]["materials"]
+        with self.assertRaisesRegex(ValueError, "history"):
+            tart_provisioning.verify(changed, self.registry.parent, self.recipe, self.installation,
+                                     self.baselines.inspect(self.installation, candidate))
+
+    def test_replacing_a_ready_vms_service_makes_it_qualify_again(self):
+        candidate = self.set_up_desktop()
+        self.update_service()
+        with self.staging(): self.apply(template=candidate, stage=True)
+        measure = lambda plan, recipe, name: {**self.probe(plan, recipe, name), "desktopProtocol": "desktop-v1-ui"}
+        with patch.object(self.baselines, "probe", side_effect=measure): self.apply(template=candidate)
+        self.assertEqual(self.plan(template=candidate)["action"], "ready")
+        self.assertIn("ready baseline", self.plan(template=candidate, stage=True)["reason"])
+        (self.recipe_dir / tart_runner.RUNNER_VERSION).unlink()
+        with patch.object(tart_runner, "RUNNER_VERSION", "qk-cli-9"), \
+                patch.object(tart_runner, "PACKAGED_RUNNER_VERSIONS", (*tart_runner.PACKAGED_RUNNER_VERSIONS, "qk-cli-9")):
+            self.assertTrue(self.update_service())
+            plan = self.plan(template=candidate, stage=True)
+            self.assertIn("qualifies again", plan["reason"])
+            self.assertTrue(self.registration()["verifiedAt"])
+            with self.staging(): self.apply(template=candidate, stage=True)
+            self.assertIsNone(self.registration()["verifiedAt"])
+            self.assertEqual(self.phases(candidate)[-4:], ["service-replaced", "staged", "service-replaced", "staged"])
+            self.assertEqual(self.plan(template=candidate)["action"], "qualify")
+
+    def test_a_stage_that_fails_leaves_a_record_that_the_next_one_can_follow(self):
+        candidate = self.set_up_desktop()
+        self.update_service()
+        with self.staging(), patch.object(tart_runner, "check_executable", side_effect=ValueError("wrong runner")), \
+                self.assertRaisesRegex(ValueError, "wrong runner"):
+            self.apply(template=candidate, stage=True)
+        self.assertEqual(self.phases(candidate)[-2:], ["attended", "service-replaced"])
+        self.assertNotIn("replacesService", self.plan(template=candidate, stage=True))
+        with self.staging(), patch.object(tart_runner, "check_executable", side_effect=ValueError("wrong runner")), \
+                self.assertRaisesRegex(ValueError, "wrong runner"):
+            self.apply(template=candidate, stage=True)
+        self.assertEqual(self.phases(candidate)[-1], "stage-interrupted")
+        with self.staging() as sent: self.apply(template=candidate, stage=True)
+        self.assertEqual((sent, self.phases(candidate)[-1]), ([], "staged"))
+
     def test_attended_desktop_stage_opens_only_the_guest_window(self):
         plan = dict(self.plan(), action="stage", attendedDesktopStage=True, runnerVersion="fixture")
         child = Mock()

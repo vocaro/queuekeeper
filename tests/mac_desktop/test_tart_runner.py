@@ -247,8 +247,8 @@ print(String(decoding: result, as: UTF8.self))
             source = runner.STAGE.replace('"/Users/qk-test"', repr(str(root)))
             data = b"synthetic executable"
             digest = hashlib.sha256(data).hexdigest()
-            def stage(data, digest):
-                return subprocess.run([sys.executable, "-I", "-c", source, digest], input=data,
+            def stage(data, digest, *earlier):
+                return subprocess.run([sys.executable, "-I", "-c", source, digest, *earlier], input=data,
                                       capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(stage(data, digest).stdout, b"installed\n")
             output = root / ".qk-guest"
@@ -257,6 +257,13 @@ print(String(decoding: result, as: UTF8.self))
             self.assertEqual(stage(data, digest).returncode, 0)
             self.assertEqual(stage(b"changed", hashlib.sha256(b"changed").hexdigest()).returncode, 2)
             self.assertEqual(output.read_bytes(), data)
+            # Only the reviewed earlier runner is replaced.
+            newer = hashlib.sha256(b"newer").hexdigest()
+            self.assertEqual(stage(b"newer", newer, "0" * 64).returncode, 2)
+            self.assertEqual(output.read_bytes(), data)
+            for _ in range(2): self.assertEqual(stage(b"newer", newer, digest).stdout, b"installed\n")
+            self.assertEqual((output.read_bytes(), output.stat().st_mode & 0o777), (b"newer", 0o700))
+            self.assertEqual([path.name for path in root.iterdir()], [".qk-guest"])
             output.unlink()
             fixture = root / "unrelated"
             fixture.write_bytes(b"unrelated")

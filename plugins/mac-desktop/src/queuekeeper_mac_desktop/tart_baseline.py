@@ -74,7 +74,8 @@ def recipe_at(directory, profile):
         raise ValueError("missing or unreadable operator baseline recipe") from None
     expected = {"contract", "capacity", "osBuild", "xcodeBuild", "xcodePath", "runnerPath", "runnerSha256",
                 "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
-    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact", "desktopService", "firstBoot"}:
+    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact", "desktopService", "firstBoot",
+                                                                          "previousService"}:
         raise ValueError("invalid operator baseline recipe fields")
     value["contract"] = host.environment_contract("tart", value["contract"])
     fresh = host.environment_mode(value["contract"]) == host.FRESH_MODE
@@ -97,12 +98,16 @@ def recipe_at(directory, profile):
     if "desktopService" in value:
         if ("desktop" not in value or value["runnerVersion"] != tart_runner.RUNNER_VERSION
                 or value["runnerPath"] != tart_runner.GUEST_PATH or info.st_mode & 0o077):
-            raise ValueError("protected desktop service requires the current private desktop recipe")
+            raise ValueError("protected desktop service requires the current private desktop recipe; for a VM set up with an "
+                             "earlier runner, update its recipe with tart_desktop_service update PROFILE")
         tart_desktop_service.approval(value["desktopService"])
+        if "previousService" in value: tart_desktop_service.earlier(value)
         if value["desktop"]["mode"] == "picker":
             picker = value.get("pickerArtifact")
             if not picker or tart_picker.approved(picker)["version"] != tart_picker.PICKER_VERSION:
                 raise ValueError("protected picker baseline needs the current command-capable picker artifact")
+    elif "previousService" in value:
+        raise ValueError("an earlier desktop service needs the one that replaces it")
     elif "desktop" in value and value["runnerVersion"] == tart_runner.RUNNER_VERSION:
         raise ValueError("approve the protected desktop service for the packaged desktop runner")
     if "pickerArtifact" in value:
@@ -494,8 +499,21 @@ class Baselines:
         plan["baselineId"] = identity
         if fresh:
             try:
-                proof, materials = self.fresh_evidence(source, profile, recipe, installation, identity,
-                                                       staged=not (request.get("stage") or request.get("bootstrap")))
+                if self.awaits_service(source, profile, recipe):
+                    if not request.get("stage"):
+                        return dict(plan, action="pending", reason="the VM still has its earlier desktop service; "
+                                    f"review --prepare-runner {source} --plan to replace it")
+                    before = tart_desktop_service.earlier(recipe)
+                    proof, materials = self.fresh_evidence(source, profile, before, installation, identity, staged=False)
+                    if tart_bootstrap.desktop_password(self.registry.path.parent, source, admin=True) is None:
+                        raise ValueError("replacing the desktop service needs the VM's recorded qk-admin password, "
+                                         "which is missing; prepare a new candidate")
+                    materials = tart_desktop_service.replacement_materials(self.registry.path.parent, profile, recipe, materials)
+                    plan["replacesService"] = {"payloadSha256": before["desktopService"]["payloadSha256"],
+                                               "runnerVersion": before["runnerVersion"]}
+                else:
+                    proof, materials = self.fresh_evidence(source, profile, recipe, installation, identity,
+                                                           staged=not (request.get("stage") or request.get("bootstrap")))
             except ValueError as error:
                 return dict(plan, action="pending", reason=str(error))
             plan.update(provisioningId=proof, bootstrapArtifacts=materials)
@@ -504,9 +522,12 @@ class Baselines:
         if request.get("stage") or request.get("bootstrap"):
             if not self.managed_origin(source, profile):
                 return dict(plan, action="pending", reason="guest preparation requires a QK-owned stopped candidate")
-            if any(registration["source"] == source and registration["verifiedAt"]
-                   for registration in data["registrations"] if registration["provider"] == "tart"):
+            using = [registration for registration in data["registrations"] if registration["provider"] == "tart"
+                     and registration["source"] == source and registration["verifiedAt"]]
+            if using and "replacesService" not in plan:
                 return dict(plan, action="pending", reason="prepare a separate candidate before modifying a ready baseline")
+            if any(registration["leases"] or registration.get("doctorReplacement") for registration in using):
+                return dict(plan, action="pending", reason="a profile is running tests from this VM")
             if (recipe["runnerVersion"] not in tart_runner.PACKAGED_RUNNER_VERSIONS or recipe["runnerPath"] != tart_runner.GUEST_PATH
                     or plan["network"] != "none" or (recipe["contract"]["gui"] and "desktop" not in recipe)):
                 return dict(plan, action="pending", reason="runner staging requires a pinned runner and a disconnected CLI or desktop profile")
@@ -566,7 +587,8 @@ class Baselines:
             if not origin:
                 return dict(plan, action="pending", reason="managed candidate ownership changed")
             try:
-                tart_desktop_service.verify_materials(recipe, origin.get("bootstrapArtifacts"))
+                tart_desktop_service.verify_materials(recipe, plan["bootstrapArtifacts"] if "replacesService" in plan
+                                                      else origin.get("bootstrapArtifacts"))
             except ValueError as error:
                 return dict(plan, action="pending", reason=str(error))
             if "bootstrapArtifacts" in origin and not tart_bootstrap.valid_public(origin["bootstrapArtifacts"]):
@@ -576,6 +598,10 @@ class Baselines:
                 return dict(plan, action="pending", reason="complete the approved attended --prepare-bootstrap before staging")
             if fresh:
                 plan["keychainDiagnosticSha256"] = tart_runner.keychain_diagnostic_digest()
+            if "replacesService" in plan:
+                return dict(plan, action="stage", artifactSha256=hashlib.sha256(artifact).hexdigest(),
+                            reason="replaces the VM's desktop service and keeps its permissions; answer what macOS still "
+                                   "asks" + ("; the profile runs no tests until the VM qualifies again" if using else ""))
             return dict(plan, action="stage", artifactSha256=hashlib.sha256(artifact).hexdigest(),
                         bootstrapArtifacts=origin.get("bootstrapArtifacts"))
         if request.get("prepare"):
@@ -613,6 +639,13 @@ class Baselines:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("fresh-provisioning evidence is not private")
         return tart_provisioning.verify(origin, self.registry.parent, recipe, installation, identity, staged=staged)
+
+    def awaits_service(self, name, profile, recipe):
+        """Whether the candidate's record is still bound to the desktop service that the recipe says it replaces."""
+        if "previousService" not in recipe: return False
+        history = (self.managed_origin(name, profile) or {}).get("freshProvisioning")
+        return (isinstance(history, dict)
+                and history.get("policyId") == tart_provisioning.policy(tart_desktop_service.earlier(recipe)))
 
     def origin_path(self, name):
         return self.registry.path.parent / "tart-baselines" / (name + ".json")
@@ -727,7 +760,7 @@ class Baselines:
                              network=plan["network"], image=plan.get("image"), recipe=plan["recipeId"],
                              existing=plan["action"] in ("stage", "bootstrap"), staging=plan["action"] == "bootstrap",
                              staged_from=plan["baselineId"] if plan["action"] == "stage" and plan.get("mode") == host.FRESH_MODE
-                             else None)
+                             else None, replacing="replacesService" in plan)
 
     def created(self, name):
         """Bind the incipient resource to its actual directory before verifying or booting it."""
@@ -1454,6 +1487,7 @@ else:
         if self.managed_origin(name, plan["profile"]) != origin or self.inspect(installation, name) != plan["baselineId"]:
             raise ValueError("managed candidate changed during staging; reservation retained")
         uncertain = False
+        service_replaced = False
         diagnostics = None
         refusal_details = None
         keychain_failure = None
@@ -1465,8 +1499,22 @@ else:
                 self.announce("Queuekeeper: the V M is starting and needs you.")
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
+                if "replacesService" in plan:
+                    try:
+                        tart_desktop_service.replace_guest(
+                            self.registry.path.parent, plan["profile"], recipe, plan["replacesService"]["payloadSha256"],
+                            tart_bootstrap.desktop_password(self.registry.path.parent, name, admin=True),
+                            lambda *words, **options: wire.call([installation["executable"], "exec", "-i", name, *python, *words],
+                                                                env={**os.environ, "TART_HOME": str(self.storage)}, **options))
+                    except tart_desktop_service.ServiceUnavailable as error:
+                        raise GuestPrerequisiteUnavailable(str(error)) from None
+                    service_replaced = True
+                    print("The VM's desktop service was replaced.", file=sys.stderr, flush=True)
                 installed = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
-                                       tart_runner.STAGE, recipe["runnerSha256"]], data=data, timeout=60,
+                                       tart_runner.STAGE, recipe["runnerSha256"],
+                                       # A stage that failed after replacing the service left the earlier runner.
+                                       *([recipe["previousService"]["runnerSha256"]] if "previousService" in recipe else [])],
+                                      data=data, timeout=60,
                                       limit=65536, env={**os.environ, "TART_HOME": str(self.storage)})
                 if installed.returncode or installed.stdout.strip() != b"installed":
                     raise ValueError("runner staging refused; check the dedicated login and installed artifact")
@@ -1526,13 +1574,21 @@ else:
                 if not self.managed_origin(name, plan["profile"]):
                     raise ValueError("managed candidate ownership is uncertain; reservation retained")
                 self.info(installation, name)
-                if plan.get("mode") == host.FRESH_MODE and result is not None:
+                if plan.get("mode") == host.FRESH_MODE:
                     if self.managed_origin(name, plan["profile"]) != origin:
                         raise ValueError("managed candidate ownership changed")
-                    evidence = {"observations": result["diagnostics"]} if "diagnostics" in result else {}
-                    updated = tart_provisioning.advance(origin, "staged" if evidence else "stage-check",
-                                                        plan["baselineId"], self.inspect(installation, name), **evidence)
-                    self.write_origin(name, updated)
+                    updated, before, after = origin, plan["baselineId"], self.inspect(installation, name)
+                    if service_replaced:
+                        updated = tart_provisioning.replaced_service(updated, before, after, plan["bootstrapArtifacts"], recipe)
+                        before = after
+                    if result is not None:
+                        evidence = {"observations": result["diagnostics"]} if "diagnostics" in result else {}
+                        updated = tart_provisioning.advance(updated, "staged" if evidence else "stage-check",
+                                                            before, after, **evidence)
+                    elif before != after:
+                        # Without a record of this boot, the VM could never be staged again.
+                        updated = tart_provisioning.advance(updated, "stage-interrupted", before, after)
+                    if updated is not origin: self.write_origin(name, updated)
                 self.clear(name)
         if desktop_status is not None:
             result["desktopStartingConditions"] = desktop_status["startingConditions"]

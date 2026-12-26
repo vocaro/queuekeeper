@@ -6,11 +6,13 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import host_isolation
+from queuekeeper import waiting
 from queuekeeper_mac_desktop import desktop_install, desktop_service, tart_desktop_service, tart_runner, tart_bootstrap
 from test_support.guest_desktop import profile
 
@@ -81,6 +83,87 @@ class Installation(unittest.TestCase):
             self.assertFalse(active)
             self.assertFalse(installed.exists())
             self.assertFalse(state.exists())
+
+    def test_replace_takes_only_the_reviewed_earlier_service_and_finishes_an_interrupted_one(self):
+        with tempfile.TemporaryDirectory(prefix="qk-desktop-replace-") as folder:
+            root = Path(folder).resolve()
+            built = []
+            for index, native in enumerate((b"earlier runner", b"new runner")):
+                (root / str(index)).mkdir(mode=0o700)
+                artifact = root / str(index) / tart_runner.RUNNER_VERSION
+                artifact.write_bytes(native)
+                artifact.chmod(0o600)
+                recipe = {**profile("ui"), "runnerVersion": tart_runner.RUNNER_VERSION, "runnerPath": tart_runner.GUEST_PATH,
+                          "runnerSha256": hashlib.sha256(native).hexdigest()}
+                sha = tart_desktop_service.build(root / str(index), recipe, artifact, "/approved/python3.14", "c" * 64,
+                                                 "d" * 64)["payloadSha256"]
+                built.append((*desktop_install.approved(root / str(index) / tart_desktop_service.PAYLOAD, sha), sha))
+            (old, old_config, old_sha), (new, new_config, new_sha) = built
+            loaded = set()
+
+            def launch(*args, check=True):
+                if args[0] == "bootstrap": loaded.add("service")
+                if args[0] == "bootout": loaded.clear()
+                return bool(loaded)
+
+            options = dict(root=root / "installed", state=root / "state", plist=root / "daemon.plist", owner=os.getuid(),
+                           launch=launch, boundary=root)
+            swap = lambda previous: desktop_install.replace(new, new_config, new_sha, previous, socket=root / "socket", **options)
+            runner = root / "installed" / "runner"
+            desktop_install.install(old, old_config, **options)
+            self.assertEqual(desktop_install.installed(root / "installed", os.getuid())[2], old_sha)
+            with self.assertRaisesRegex(ValueError, "reviewed earlier one"): swap("0" * 64)
+            journal = desktop_service.Journal(root / "state")
+            journal.save({"phase": "working"})
+            with self.assertRaisesRegex(ValueError, "unresolved lease"): swap(old_sha)
+            self.assertEqual(runner.read_bytes(), b"earlier runner")
+            journal.save({"phase": "restored"})
+            swap(old_sha)
+            self.assertEqual(runner.read_bytes(), b"new runner")
+            self.assertTrue(loaded)
+            # The record of the earlier service's use goes with it.
+            self.assertEqual(list((root / "state").iterdir()), [])
+            swap(old_sha)
+            desktop_install.remove(new, new_config, socket=root / "socket", **options)
+            swap(old_sha)
+            self.assertEqual(runner.read_bytes(), b"new runner")
+
+    def test_the_guest_helper_answers_one_word_and_never_the_password(self):
+        with tempfile.TemporaryDirectory(prefix="qk-desktop-helper-") as folder:
+            root = Path(folder).resolve()
+            fake, seen = root / "su", root / "seen"
+            host_isolation.executable(fake, f"#!{sys.executable}\n" + """import getpass, os, shlex, sys
+mode = os.environ["MODE"]
+if getpass.getpass("Password:") != "synthetic-secret" or mode == "password": sys.exit("su: Sorry")
+words = shlex.split(sys.argv[3])
+prompt = words[words.index("-p") + 1]
+if getpass.getpass(prompt) != "synthetic-secret": sys.exit(1)
+if mode == "again": getpass.getpass(prompt)
+if mode == "refused": sys.exit("desktop service operation refused; inspect the disposable candidate")
+if mode == "not-started": sys.exit("the desktop service was installed but did not start: unknown")
+at = words.index("--") + 1
+os.execv(words[at], words[at:])
+""")
+            installer = "import sys, pathlib; pathlib.Path(%r).write_text(' '.join(sys.argv[1:2] + sys.argv[3:]))\nprint('desktop service operation completed')" % str(seen)
+            request = {"password": "synthetic-secret", "payload": "{}", "installer": installer, "python": sys.executable,
+                       "installerSha256": hashlib.sha256(installer.encode()).hexdigest(), "payloadSha256": "b" * 64,
+                       "previousSha256": "a" * 64}
+            script = tart_desktop_service.REPLACE.replace("/usr/bin/su\"", str(fake) + "\"")
+            self.assertIn(str(fake), script)
+
+            def run(mode, **changes):
+                result = subprocess.run([sys.executable, "-I", "-c", script], input=json.dumps({**request, **changes}).encode(),
+                                        env={**os.environ, "MODE": mode}, capture_output=True, timeout=waiting.stretched(60))
+                self.assertNotIn(b"synthetic-secret", result.stdout + result.stderr)
+                return result.stdout.decode().strip()
+
+            for mode, answer in (("password", "password"), ("again", "password"), ("refused", "refused"),
+                                 ("not-started", "not-started")):
+                self.assertEqual(run(mode), answer)
+            self.assertEqual(run("work", installerSha256="f" * 64), "refused")
+            self.assertFalse(seen.exists())
+            self.assertEqual(run("work"), "replaced")
+            self.assertEqual(seen.read_text(), "replace " + "b" * 64 + " " + "a" * 64)
 
     def test_protected_picker_bundle_is_part_of_payload_and_removed_with_it(self):
         with tempfile.TemporaryDirectory(prefix="qk-desktop-picker-install-") as folder:
