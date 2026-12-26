@@ -29,6 +29,7 @@ class PullRequestProject(Fixture):
         def post(root, sha, lane, state, description, say=None, context=pull_requests.CONTEXT):
             self.statuses.append((sha, context.format(lane), state, description))
             self.voices.append(say)
+            return True
         posted = patch.object(pull_requests, "post", post)
         posted.start()
         self.addCleanup(posted.stop)

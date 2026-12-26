@@ -435,10 +435,16 @@ To make GitHub wait for it, add `queuekeeper/gate` (or each `queuekeeper/LANE`) 
 status check in the branch's ruleset.
 
 **Checks start by themselves.** With the [queue launcher](#keep-the-queue-running) set up for the
-project, its look every two minutes checks each open pull request on `main` whose head has no
-status yet: one just opened, or pushed since its last check. It runs the lanes
+project, its look every two minutes checks each open pull request on `main`, from a branch of your
+own repository, whose head has no status yet: one just opened, or pushed since its last check. It runs the lanes
 `"pullRequests": {"lanes": [...]}` names, `gate` unless it names others, one pull request at a
 time. `qk pr check --open` makes the same look by hand.
+
+**A pull request from another repository, such as a fork, waits for you.** Checking it runs its
+author's code on your Macs with your account's access, so neither look starts it; each names it
+instead. Read its changes, then run `qk pr check NUMBER`, and again after each push you want checked.
+The check runs the head the pull request has at that moment, which it prints. Lanes run by the
+Queuekeeper you started, not by a `scripts/qk` in the pull request.
 
 A check tests the pull request against `main` as it was. When another pull request merges first,
 a pull request that then conflicts is rebased and pushed, and its new head needs a check of its
@@ -487,6 +493,15 @@ The modes are detailed below.
   request that is closed, a draft, not based on `main`, or not labeled. Since GitHub records the
   label as yours whoever adds it, the [guard](#claude-codes-hooks) keeps agents from adding it
   where it is your approval.
+- **The label approves the commit it was added to.** A push after it is not queued: the pull request's
+  `queuekeeper/gate` status says so, and it waits until someone takes the label off and adds it again. An
+  earlier commit still in the queue is taken out before anything is merged. Queuekeeper compares
+  GitHub's own times for the label and for the last push to the branch, not a commit's dates. If you add
+  the label without reloading the page, look at the last commit it then lists: a push made while you
+  read is older than the label. When GitHub has no record of the push, as for a fork since deleted or a
+  private one `gh` cannot read, the pull request is not queued.
+- **Whoever adds the label needs write access.** GitHub's Triage role can add a label but not merge, so
+  a label it adds queues nothing. Nor does one a GitHub App or a workflow adds as itself.
 - **It lands as a merge.** The queue merges the pull request's head into `main` with a merge
   commit, `Merge pull request #N from OWNER/BRANCH`, and validates that. With `local` validation
   it pushes exactly what it tested; the other modes merge it through a batch pull request (below).
@@ -589,7 +604,8 @@ The modes are detailed below.
 - **Labeled pull requests are queued by themselves.** Each look of the
   [queue launcher](#keep-the-queue-running), every two minutes, and the worker after each round,
   ask GitHub for open pull requests on `main` that carry the label, and queue each one not yet
-  queued at its head. A push to a labeled pull request queues its new head in place of the old.
+  queued at its head, if the label was added after that head was pushed. After a later push, take the
+  label off and add it again.
   One refused at a head, such as one holding a merge, is not tried again until it is pushed.
   Without the launcher, run `qk pr queue` for the same look, or `qk land --pr NUMBER`.
 - **Taking the label off is how to stop one.** `qk queue remove ID` takes out an entry, but the
@@ -685,7 +701,8 @@ A project with `"integration": "pull-request-queue"` and `local` validation, the
 ```markdown pull-request-queue
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
 pull request; a person reviews it and labels it for the merge queue, which tests it with the
-pull requests ahead of it and merges it. Run tests and builds with `qk run LANE` or
+pull requests ahead of it and merges it. The label approves only what was pushed before it, so say
+when you push again: a person must review that, take the label off and add it again. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
@@ -699,7 +716,8 @@ With `hosted` or `combined` [validation](#validation-modes), it gets:
 ```markdown hosted-pull-request-queue
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
 pull request and add the project's queue label. Queuekeeper waits for the configured checks
-and validates the combined candidate before merging it automatically. Run tests and builds with `qk run LANE` or
+and validates the combined candidate before merging it automatically. The label covers only what was
+pushed before it: after pushing again, take it off and add it again. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.

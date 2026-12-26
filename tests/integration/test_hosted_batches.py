@@ -186,6 +186,22 @@ class HostedBatches(HostedProject):
         self.assertEqual(self.state(entry)["state"], "landed")
         self.assertEqual(self.github.merges, self.github.created)
 
+    def test_a_combined_batch_whose_approval_lapses_while_gated_is_not_published(self):
+        self.hosted("combined")
+        entry = self.queue(self.pull(7, "one.txt"))
+        gate = mq.HostedOperations.gate
+
+        def lapsing(operations, head):
+            self.github.approvals[7] = (False, "pull request 7 was pushed after its queue label was added")
+            return gate(operations, head)
+        with patch.object(mq.HostedOperations, "gate", lapsing), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 0)
+        self.assertEqual(self.gates(), 1)
+        self.assertEqual(self.state(entry)["state"], "removed")
+        self.assertEqual((self.github.created, self.github.merges), ([], []))
+        self.assertFalse(hosted_batches.active(mq.Queue(self.repo)))
+        self.assertEqual(run(self.repo, "git", "ls-remote", "origin", "refs/heads/queuekeeper/batch/*"), "")
+
     def pre_push_hook(self, status, covered=False):
         """A combined batch of one, queued, then a hook that exits with status when the queue runs it, and marks
         that it ran."""
@@ -377,6 +393,20 @@ class FailureOutlivesTheWorker(HostedProject):
         with patch.object(pull_requests, "git", losing): self.restart()
         self.assertEqual(self.state(entry)["state"], "failed")
         self.assertEqual((len(lost), len(self.github.created), len(self.candidate_verdicts)), (1, 1, 1))
+
+    def test_an_original_whose_label_does_not_approve_its_head_is_not_published(self):
+        self.hosted()
+        entry = self.queue(self.pull(7, "one.txt"))
+        self.github.approvals[7] = (False, "pull request 7 was pushed after its queue label was added")
+        with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(entry)["state"], "removed")
+        self.assertIn("pushed after its queue label", self.state(entry)["removedWhy"])
+        self.assertEqual((self.github.created, self.github.merges), ([], []))
+        entry = self.queue(self.pull(8, "two.txt"))
+        self.github.approvals[8] = (None, "gh could not say")
+        with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(self.work(), 1)
+        self.assertEqual(self.state(entry)["state"], "queued")
+        self.assertEqual((self.github.created, self.github.merges), ([], []))
 
     def test_a_recorded_failure_that_no_longer_fits_sends_no_entry_back(self):
         self.hosted()

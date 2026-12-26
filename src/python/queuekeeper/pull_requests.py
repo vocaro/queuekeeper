@@ -20,6 +20,7 @@ Statuses are posted on the commit tested, so a push after the check started leav
 this run's. The kept checkout of a pull request that is merged or closed is removed at the next check (dispose). Each pull request's check runs once at a time: a second run while one runs exits 75, as a held command
 does."""
 import argparse
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 from . import config as configuration, isolation, lane_results
 
@@ -81,18 +83,87 @@ def pull_request(root, number):
     return found
 
 
+class NotApproved(ValueError):
+    """A labeled pull request whose head the label does not approve. Unlike any other refusal it can change without a
+    push, as the label is put back on. unsure when GitHub could not say, or be asked, which refuses nothing yet."""
+    def __init__(self, why, unsure=False):
+        super().__init__(why)
+        self.unsure = unsure
+
+
+class AlreadyMerged(ValueError):
+    """A pull request that is merged, so there is nothing to queue."""
+
+
+def answered(root, path, *options):
+    """(gh api's JSON answer for path, None), or (None, why there is none). On github.com, the only host whose pull
+    requests Queuekeeper lands, whatever gh's default is."""
+    status, out, err = run(["gh", "api", *options, path, "--hostname", "github.com"], root)
+    if status: return None, err or out or f"exit {status}"
+    try: return json.loads(out), None
+    except ValueError as error: return None, f"not JSON: {error}"
+
+
+def approval(root, number, head, label, source, branch, repository="{owner}/{repo}"):
+    """Whether label, which pull request number carries, approves its commit head: (True, None); (False, why); or
+    (None, why) when GitHub could not say. source is the OWNER/NAME its branch is in, None when that is gone.
+
+    A label names no commit, so it approves the one the branch held when it was added: a later push needs it added
+    again. Both times are GitHub's own, of the label's last adding and of the last push to the branch, since whoever
+    writes a commit chooses its dates. The last push must also be of head, so that a record that lags, or misses a
+    push, approves nothing. Whoever added the label must be able to write to the repository, as a merge needs: GitHub
+    lets others add one."""
+    again = "review it, then take the label off and add it again"
+    pages, why = answered(root, f"repos/{repository}/issues/{number}/events?per_page=100", "--paginate", "--slurp")
+    unsure = f"GitHub could not say whether the {label} label approves pull request {number} at {head[:12]}: "
+    if why: return None, unsure + why
+    try:
+        added = [event for page in pages for event in page
+                 if event["event"] == "labeled" and event["label"]["name"] == label]
+        if not added: return False, f"GitHub has no record of who added pull request {number}'s {label} label: {again}"
+        last = max(added, key=lambda event: datetime.fromisoformat(event["created_at"]))
+        when, who = datetime.fromisoformat(last["created_at"]), (last.get("actor") or {}).get("login")
+    except (TypeError, KeyError, ValueError, AttributeError): return None, unsure + "its label events are incomplete"
+    pushes = []
+    if source and branch:
+        pushes, why = answered(root, f"repos/{source}/activity?ref=refs/heads/{quote(branch)}&per_page=1")
+        # A repository that is gone, or that gh may not read, has no record, now or later.
+        if why and "HTTP 404" not in why: return None, unsure + why
+    try: pushed = datetime.fromisoformat(pushes[0]["timestamp"]) if pushes and pushes[0]["after"] == head else None
+    except (TypeError, KeyError, ValueError): return None, unsure + "its branch's activity is incomplete"
+    if pushed is None:
+        return False, f"GitHub has no record of when pull request {number}'s {head[:12]} was pushed: push it again, then label it"
+    if pushed >= when: return False, f"pull request {number} was pushed after its {label} label was added: {again}"
+    refused = f"pull request {number}'s {label} label was added by {who or 'an unknown account'}, not someone with write access"
+    if not who: return False, refused
+    access, why = answered(root, f"repos/{repository}/collaborators/{quote(who, safe='')}/permission")
+    if why: return (False, refused) if "HTTP 404" in why else (None, unsure + why)
+    if not isinstance(access, dict) or not access.get("permission"): return None, unsure + "its labeler's access is incomplete"
+    return (True, None) if access["permission"] in ("admin", "write") else (False, refused)
+
+
+def source_of(found):
+    """The OWNER/NAME of the repository a pull request's branch is in, from gh's answer, or None when it is gone."""
+    owner, name = ((found.get(key) or {}).get(field) for key, field in (("headRepositoryOwner", "login"),
+                                                                       ("headRepository", "name")))
+    return f"{owner}/{name}" if owner and name else None
+
+
 def for_queue(root, number, label):
     """Pull request number of a pull-request-queue project as `qk land --pr` queues it, once its head is fetched:
     {number, head, title, headRefName, url, label}. Raises ValueError unless it is open, not a draft, based on main
-    and labeled label, the person's approval (vocaro/queuekeeper#376)."""
+    and labeled label, the person's approval (vocaro/queuekeeper#376), and NotApproved unless that approves its head."""
     status, out, err = run(["gh", "pr", "view", str(number), "--json",
-                            "number,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner,title,labels,"
-                            "url"], root)
-    if status: raise ValueError(f"gh could not find pull request {number}: {err or out or f'exit {status}'}")
+                            "number,state,isDraft,baseRefName,headRefOid,headRefName,headRepository,"
+                            "headRepositoryOwner,title,labels,url"], root)
+    if status:
+        raise NotApproved(f"gh could not find pull request {number}: {err or out or f'exit {status}'}", unsure=True)
     try: found = json.loads(out)
-    except ValueError as error: raise ValueError(f"gh answered with something other than JSON: {error}") from error
+    except ValueError as error:
+        raise NotApproved(f"gh answered with something other than JSON: {error}", unsure=True) from error
     if found.get("state") != "OPEN":
-        raise ValueError(f"pull request {number} is {str(found.get('state')).lower()}, so there is nothing to queue")
+        raise (AlreadyMerged if found.get("state") == "MERGED" else ValueError)(
+            f"pull request {number} is {str(found.get('state')).lower()}, so there is nothing to queue")
     if found.get("isDraft"): raise ValueError(f"pull request {number} is a draft: mark it ready for review first")
     if str(found.get("headRefName", "")).startswith("queuekeeper/batch/"):
         raise ValueError(f"pull request {number} is a Queuekeeper batch candidate, not an original pull request")
@@ -103,11 +174,13 @@ def for_queue(root, number, label):
                          f"add the label once it is reviewed")
     head = found.get("headRefOid")
     if not head: raise ValueError(f"gh's answer names no head commit for pull request {number}")
+    approved, why = approval(root, number, head, label, source_of(found), found.get("headRefName"))
+    if not approved: raise NotApproved(why, unsure=approved is None)
     status, _, err = git(root, "fetch", "-q", "origin", f"refs/pull/{number}/head")
-    if status: raise ValueError(f"could not fetch pull request {number} from origin: {err}")
+    if status: raise NotApproved(f"could not fetch pull request {number} from origin: {err}", unsure=True)
     if git(root, "cat-file", "-e", f"{head}^{{commit}}")[0]:
-        raise ValueError(f"origin has no commit {head[:12]}, pull request {number}'s head: it was pushed over since gh "
-                         "was asked, so land it again")
+        raise NotApproved(f"origin has no commit {head[:12]}, pull request {number}'s head: it was pushed over since gh "
+                          "was asked, so land it again", unsure=True)
     return {"number": found["number"], "head": head, "title": found.get("title") or "",
             "headRefName": branch_of(found), "url": found.get("url") or "", "label": label}
 
@@ -135,28 +208,37 @@ def labeled(root, label):
             and not item.get("isDraft") and not str(item.get("headRefName", "")).startswith("queuekeeper/batch/")]
 
 
-def unchecked(root, lanes, context=CONTEXT):
+def unchecked(root, lanes, context=CONTEXT, outside=None):
     """The numbers of the open pull requests on main, drafts left out, whose head carries no queuekeeper/LANE status
-    for one of lanes: a pull request opened, or pushed, since it was last checked. Raises ValueError when gh cannot say."""
+    for one of lanes: a pull request opened, or pushed, since it was last checked. Raises ValueError when gh cannot say.
+    One from another repository, whose author need not be able to write to this one, is left out and its number added
+    to the list outside: its code runs here only when a person asks, by qk pr check NUMBER."""
     status, out, err = run(["gh", "pr", "list", "--state", "open", "--base", "main", "--limit", "100", "--json",
-                            "number,isDraft,statusCheckRollup"], root)
+                            "number,isDraft,isCrossRepository,statusCheckRollup"], root)
     if status: raise ValueError(f"gh could not list the open pull requests: {err or out or f'exit {status}'}")
     try: found = json.loads(out)
     except ValueError as error: raise ValueError(f"gh answered with something other than JSON: {error}") from error
     if not isinstance(found, list): raise ValueError("gh's list of pull requests is not a list")
     wanted = {context.format(lane) for lane in lanes}
-    return [item["number"] for item in found if isinstance(item, dict) and item.get("number") and not item.get("isDraft")
-            and not wanted <= {check.get("context") for check in item.get("statusCheckRollup") or []
-                               if isinstance(check, dict)}]
+    found = [item for item in found if isinstance(item, dict) and item.get("number") and not item.get("isDraft")
+             and not wanted <= {check.get("context") for check in item.get("statusCheckRollup") or []
+                                if isinstance(check, dict)}]
+    if outside is not None:
+        outside += [item["number"] for item in found if item.get("isCrossRepository") is not False]
+    return [item["number"] for item in found if item.get("isCrossRepository") is False]
 
 
 def check_open(root, lanes, say=say, *, start_project=None):
     """`qk pr check --open`, and the queue launcher's look in a pull-request project: check each open pull request
-    whose head has no status of lanes yet, one at a time (vocaro/queuekeeper#396). The worst exit of them, 0 for none."""
-    context = check_context(root)
-    numbers = unchecked(root, lanes, context)
+    whose head has no status of lanes yet, one at a time (vocaro/queuekeeper#396), but for those from another
+    repository, which it names. The worst exit of them, 0 for none."""
+    context, outside = check_context(root), []
+    numbers = unchecked(root, lanes, context, outside)
+    if outside:
+        say(f"not checking pull request{'s' if len(outside) > 1 else ''} {', '.join(map(str, outside))}, from another "
+            "repository: read the changes, then run qk pr check NUMBER, which runs their code on your Macs")
     if not numbers:
-        say(f"every open pull request on main has its {', '.join(context.format(lane) for lane in lanes)} status")
+        say(f"every {'other ' if outside else ''}open pull request on main has its {', '.join(context.format(lane) for lane in lanes)} status")
         # Nothing to check still tidies the kept checkouts of pull requests that closed since (vocaro/queuekeeper#400).
         dispose(root, say=say)
         return 0
@@ -177,9 +259,11 @@ def check_open(root, lanes, say=say, *, start_project=None):
 def recheck(root, pull_request, head):
     """Whether the queue may still push pull_request, queued at head, once its batch passed: (True, None); (False,
     why) when it was closed, became a draft, was retargeted, its head moved or its label was taken off while it
-    waited; or (None, why) when gh could not say, and nothing may be pushed until it can (vocaro/queuekeeper#376)."""
+    waited, or when the label does not approve that head (approval); or (None, why) when gh could not say, and
+    nothing may be pushed until it can (vocaro/queuekeeper#376)."""
     number, label = pull_request["number"], pull_request.get("label") or "queue"
-    status, out, err = run(["gh", "pr", "view", str(number), "--json", "state,headRefOid,labels,isDraft,baseRefName"], root)
+    status, out, err = run(["gh", "pr", "view", str(number), "--json", "state,headRefOid,labels,isDraft,"
+                            "baseRefName,headRefName,headRepository,headRepositoryOwner"], root)
     try: found = json.loads(out) if not status else None
     except ValueError: found = None
     if (not isinstance(found, dict) or not isinstance(found.get("isDraft"), bool)
@@ -194,10 +278,11 @@ def recheck(root, pull_request, head):
         return False, f"pull request {number} now targets {found['baseRefName']}, not main"
     if found.get("headRefOid") != head:
         return False, (f"pull request {number} was pushed again while it waited, to {str(found.get('headRefOid'))[:12]}, "
-                       f"so what passed is not its head: queue it again with qk land --pr {number}")
+                       f"so what was approved and passed is not its head: review it, then take the {label} label off "
+                       "and add it again")
     if label not in {item.get("name") for item in found.get("labels") or [] if isinstance(item, dict)}:
         return False, f"pull request {number}'s {label} label was taken off while it waited in the queue"
-    return True, None
+    return approval(root, number, head, label, source_of(found), found.get("headRefName"))
 
 
 def merge_message(pull_request):
@@ -332,8 +417,14 @@ def merged(root, checkout, request):
 
 
 def run_lane(checkout, lane):
-    """The exit status of `qk run LANE` in checkout, its output passed through."""
-    try: return subprocess.run(configuration.toolkit_command(checkout, ["run", lane]), cwd=checkout).returncode
+    """The exit status of `qk run LANE` in checkout, its output passed through. This Queuekeeper runs it, not the
+    launcher in checkout, which the pull request may have changed and which would start before admission and
+    isolation. QUEUEKEEPER_ROOT, which bin/qk hands over to and reads from checkout when it is relative, names it too."""
+    from .merge_queue import TOOLKIT_VARIABLE
+    environment = dict(os.environ)
+    if environment.get(TOOLKIT_VARIABLE): environment[TOOLKIT_VARIABLE] = str(configuration.TOOLKIT_ROOT)
+    command = configuration.queuekeeper_command(checkout, ["run", lane], configuration.TOOLKIT_ROOT)
+    try: return subprocess.run(command, cwd=checkout, env=environment).returncode
     except OSError as error:
         print(f"qk pr check: could not start qk run {lane}: {error}", file=sys.stderr)
         return lane_results.NOT_STARTED
@@ -412,8 +503,9 @@ def main(root, argv, *, start_project=None):
     checked = actions.add_parser("check", help="run lanes on the pull request merged with its base, posting "
                                  "queuekeeper/LANE statuses on its head commit")
     checked.add_argument("number", nargs="?", type=int, help="the pull request; the current branch's without it")
-    checked.add_argument("--open", action="store_true", help="check each open pull request on main whose head has no "
-                         "status of the lanes yet, as the queue launcher's look does in a pull-request project")
+    checked.add_argument("--open", action="store_true", help="check each open pull request on main from a branch of this "
+                         "repository whose head has no status of the lanes yet, as the queue launcher's look does in "
+                         "a pull-request project")
     checked.add_argument("--lane", action="append", default=[], metavar="LANE",
                          help="a lane to run; repeat for more (default gate)")
     actions.add_parser("queue", help="in a pull-request-queue project, queue each open pull request on main that "

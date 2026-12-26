@@ -69,7 +69,8 @@ this Mac then ends unmeasured (exit 3), so commit first or hold the commit until
 PULL_REQUEST_QUEUE_RULE = """\
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
 pull request; a person reviews it and labels it for the merge queue, which tests it with the
-pull requests ahead of it and merges it. Run tests and builds with `qk run LANE` or
+pull requests ahead of it and merges it. The label approves only what was pushed before it, so say
+when you push again: a person must review that, take the label off and add it again. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
@@ -80,9 +81,11 @@ this Mac then ends unmeasured (exit 3), so commit first or hold the commit until
 HOSTED_QUEUE_MODE = "hosted-pull-request-queue"
 HOSTED_QUEUE_RULE = PULL_REQUEST_QUEUE_RULE.replace(
     "pull request; a person reviews it and labels it for the merge queue, which tests it with the\n"
-    "pull requests ahead of it and merges it.",
+    "pull requests ahead of it and merges it. The label approves only what was pushed before it, so say\n"
+    "when you push again: a person must review that, take the label off and add it again.",
     "pull request and add the project's queue label. Queuekeeper waits for the configured checks\n"
-    "and validates the combined candidate before merging it automatically.")
+    "and validates the combined candidate before merging it automatically. The label covers only what was\n"
+    "pushed before it: after pushing again, take it off and add it again.")
 RULES = {DIRECT_MAIN: RULE, PULL_REQUEST: PULL_REQUEST_RULE, PULL_REQUEST_QUEUE: PULL_REQUEST_QUEUE_RULE,
          HOSTED_QUEUE_MODE: HOSTED_QUEUE_RULE}
 # What each integration is called where setup and check name it.

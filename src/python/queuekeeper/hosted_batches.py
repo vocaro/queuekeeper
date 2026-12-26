@@ -166,6 +166,12 @@ class GitHub:
     def request(self, number):
         return self.api(f"/pulls/{number}")
 
+    def approval(self, number, original, label):
+        """pull_requests.approval of original, GitHub's record of pull request number, at its head."""
+        head = original["head"]
+        return pull_requests.approval(self.root, number, head["sha"], label, (head.get("repo") or {}).get("full_name"),
+                                      head.get("ref"), self.repository)
+
     def find_batch(self, branch):
         owner = self.repository.split("/", 1)[0]
         return self.api(f"/pulls?state=all&base=main&head={owner}:{branch}&per_page=100", pages=True)
@@ -444,7 +450,10 @@ def original_lapse(github, entry, label):
     elif label not in {item.get("name") for item in labels if isinstance(item, dict)}:
         reason = f"no longer carries the {label} label"
     elif entry["pullRequest"].get("label") != label: reason = f"was queued under a different label than {label}"
-    return f"original pull request {number} {reason}" if reason else None
+    if reason: return f"original pull request {number} {reason}"
+    approved, why = github.approval(number, original, label)
+    if approved is None: raise Hold(CLEARS, why)
+    return None if approved else why
 
 
 def checks_log(round, batch):
@@ -538,6 +547,10 @@ def run_round(round, operations):
             raise Hold(CLEARS, "combined local gate did not verify the exact hosted candidate and required isolation")
         batch.update(localPassed=True, gate=local.measured, gateExecution=local.executions)
         save(round, batch)
+        # The gate can take long enough for an approval to lapse, and publishing starts the project's hosted CI.
+        if operations.withdraw_lapsed(github, entries):
+            cleanup(round, operations, github, batch, request)
+            return Requeue(entries)
     request = publish(round, github, batch)
     operations.waiting(f"hosted checks on batch pull request #{batch['number']} at {head[:12]}")
     if request.get("merged") is True:
