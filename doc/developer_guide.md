@@ -2173,8 +2173,9 @@ Use `core.test_farm_environments` for synthetic examples.
 
 ### Tart tool setup
 
-`farm_vm` dispatches an explicit `qk farm vm setup` request to the selected parent.
-Like other operator commands it executes before project plugins load. It takes the
+The Mac desktop plugin's `farm_vm.py` adds `qk farm vm setup` and `license`, and dispatches an explicit setup request to
+the selected parent. Like other operator commands it executes before project plugins load, from the toolkit's own file
+(`providers.vm_setup`); where Queuekeeper has no such plugin, the two commands are not there. It takes the
 Mac desktop provider's own `tart_host.py` from [`providers`](#trusted-providers) and uses
 `remote.ask` to send that standalone program into the receiving Mac's login shell.
 The local command runs the same program. Both ends check operator markers and the

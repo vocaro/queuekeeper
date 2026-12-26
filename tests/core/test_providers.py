@@ -2,6 +2,7 @@
 
 Every provider here is synthetic, in a toolkit of its own. A decoy of the same package raises or records that it ran.
 """
+import argparse
 import importlib
 import json
 import os
@@ -13,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import (environment_doctor, environment_views, farm_restart, farm_vm, isolated_execution as execution,
+from queuekeeper import (environment_doctor, environment_views, farm, farm_restart, isolated_execution as execution,
                          isolation, isolation_receipts, offload_host as host, providers, recovery, remote)
 from test_support.environments import HERE, lane, reading
 
@@ -27,6 +28,7 @@ FILES = {
     "tart_host.py": "",
     "tart_baseline.py": f"import json\nprint(json.dumps({PROOF!r}))\n",
     "readiness.py": "",
+    "farm_vm.py": "def arguments(actions): actions.add_parser('own-setup')\n",
     "keychain.py": "def restart_check(): return {'keychain': {'status': 'unlocked'}}\n",
 }
 
@@ -165,20 +167,20 @@ class Processes(Fixture):
         self.assertEqual(found["keychain"], "unlocked")
         self.assertFalse(self.ran.exists(), "a decoy provider ran")
 
-    def test_local_tart_setup_starts_the_toolkits_program_without_an_inherited_import_path(self):
-        seen = []
-        def run(words, **options):
-            seen.append((words, options))
-            raise subprocess.SubprocessError
-        args = type("Args", (), {"profile": "books", "parent_id": None, "recover_setup": False, "from_ipsw": None,
-                                 "from_template": None, "prepare_template": None, "prepare_runner": None,
-                                 "prepare_bootstrap": None, "install_tart": False, "network": None, "apply": None})()
-        with patch.object(host, "environment_operator"), patch.object(farm_vm.subprocess, "run", side_effect=run), \
-                self.assertRaisesRegex(ValueError, "did not confirm"):
-            farm_vm.setup({"name": "here", "id": "PARENT", "ssh": None}, args)
-        (words, options), = seen
-        self.assertEqual(words[1], str(self.own / "tart_host.py"))
-        self.assertNotIn("PYTHONPATH", options["env"])
+    def test_the_vm_setup_commands_come_from_the_toolkits_file_or_are_not_there(self):
+        def offered():
+            parser = argparse.ArgumentParser()
+            farm.environment_arguments(parser.add_subparsers(), "vm", "tart", "--vm")
+            return "own-setup" in parser._subparsers._group_actions[0].choices["vm"].format_help()
+        self.shadow()
+        self.assertEqual(providers.vm_setup().__file__, str(self.own / "farm_vm.py"))
+        self.assertTrue(offered())
+        (self.own / "farm_vm.py").unlink()
+        self.assertIsNone(providers.vm_setup())
+        self.assertFalse(offered())
+        self.manifest({})
+        self.assertIsNone(providers.vm_setup())
+        self.assertFalse(self.ran.exists(), "a decoy provider ran")
 
 
 class SharedMapping(unittest.TestCase):

@@ -15,8 +15,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import host_isolation
-from queuekeeper import farm, farm_restart, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot, tart_provisioning, tart_guest_copy
+from queuekeeper import farm, farm_restart, offload_host as host, remote, resources
+from queuekeeper_mac_desktop import farm_vm, tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot, tart_provisioning, tart_guest_copy
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 

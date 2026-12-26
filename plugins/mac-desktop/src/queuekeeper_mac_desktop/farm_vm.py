@@ -1,4 +1,5 @@
-"""The operator's farm VM setup command. No project or project plugin participates."""
+"""The operator's `qk farm vm setup` and `license`. The core loads this file from its own toolkit before any project's
+plugins (queuekeeper.providers.vm_setup); no project or project plugin participates."""
 import argparse
 import contextlib
 import io
@@ -12,7 +13,7 @@ import tempfile
 import time
 
 # checkout stays bound here for the callers that patch farm_vm.checkout.
-from . import checkout, offload_host, processes, providers, remote
+from queuekeeper import checkout, offload_host, processes, providers, remote
 
 
 VERSION = 1
@@ -220,7 +221,7 @@ def on_desktop(mac, args):
     """Run an attended step in Terminal on this Mac's own desktop, for an operator at another Mac, and follow it.
     The step is the ordinary --host here command, with every check it makes at the console. Terminal owns it, not
     the connection that asked: a lost connection leaves it running, where stopping it could strand the guest."""
-    from . import farm_restart
+    from queuekeeper import farm_restart
     seen = farm_restart.console()
     if seen["state"] != "unlocked" or seen["uid"] != os.getuid():
         if args.prepare_runner is not None:
@@ -231,7 +232,7 @@ def on_desktop(mac, args):
     step = (["--prepare-bootstrap", args.prepare_bootstrap] if args.prepare_bootstrap is not None
             else ["--prepare-runner", args.prepare_runner])
     if args.network is not None: step += ["--network", args.network]
-    launcher = Path(__file__).resolve().parents[3] / "bin" / "qk"
+    launcher = checkout.ROOT / "bin" / "qk"
     command = shlex.join([sys.executable, str(launcher), "farm", "vm", "setup", args.profile, "--host", "here",
                           "--parent-id", mac["id"], *step, "--apply", args.apply])
     # Kept afterwards: it holds the step's output, which a lost connection would otherwise lose.

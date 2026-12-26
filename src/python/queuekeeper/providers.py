@@ -23,6 +23,7 @@ PACKAGE = "queuekeeper_mac_desktop"
 ADAPTERS = {"users": "clean_users", "tart": "tart_attempt"}
 TART_SETUP_PROGRAM = "tart_host.py"
 READINESS_PROGRAM = "readiness.py"
+VM_SETUP = "farm_vm"
 TART_BASELINE = PACKAGE + ".tart_baseline"
 KEYCHAIN_CHECK = (f"from {PACKAGE}.keychain import restart_check; import json; "
                   "print(json.dumps(restart_check()))")
@@ -85,6 +86,14 @@ def tart_setup_program():
     Raises ModuleNotFoundError when there is no provider package."""
     path = installation() / TART_SETUP_PROGRAM
     return path if path.is_file() else None
+
+
+def vm_setup():
+    """The module that adds and runs `qk farm vm setup` and `license`, executed from the toolkit's own file, or None
+    when this Queuekeeper has none: the two commands are then not there."""
+    try: path = installation() / f"{VM_SETUP}.py"
+    except ModuleNotFoundError: return None
+    return _load(VM_SETUP, path, standalone=True) if path.is_file() else None
 
 
 def readiness_program():
