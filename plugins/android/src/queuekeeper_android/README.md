@@ -1,8 +1,8 @@
 # The Android plugin
 
 The Android plugin lets Queuekeeper build and test Android apps unattended. It provides an emulator pool, a runner
-that builds an app's instrumented tests once and runs them on several emulators at the same time, and reservations
-for physical Android phones and tablets.
+that builds an app's instrumented tests once and runs them on several emulators at the same time, Cargo for Rust
+crates with their tests on an emulator, and reservations for physical Android phones and tablets.
 
 It is optional, and the core runs without it. It builds on the [mobile plugin](../../../mobile/src/queuekeeper_mobile/README.md),
 which it shares with the [Apple plugin](../../../apple/src/queuekeeper_apple/README.md). A project may list both.
@@ -188,14 +188,65 @@ agent's `includeNoLocationClasses` and excludes `jdk.internal.*`. The project's 
 
 ## Cargo builds for Android
 
+`qk android cargo` runs Cargo with the Android NDK's compilers, and runs what it builds on an emulator of the
+project's pool. Everything after it goes to Cargo:
+
+```sh
+qk android cargo test --manifest-path src/Cargo.toml --locked
+qk android cargo build --release --target x86_64-linux-android
+```
+
+- **The compilers.** For each of Rust's four Android targets it names the NDK's linker, C and C++ compilers and
+  archiver to Cargo and to the `cc` crate. The target is `aarch64-linux-android` unless `--target` or
+  `CARGO_BUILD_TARGET` names another.
+- **Rust** comes from rustup when the Mac has it, even where Homebrew's own Rust is first on the `PATH`, since only
+  rustup installs Android's targets (`rustup target add aarch64-linux-android`) and follows a `rust-toolchain.toml`.
+  `CARGO` names another Cargo.
+- **The emulator** is taken for the first program Cargo runs, once everything is built, and released when Cargo ends.
+  `build` and `test --no-run` take none. `--device` and `--image`, before Cargo's command, choose another kind.
+- **The status** is Cargo's, or 3 (unmeasured) when there is no NDK, or when the emulator or adb failed and no
+  program did. A program's status is the one the emulator's shell recorded. adb's own does not tell the two apart: it
+  exits 255 when it loses the emulator during a run and 1 when the emulator is gone, which a program can do too.
+- **Admission.** Started by hand, it is admitted first, as `qk android emulator-tests` is. A lane that runs it cannot
+  be sandboxed.
+
+A project says what it builds with and what its programs need:
+
+```json
+"emulatorPool": "Example",
+"android": {"cargo": {
+  "ndk": "29.0.14206865",
+  "api": 24,
+  "files": ["tests/fixtures"],
+  "environment": {"EXAMPLE_REPOSITORY": "{checkout}"},
+  "pass": ["EXAMPLE_*"]
+}}
+```
+
+| Key | What it says | When left out |
+|---|---|---|
+| `ndk` | The NDK's whole version. Every SDK folder on the Mac is searched, since Android Studio and Homebrew keep one each | `ANDROID_NDK_HOME`'s, or the newest installed |
+| `api` | The API level to build for. `--api` before Cargo's command changes it for one run | 24 |
+| `files` | Files and folders of the checkout to copy to the emulator | None are copied |
+| `environment` | Variables the programs always get. `{checkout}` is the copy of the checkout on the emulator | None |
+| `pass` | Variables the programs get from this Mac, by name or as `PREFIX_*`. One that holds the path of a file or folder has it copied, and names the copy | Only `RUST_*`, which always pass |
+
+A program starts in its package's folder in the copy of the checkout, as Cargo starts it on this Mac, so a test that
+opens `tests/fixtures/a.json` finds it there once `files` names it. A path compiled into the program, as
+`env!("CARGO_MANIFEST_DIR")` is, names a folder on the Mac. A program that needs a shared library, such as
+`libc++_shared.so`, does not find it on the emulator.
+
+### Why debug builds carry line tables alone
+
 A Rust crate's test programs are far larger for Android than for macOS. Cargo's debug build links all of its debug
 information into each Android program. On macOS that information stays in the object files, since Cargo's
 [`split-debuginfo`](https://doc.rust-lang.org/cargo/reference/profiles.html#split-debuginfo) is `unpacked` there. In
 math-motif on 2026-12-26, the same 54 test programs averaged 92 MB for `aarch64-linux-android` and 14 MB on macOS.
 Debug information and symbols made up about 90% of an Android one.
 
-Give Android debug builds line tables alone, in the script that names the NDK's linker to Cargo and that every one of
-them goes through:
+So `qk android cargo` sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, unless the variable is set already, or
+`Cargo.toml` or `.cargo/config.toml` gives `debug` for `profile.dev`. In a script that runs Cargo with the NDK
+itself, set it where every Android build goes through:
 
 ```sh
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
@@ -210,8 +261,7 @@ Clean builds of math-motif's tests for `aarch64-linux-android` took:
 | `line-tables-only` | 2.85 GiB | 1.76 GiB | functions, files and lines |
 | `none` | 1.48 GiB | not recorded | functions alone |
 
-- **For a debugger**, run the same script with `CARGO_PROFILE_DEV_DEBUG=full`, which brings everything back. The line
-  above lets a value already in the environment win.
+- **For a debugger**, run the same command with `CARGO_PROFILE_DEV_DEBUG=full`, which brings everything back.
 - **Release builds** have a profile of their own, which this leaves alone. The library math-motif packages was the same
   to the byte with the setting and without it.
 - **Set it in one place.** Cargo treats each value as a build of its own. Changing the value in one target folder

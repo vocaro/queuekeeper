@@ -91,7 +91,7 @@ class WhichCommands(Folder):
                               timeout=host_isolation.stretched(60))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual({("xctest",), ("simulator-tests",), ("unity", "test"), ("android", "emulator-tests"),
-                          ("android", "gradle-tests")}, set(ast.literal_eval(done.stdout)))
+                          ("android", "gradle-tests"), ("android", "cargo")}, set(ast.literal_eval(done.stdout)))
 
     def test_a_runner_inside_an_admission_is_not_bare(self):
         with patch.dict(os.environ, {resources.TOKEN: "{}"}):

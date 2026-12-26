@@ -194,6 +194,8 @@ for variable in [name for name in os.environ if name in ("DEVELOPER_DIR", "GIT_C
 # Launcher patch inspection reads local Git objects only. Keep its fetch restriction scoped to those Git calls.
 os.environ.pop("GIT_NO_LAZY_FETCH", None)
 os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+# Nor does a Cargo that a test starts build for the target, or with the debug information, that qk android cargo chose.
+for variable in ("CARGO_BUILD_TARGET", "CARGO_PROFILE_DEV_DEBUG"): os.environ.pop(variable, None)
 # The wired-memory probe selects the C locale for vm_stat alone.
 os.environ.pop("LC_ALL", None)
 # Nor does a test run as a trial because the suite was started inside one (vocaro/queuekeeper#34): every cli.main a test

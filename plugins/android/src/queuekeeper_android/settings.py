@@ -8,6 +8,15 @@ application module whose app and instrumented tests `qk android emulator-tests` 
 is the build variant, by default debug; gradleArguments go on every Gradle command. emulatorPool names the project's
 pool, whose members are its emulators named `POOL LABEL N` (emulators/pool.py).
 
+    "android": {"cargo": {"ndk": "29.0.14206865", "api": 24, "files": ["tests/fixtures"], "pass": ["EXAMPLE_*"],
+                          "environment": {"EXAMPLE_REPOSITORY": "{checkout}"}}}
+
+cargo is what `qk android cargo` builds with and what its programs need on the emulator (cargo.py): ndk, the NDK's
+version, by default the newest on the Mac; api, the API level, by default 24; files, the checkout's files and folders
+to copy there, each at its own path in the copy of the checkout; pass, the variables the programs get from this Mac,
+by name or as a PREFIX_* pattern, where the path of a file or folder is copied and becomes its copy's; and environment,
+the variables they always get, where {checkout} is the copy of the checkout.
+
     "emulatorRetention": {"deleteUnused": true, "unusedDays": 14}
 
 emulatorRetention is the pool's retention policy (owner's decision on vocaro/queuekeeper#245, 2026-11-24). With
@@ -20,8 +29,11 @@ from pathlib import Path
 import re
 
 from queuekeeper import plugins
+from queuekeeper.config import queuekeeper_at
 
-KEYS = {"directory", "module", "variant", "gradleArguments"}
+KEYS = {"directory", "module", "variant", "gradleArguments", "cargo"}
+CARGO = {"ndk": None, "api": 24, "files": [], "pass": [], "environment": {}}
+VARIABLE = r"[A-Za-z_][A-Za-z0-9_]*"
 DEFAULTS = {"directory": ".", "module": "app", "variant": "debug", "gradleArguments": []}
 
 
@@ -42,6 +54,29 @@ def android(declared):
     arguments = declared.get("gradleArguments", [])
     if not isinstance(arguments, list) or any(not isinstance(word, str) or not word for word in arguments):
         raise ValueError("android.gradleArguments is a list of words, never shell source")
+    if "cargo" in declared: check_cargo(declared["cargo"])
+
+
+def check_cargo(declared):
+    if not isinstance(declared, dict) or set(declared) - CARGO.keys():
+        raise ValueError(f"android.cargo supports only {', '.join(sorted(CARGO))}")
+    if "ndk" in declared and not (isinstance(declared["ndk"], str) and re.fullmatch(r"\d+(\.\d+){2}", declared["ndk"])):
+        raise ValueError("android.cargo.ndk is an NDK's whole version, such as 29.0.14206865")
+    if "api" in declared and (type(declared["api"]) is not int or declared["api"] < 1):
+        raise ValueError("android.cargo.api is an API level, such as 24")
+    files = declared.get("files", [])
+    if not isinstance(files, list) or any(not isinstance(name, str) or not Path(name).parts or Path(name).is_absolute()
+                                          or ".." in Path(name).parts for name in files):
+        raise ValueError("android.cargo.files is a list of paths inside the checkout")
+    names = declared.get("pass", [])
+    if not isinstance(names, list) or any(not isinstance(name, str) or not re.fullmatch(VARIABLE + r"\*?", name)
+                                          for name in names):
+        raise ValueError("android.cargo.pass is a list of variables' names, each whole or as the start of names and *, "
+                         "such as EXAMPLE_*")
+    environment = declared.get("environment", {})
+    if not isinstance(environment, dict) or any(not re.fullmatch(VARIABLE, name) or not isinstance(value, str)
+                                                for name, value in environment.items()):
+        raise ValueError("android.cargo.environment gives variables' names their values, as text")
 
 
 def emulator_pool(value):
@@ -75,6 +110,11 @@ def configured(config):
     return {**DEFAULTS, **((config or {}).get("android") or {})}
 
 
+def cargo(config):
+    """The project's android.cargo settings with the defaults filled in."""
+    return {**CARGO, **configured(config).get("cargo", {})}
+
+
 # The words of a command that reach an emulator or a device: adb, whose server listens on localhost:5037 and starts
 # outside any sandbox, the emulator and the commands that run the project's emulator pool. Gradle alone is not one: on
 # 2026-11-19, on macOS 27.2, a Gradle build ran in a sandbox given write ["~/.gradle"] and network ["localhost"].
@@ -88,7 +128,9 @@ def sandbox_refusal(lane):
     that runs adb is not caught here."""
     words = {Path(word).name for word in [*lane.get("command", []), *lane.get("compileFirst", [])]
              if isinstance(word, str)}
-    found = sorted(words & ANDROID_WORDS)
+    # Cargo alone builds and tests for this Mac, and reaches no emulator.
+    cargo = any(queuekeeper_at(lane.get(part), "android", "cargo") is not None for part in ("command", "compileFirst"))
+    found = sorted(words & ANDROID_WORDS | ({"qk android cargo"} if cargo else set()))
     if found:
         return (f"its command runs {', '.join(found)}, which reaches emulators and devices through adb's server and "
                 "writes ~/.android")

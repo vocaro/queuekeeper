@@ -16,6 +16,7 @@ import subprocess
 DEFAULTS = ("~/Library/Android/sdk", "/opt/homebrew/share/android-commandlinetools",
             "/usr/local/share/android-commandlinetools")
 VARIABLES = ("ANDROID_HOME", "ANDROID_SDK_ROOT")
+NDK_VARIABLES = ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT")
 # Each tool: its paths inside the SDK, in order, and the SDK package that provides it.
 TOOLS = {
     "adb": (("platform-tools/adb",), "platform-tools"),
@@ -46,6 +47,38 @@ def root(environ=None):
         path = Path(candidate).expanduser()
         if path.is_dir(): return path
     return None
+
+
+def roots(environ=None):
+    """Every SDK folder on this Mac, the one root names first: Android Studio and Homebrew each keep one, with packages
+    of its own."""
+    environ = os.environ if environ is None else environ
+    named = [environ[variable] for variable in VARIABLES if environ.get(variable)]
+    folders = dict.fromkeys(Path(folder).expanduser() for folder in (*named, *DEFAULTS))
+    return [path for path in folders if path.is_dir()]
+
+
+def ndk(version=None, environ=None):
+    """(the folder, the version) of the Android NDK version, or of the one ANDROID_NDK_HOME names and else the newest
+    when version is None; Missing saying how to install it. Every SDK folder is searched, since a Mac can keep one
+    project's NDK in one and another's in the other."""
+    environ = os.environ if environ is None else environ
+    named = [Path(environ[variable]).expanduser() for variable in NDK_VARIABLES if environ.get(variable)]
+    installed = [(ndk_version(folder), folder) for sdk in roots(environ) for folder in sdk.glob("ndk/*")]
+    newest = sorted((each for each in installed if each[0]), reverse=True,
+                    key=lambda each: [int(part) for part in re.findall(r"\d+", each[0])])
+    for found, folder in [*((ndk_version(folder), folder) for folder in named), *newest]:
+        if found and version in (None, found): return folder, found
+    package = f"ndk;{version or 'VERSION'}"
+    raise Missing(f"no Android NDK{f' {version}' if version else ''} on this Mac: `sdkmanager --install {package!r}` "
+                  "installs it")
+
+
+def ndk_version(folder):
+    """The version of the NDK in folder, as its source.properties gives it, or None."""
+    try: found = re.search(r"^Pkg\.Revision\s*=\s*(\S+)", (folder / "source.properties").read_text(), re.MULTILINE)
+    except OSError: return None
+    return found and found[1]
 
 
 def tool(name, environ=None):
