@@ -847,32 +847,46 @@ class FlakyReruns(Fixture):
         self.assertNotIn("rerunning each alone", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"], log)
 
-    def test_a_test_that_fails_again_alone_is_real_and_the_batch_bisects_with_nothing_recorded(self):
-        # The gate fails, the first rerun passes and the second fails: real. Every run after passes.
+    def test_a_test_that_passes_and_fails_alone_is_flaky_and_the_batch_gates_again_without_a_bisect(self):
+        # The gate fails, the first rerun passes and the second fails (vocaro/queuekeeper#692). Every run after passes.
         self.enterContext(patch.object(mq, "RERUNS", 2))
         self.plan.write_text("F.F")
         self.commit("a", "a"); self.commit("b", "b")
         ids = self.add("a", "b")
         with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
         log = said.getvalue()
-        self.assertIn(f"{self.TEST} failed again alone, on rerun 2 (exit 1), so the failure is real", log)
-        # Neither commit changes the test's module, a file it imports or a path its failure names: no blame.
-        self.assertIn(f"{self.TEST} reaches no entry of the batch's 2, so its imports and output blame no commit", log)
-        self.assertIn(f"{self.TEST} passed alone before failing alone, so single runs cannot trace it to an entry: "
-                      "bisecting", log)
+        self.assertIn(f"{self.TEST} failed alone on rerun 2 (exit 1) after passing alone on the same commit, so it is "
+                      "flaky", log)
+        self.assertIn("so no commit is blamed: gating the batch again", log)
+        self.assertNotIn("fail together", log)
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"])
+        self.assertEqual(self.runs_of_the_test(), 3 + 1)
+        [tracked] = self.tracked
+        self.assertIn("so the batch gated again", tracked["outcome"])
+        for identifier in ids:
+            [flake] = self.state(identifier)["flakes"]
+            self.assertEqual(len(flake["rerunLogs"]), 1)
+            self.assertIn("FAILED", Path(flake["failedRerun"]).read_text())
+            self.assertIn("passed alone 1 times before failing alone", mq.describe(self.state(identifier)))
+            found = agent_results.lookup(mq.Queue(self.repo), identifier)
+            self.assertEqual(found["flakes"][0]["reruns"], {"status": "mixed", "count": 1})
+            reruns = [item for item in found["artifacts"] if item["kind"] == "rerun-log"]
+            self.assertIn(flake["failedRerun"], [item["path"] for item in reruns])
+        # Landed by a gate that passed whole, so with no flaky trailer.
+        self.assertNotIn(f"{mq.FLAKY}:", self.main_messages())
+
+    def test_a_flaky_test_that_fails_the_next_gate_too_bisects_rather_than_gate_again_for_ever(self):
+        self.enterContext(patch.object(mq, "RERUNS", 2))
+        self.plan.write_text("F.FF.F")
+        self.commit("a", "a"); self.commit("b", "b")
+        ids = self.add("a", "b")
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        log = said.getvalue()
+        self.assertEqual(log.count("so no commit is blamed: gating the batch again"), 1)
+        self.assertIn("already gated again for that, so bisecting", log)
         self.assertIn("2 commits fail together: next the oldest 1", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"])
-        self.assertEqual(self.runs_of_the_test(), 3 + 2)
-        self.assertEqual(self.tracked, [])
-        self.assertTrue(all("flakes" not in self.state(identifier) for identifier in ids))
-        for identifier in ids:
-            found = agent_results.lookup(mq.Queue(self.repo), identifier)
-            reruns = [item for item in found["artifacts"] if item["kind"] == "rerun-log"]
-            self.assertEqual(len(reruns), 2)
-            self.assertTrue(all(item["available"] for item in reruns))
-            self.assertIn("FAILED", agent_logs.chunk(agent_logs.selected(reruns, reruns[-1]["path"]),
-                                                    complete=True)["content"])
-        self.assertNotIn(f"{mq.FLAKY}:", self.main_messages())
+        self.assertEqual(self.runs_of_the_test(), 6 + 2)
 
     WORDS = "test_words.Words.test_spelling"
 
@@ -1994,6 +2008,17 @@ class DeclaredFlakyReruns(Fixture):
         self.add("a", "b")
         log = self.worked()
         self.assertIn("gate's failedTests list no paths its tests depend on, so any change may reach them: bisecting", log)
+
+    def test_a_failed_test_that_passes_and_fails_alone_gates_the_batch_again(self):
+        self.plan.write_text("F.F")
+        self.commit("a", "a"); self.commit("b", "b")
+        ids = self.add("a", "b")
+        log = self.worked()
+        self.assertIn("so no commit is blamed: gating the batch again", log)
+        self.assertNotIn("fail together", log)
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"])
+        self.assertEqual(self.runs_of_the_test(), 3 + 1)
+        self.assertEqual(len(self.tracked), 1)
 
     def test_a_failure_a_rerun_confirms_sends_the_lone_entry_back(self):
         self.plan.write_text("FF")

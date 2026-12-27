@@ -10,7 +10,7 @@ from dataclasses import dataclass
 # What one look at a failed gate came to (Evidence.outcome).
 BISECT = "bisect"        # nothing settled: bisect, or send back a lone entry
 LAND = "land"            # every failed test passed alone, and the batch cannot reach it: it lands by its flakes
-REGATE = "regate"        # gate the same commits again: an isolated lane, or a gate cut short, once for its commit
+REGATE = "regate"        # gate the same commits again, once: an isolated lane, a gate cut short, or a flaky failure
 WITHDRAWN = "withdrawn"  # an entry left the queue while the failed tests waited to run alone
 VOIDED = "voided"        # the gate failed though its tests passed: no verdict on them
 NAMED = "named"          # an entry answers for it, as it adds, changes or removes the tests: it goes back
@@ -35,13 +35,13 @@ class Evidence:
     refusal: tuple | None = None  # REFUSED: (lane, the refusal's line, the queue's settings)
     confirmed: dict | None = None  # CONFIRMED: the tests confirmed, and what blame runs them by (Worker.blame)
     # What the reruns saw, whatever the outcome, which a probe of the search for entries that fail together reads
-    # (Probe.confirm): whether a test failed again alone, and whether every failed test passed alone.
+    # (Probe.confirm): whether a test failed again alone, and whether every failed test passed alone at least once.
     repeated: bool = False
     passed_alone: bool = False
 
 
 def once(gated_before):
-    """REGATE the first time a commit asks to be gated again, BISECT after that."""
+    """REGATE the first time a commit, or a batch with a flaky failure, asks to be gated again, BISECT after that."""
     return BISECT if gated_before else REGATE
 
 
