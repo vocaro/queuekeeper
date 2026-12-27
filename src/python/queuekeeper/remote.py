@@ -69,6 +69,7 @@ import tempfile
 import threading
 import time
 import tokenize
+import unicodedata
 import uuid
 import zlib
 
@@ -1877,6 +1878,92 @@ CHANGES = "changes.patch"
 # patch is kept under UNAPPLIED_DIRECTORY. sysexits' EX_CANTCREAT, which no other queuekeeper status uses.
 UNAPPLIED = 73
 UNAPPLIED_DIRECTORY = ".build/queuekeeper/remote/unapplied"
+# How many of the files a command changed one line names.
+FILES_NAMED = 20
+
+
+def printable(text):
+    """text, which another Mac may have written, with each character that does not print escaped."""
+    return "".join(character if character.isprintable() else repr(character)[1:-1] for character in text)
+
+
+def named_files(files, most=FILES_NAMED):
+    """The names of files a command changed, for a line of output: the first most, and how many more."""
+    shown = files if most is None else files[:most]
+    return ", ".join(map(printable, shown)) + (f" and {len(files) - len(shown)} more" if len(files) > len(shown) else "")
+
+
+def folded(name):
+    """A name as a Mac's volume compares it: names that fold alike are one file there, unless it is case-sensitive."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
+
+
+def leading(name):
+    """A path and each folder above it, relative to the same place."""
+    parts = name.split("/")
+    return ["/".join(parts[:count]) for count in range(1, len(parts) + 1)]
+
+
+def patch_files(top, commit, patch):
+    """(files, why) for a patch against commit: every path it changes, read from the patch itself by applying it to
+    an index of its own, and why it must not be applied to the checkout at top, or None. RuntimeError when it does
+    not apply to commit."""
+    with tempfile.TemporaryDirectory(prefix="eng-patch-") as directory:
+        variables = {**environment(), "GIT_INDEX_FILE": str(Path(directory) / "index")}
+
+        def run(*arguments):
+            done = subprocess.run(["git", *arguments], cwd=top, env=variables, capture_output=True, timeout=120)
+            if done.returncode:
+                said = last_line(done.stderr.decode(errors="replace"))
+                raise RuntimeError(f"git {arguments[0]} refused it: {printable(said or f'exit {done.returncode}')}")
+            return [os.fsdecode(field) for field in done.stdout.split(b"\0") if field]
+
+        run("read-tree", commit)
+        before = {part for name in run("ls-files", "--cached", "-z") for part in leading(name)}
+        run("apply", "--cached", "--binary", "--whitespace=nowarn", str(patch))
+        fields = run("diff-index", "--cached", "--name-status", "--no-renames", "--ignore-submodules=none", "-z", commit)
+        files = dict(zip(fields[1::2], fields[::2]))
+        after = run("ls-files", "--cached", "-z")
+        unwritable = sorted(name for name in files if any("\ud800" <= character <= "\udfff" for character in name))
+        if unwritable: return sorted(files), f"it holds names that are not UTF-8: {named_files(unwritable)}"
+        # Two names for one file here: git apply would write one and stop, or lose one, at the second.
+        spellings = {}
+        for part in {part for name in after for part in leading(name)}: spellings.setdefault(folded(part), set()).add(part)
+        alike = sorted({spelled for name, status in files.items() if status == "A" for part in leading(name)
+                        if part not in before and len(spellings[folded(part)]) > 1 for spelled in spellings[folded(part)]})
+        if alike: return sorted(files), f"it holds more than one spelling of a name: {named_files(alike)}"
+    return sorted(files), None
+
+
+def file_marks(top, files):
+    """What tells whether each of files under top was written since: its inode, mode, size and time, or None."""
+    marks = {}
+    for name in files:
+        try: found = os.lstat(Path(top) / name)
+        except (OSError, ValueError): marks[name] = None
+        else: marks[name] = (found.st_ino, found.st_mode, found.st_size, found.st_mtime_ns)
+    return marks
+
+
+def not_in_status(top, files):
+    """Those of files that `git status` does not show in the checkout at top: a new one that Git ignores, or any
+    where status.showUntrackedFiles is no, or one that the index marks as assumed unchanged or skipped, whose staged
+    change alone it may show."""
+    def run(*arguments, none=0):
+        done = subprocess.run(["git", "--no-optional-locks", *arguments], cwd=top, env=environment(),
+                              capture_output=True, timeout=120)
+        if done.returncode not in (0, none):
+            raise RuntimeError(f"git {arguments[0]} failed: {last_line(done.stderr.decode(errors='replace'))}")
+        return [os.fsdecode(entry) for entry in done.stdout.split(b"\0") if entry]
+
+    # git config exits 1 for a setting nobody made.
+    untracked = "no" if [value.lower() for value in run("config", "-z", "--get", "status.showUntrackedFiles", none=1)] in (
+        ["no"], ["false"], ["off"], ["0"]) else "all"
+    shown = {folded(entry[3:].rstrip("/")) for entry in run(
+        "status", "--porcelain", "-z", f"--untracked-files={untracked}", "--no-renames", "--ignore-submodules=none")}
+    # ls-files -v writes a small letter for assumed unchanged, and S for skipped.
+    shown -= {folded(entry[2:]) for entry in run("ls-files", "-v", "-z") if entry[0].islower() or entry[0] == "S"}
+    return [name for name in files if folded(name) not in shown]
 
 
 def brought_back(root, sent, status, products=True):
@@ -1885,8 +1972,8 @@ def brought_back(root, sent, status, products=True):
     cannot be applied.
 
     The patch applies only while the tree here is still the one sent (changed_since): a session that edited the
-    checkout meanwhile keeps its edits, and the patch waits for it. git apply applies all of it or none. Files Git
-    ignores, such as the command's build products, stay on another Mac, which is said in one line when products:
+    checkout meanwhile keeps its edits, and the patch waits for it. It is applied only when it changes what the
+    other Mac said (apply_changes). Files Git ignores, such as the command's build products, stay on another Mac, which is said in one line when products:
     `qk admit` chose that Mac for the command, while `qk remote admit` was sent there on purpose."""
     ran = sent.get("ran")
     if not ran: return status
@@ -1902,42 +1989,68 @@ def brought_back(root, sent, status, products=True):
     if changes is None: return status
     if changes.get("error"):
         print(f"queuekeeper: what the command changed in the checkout could not be gathered on {where}, so it stays "
-              f"in {ran.get('checkout')} there: {changes['error']}", file=sys.stderr, flush=True)
+              f"in {ran.get('checkout')} there: {printable(str(changes['error']))}", file=sys.stderr, flush=True)
         return UNAPPLIED
     files = changes.get("files") or []
     if not files: return status
     patch = Path(ran["results"]) / CHANGES
-    named = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    if not isinstance(files, list) or not all(isinstance(name, str) for name in files): files = ["files it did not name"]
     if not ran.get("returned") or not patch.is_file():
-        print(f"queuekeeper: the command changed {named} on {where}, and the patch did not come back; that "
+        print(f"queuekeeper: the command changed {named_files(files)} on {where}, and the patch did not come back; that "
               f"Mac's copy is {ran.get('checkout')}/.build/queuekeeper/admit/{CHANGES}", file=sys.stderr, flush=True)
         return UNAPPLIED
-    return apply_changes(root, sent["commit"], patch, named, f"on {where}", Path(ran["results"]).name, status)
+    return apply_changes(root, sent["commit"], patch, files, f"on {where}", Path(ran["results"]).name, status)
 
 
-def apply_changes(root, sent_commit, patch, named, where, name, status):
+def apply_changes(root, sent_commit, patch, files, where, name, status):
     """status once the patch of what a command changed in a checkout of sent_commit, where says which, is applied
     to the checkout here, or UNAPPLIED once it is kept as UNAPPLIED_DIRECTORY/NAME.patch, after saying why: the tree
-    here is no longer sent_commit's, or git apply refused it (brought_back)."""
+    here is no longer sent_commit's, git apply refused it, or it is not what it was said to be (brought_back).
+
+    files is what the patch was said to change. What it does change is read from the patch (patch_files), and that is
+    what is said here: a patch that changes anything else is not applied. A change that `git status` does not show, such
+    as a new file that Git ignores here, is applied and named, and so is what git apply wrote before it failed."""
     top = git(root, "rev-parse", "--show-toplevel")
     # The project's tree alone, as changed_since reads it: the toolkit's is not what the patch applies to.
     now, _head = snapshot(root)
-    why = None
+    why, named, once = None, named_files(files), "once the tree allows"
     if git(root, "rev-parse", f"{now}^{{tree}}") != git(root, "rev-parse", f"{sent_commit}^{{tree}}"):
         moved = git(root, "diff", "--name-status", "--no-renames", sent_commit, now)
         why = f"the working tree here changed after {sent_commit[:12]} was sent:\n{moved}"
     if why is None:
+        try:
+            holds, why = patch_files(top, sent_commit, patch)
+            named = named_files(holds)
+            if set(holds) != set(files): why = f"it was sent as a change to other files: {named_files(files)}"
+            if why: once = "once you have read it"
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error: why = str(error)
+    if why is None:
+        marks = file_marks(top, holds)
         done = subprocess.run(["git", "apply", "--binary", "--whitespace=nowarn", str(patch)], cwd=top,
-                              env=environment(), capture_output=True, text=True)
+                              env=environment(), capture_output=True)
         if done.returncode == 0:
             print(f"queuekeeper: applied here what the command changed {where}: {named}", file=sys.stderr, flush=True)
+            try: unseen = not_in_status(top, holds)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f"queuekeeper: whether `git status` shows all of it could not be read: {error}", file=sys.stderr,
+                      flush=True)
+            else:
+                if unseen: print(f"queuekeeper: of those, `git status` does not show: {named_files(unseen, None)}",
+                                 file=sys.stderr, flush=True)
             return status
-        why = f"git apply refused it: {last_line(done.stderr) or f'exit {done.returncode}'}"
+        said = last_line(done.stderr.decode(errors="replace"))
+        why = f"git apply refused it: {printable(said or f'exit {done.returncode}')}"
+        # It checks the whole patch before it writes, but a write that fails leaves the ones before it.
+        now_marks = file_marks(top, holds)
+        written = [name for name in holds if now_marks[name] != marks[name]]
+        if written:
+            why += f"\nqueuekeeper: it had already changed these files here: {named_files(written, None)}"
+            once = "once you have undone those changes"
     kept = Path(top) / UNAPPLIED_DIRECTORY / f"{name}.patch"
     kept.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(patch, kept)
     print(f"queuekeeper: what the command changed {where} ({named}) was not applied here: {why}\n"
-          f"queuekeeper: the patch is {kept}; apply it with `git apply --binary {kept}` once the tree allows, or run the "
+          f"queuekeeper: the patch is {kept}; apply it with `git apply --binary {kept}` {once}, or run the "
           f"command again (exit {UNAPPLIED})", file=sys.stderr, flush=True)
     return UNAPPLIED
 
@@ -1956,8 +2069,7 @@ def brought_back_here(root, sent_commit, checkout, status):
                   f"with the worktree: {error}", file=sys.stderr, flush=True)
             return UNAPPLIED
         if not files: return status
-        named = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
-        return apply_changes(root, sent_commit, patch, named, "in the worktree of what was sent", name, status)
+        return apply_changes(root, sent_commit, patch, files, "in the worktree of what was sent", name, status)
 
 
 def returned_path(path, returns):
