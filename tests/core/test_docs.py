@@ -72,7 +72,8 @@ class DocumentationTests(unittest.TestCase):
 
     def test_a_span_continues_over_the_indented_quoted_and_piped_lines_of_its_paragraph(self):
         for text in ("1. item\n\n     `starts\n     [x](y.md)` ends\n", "- item\n  - `starts\n    [x](y.md)` ends\n",
-                     "text `a|b\n[x](y.md) c|d` end\n", "> `starts\n> [x](y.md)` ends\n"):
+                     "text `a|b\n[x](y.md) c|d` end\n", "> `starts\n> [x](y.md)` ends\n",
+                     "text `starts\n<NAME> [x](y.md)` ends\n", "text `starts\n<b>[x](y.md)</b>` ends\n"):
             self.assertEqual(self.check_readme(text), [], text)
 
     def test_a_backslash_is_literal_inside_a_span_and_escapes_only_an_opening_run(self):
@@ -294,11 +295,57 @@ class CommandTests(unittest.TestCase):
             (8, "apple", "simulator-tests"), (9, "run", None), (10, "admit", None), (12, "doctor", None),
             (13, "timing", None)])
 
+    def test_a_span_wraps_onto_a_line_that_starts_with_a_placeholder_or_inline_html(self):
+        text = "Run `qk lnad\n<NAME>`, `qk sevre\n<pre-push>` or `qk land\n<b>bold</b>`.\n"
+        self.assertEqual(docs.commands_typed(text), [(1, "lnad", None), (2, "sevre", None), (3, "land", None)])
+        for html in ("<div>", "</p>", "<!-- note -->", "<details>"):   # these start a block, which ends the paragraph
+            self.assertEqual(docs.commands_typed(f"Run `qk lnad\n{html}` now.\n"), [], html)
+
+    def test_a_shell_block_is_read_wherever_a_list_or_quote_puts_it(self):
+        text = ("1. Build:\n\n"
+                "   - Then run it:\n\n"
+                "     ```sh\n"                       # 5
+                "     qk one\n"                      # 6
+                "\n"
+                "     qk two\n"                      # 8
+                "     ```\n\n"
+                "- ```bash\n"                        # 11, on the item's own line
+                "  qk three\n"
+                "  ```\n"
+                "-   Wide marker:\n"
+                "    ```\n"
+                "    qk four\n"                      # 16
+                "    ```\n\n"
+                "> ~~~zsh\n"
+                "> qk five\n"                        # 20
+                "> ~~~\n\n"
+                "- Quoted:\n\n"
+                "  > ```sh\n"
+                "  > qk six > log\n"                 # 26
+                "  > ```\n\n"
+                "- Not a shell's:\n\n"
+                "      ```python\n"
+                "      qk python\n"
+                "      ```\n")
+        self.assertEqual(docs.commands_typed(text), [(6, "one", None), (8, "two", None), (12, "three", None),
+            (16, "four", None), (20, "five", None), (26, "six", None)])
+
+    def test_backticks_that_open_no_shell_block_hide_nothing_after_them(self):
+        after = "Then `qk land`.\n"
+        for text in ("Code:\n\n    ```sh\n    qk lnad\n    ```\n\n",             # indented code, in no list
+                     "- a\n\nText.\n\n    ```sh\n    qk lnad\n\n",               # the list has ended
+                     "- | a |\n  |---|\nText.\n\n    ```sh\n    qk lnad\n\n",     # a table ends it too
+                     "- a\n\n  ```text\n  qk lnad\n\n",                          # an unclosed block ends with its item
+                     "> ```text\n> qk lnad\n\n",                                 # or with its quote
+                     "```qk x``` is a span, not a fence.\n", "- ```qk x``` too.\n"):
+            found = [command for command in docs.commands_typed(text + after) if command[1] != "x"]
+            self.assertEqual(found, [((text + after).count("\n"), "land", None)], text)
+
     def test_a_command_is_not_read_from_backticks_of_two_blocks(self):
         for text in ("a ` tick\n\nqk lnad `\n", "- item ` one\n- qk lnad ` two\n", "# head ` x\nqk lnad ` z\n",
                      "text `\n    - qk lnad `\n", "| a ` |\n| qk lnad ` |\n",
                      "a | b\n--|--\n` x | y\nqk lnad ` | z\n", "> a ` quote\n> - qk lnad `\n",
-                     "text `\n> qk lnad `\n", "> ```\n> qk lnad\n> ```\n"):
+                     "text `\n> qk lnad `\n", "> ```text\n> qk lnad\n> ```\n"):
             self.assertEqual(docs.commands_typed(text), [], text)
 
     def test_a_wrong_command_in_a_wrapped_span_is_reported_and_a_right_one_passes(self):
