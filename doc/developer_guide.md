@@ -5528,11 +5528,12 @@ It takes under a second here.
   image sources must point to files in the checkout.
 - **Size.** An `AGENTS.md` must stay under 32 KiB.
 - **Commands.** Each `qk WORD` in a fenced shell block (`sh`, `bash`, `zsh`, `shell`, `console` or
-  none) or a code span, one that wraps across lines included, must name a subcommand of the core, the
-  project's plugins, or any plugin or visibility feature in the checkout, loaded or not. Any path
-  to the command and a `--project` before the word are allowed. A word in capitals, as in
-  `qk COMMAND`, is a placeholder. The word after a command that `plugins.add_group` registered must
-  name one of its actions. A hit names the file, the line and the command.
+  none, also inside a list item or quote) or a code span, one that wraps across lines included, must
+  name a subcommand of the core, the project's plugins, or any plugin or visibility feature in the
+  checkout, loaded or not. Any path to the command and a `--project` before the word are allowed. A
+  word in capitals, as in `qk COMMAND`, is a placeholder. The word after a command that
+  `plugins.add_group` registered must name one of its actions. A hit names the file, the line and the
+  command.
 
 **Citations are an option.** With `"docs": {"citations": true}` in queuekeeper.json, the check also
 reads citations of a document by path and section title, such as `(doc/setup.md, Install)`, or by

@@ -18,6 +18,17 @@ OTHER_BLOCK = re.compile(r" {4}|\t| {0,3}(?:[-*+][ \t]|\d{1,9}[.)][ \t]|[>|<])")
 CODE_SPAN = re.compile(r"(`+)(.+?)\1")
 # A block quote's markers, and the row of dashes and pipes that makes a table of the lines around it.
 QUOTE = re.compile(r"(?: {0,3}>)+[ \t]?")
+# A list item's marker and the space after it, up to the column where the item's text starts.
+ITEM = re.compile(r" *(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
+# What a fence opens with. A backtick fence's line holds no other backtick, which tells it from a code span.
+OPENING = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})[ \t]*([^\s`{]*)")
+# The starts of a line that cut a paragraph short: a list item, a quote, and the HTML that CommonMark lets start a
+# block there. Other HTML, as a placeholder such as <NAME>, carries the paragraph on.
+INTERRUPTS = re.compile(r"[-*+][ \t]|\d{1,9}[.)][ \t]|>|<(?:!|\?|(?:/?(?:address|article|aside|base|basefont|blockquote|"
+                        r"body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|"
+                        r"footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|"
+                        r"nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|"
+                        r"textarea|tfoot|th|thead|title|tr|track|ul))(?=[ \t]|/?>|$))", re.I)
 DELIMITER = re.compile(r"\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?)?$")
 HTML_ANCHOR = re.compile(r"<[A-Za-z][^>]*?\s(?:id|name)\s*=\s*([\"'])(.*?)\1")
 # A link to a source line, PATH:LINE, as in [kernel](../Shaders/Grid.hlsl:180).
@@ -110,9 +121,9 @@ def inline_blocks(text):
         depth = quote[0].count(">") if quote else 0
         content = line[quote.end() if quote else 0:].strip()
         # A line with no marker may carry on a quoted paragraph.
-        opens = depth not in (0, quoted) or OTHER_BLOCK.match(content) or FENCE.match(content)
+        opens = depth not in (0, quoted) or INTERRUPTS.match(content) or FENCE.match(content)
         ends = not content or ATX.match(content) or BREAK.match(content) or SETEXT.match(content)
-        if ends or (opens and not content.startswith("|")): table = False
+        if ends or opens: table = False
         if "|" in content and DELIMITER.match(QUOTE.sub("", following, count=1).strip()): table = True
         row = table or content.startswith("|")
         if current and (opens or ends or row):
@@ -221,19 +232,47 @@ def anchors_from(headings, ids):
 
 def commands_typed(text):
     """Each (line number, word, the word after it or None) of a `qk WORD` that text, a Markdown document, tells a reader
-    to type: in a fenced block of shell commands, or in a code span outside any fenced block, which may wrap across
-    lines. The number is that of the line the command starts on."""
+    to type: in a fenced block of shell commands, wherever a list or a quote puts it, or in a code span outside any
+    fenced block, which may wrap across lines. The number is that of the line the command starts on."""
     found, fence, prose = [], None, []   # prose: text's lines, with each fenced block's left empty
+    # items: (quote depth, text column) of each list item that may hold a line. fresh: no paragraph is open for the
+    # line to carry on.
+    items, fresh = [], True
     for number, line in enumerate(text.splitlines(), 1):
         if fence:
-            if re.match(rf" {{0,3}}{re.escape(fence[0][0])}{{{len(fence[0])},}}[ \t]*$", line): fence = None
-            elif fence[1]: found += [(number, *match.groups()) for match in QK_COMMAND.finditer(line)]
-            prose.append("\n")
+            marker, shell, depth, column = fence
+            quote = re.match(rf"(?: {{0,3}}>[ \t]?){{{depth}}}", line)
+            body = line[quote.end():].expandtabs(4) if quote else None
+            # The end of the quote or list item that holds a fence ends the fence too.
+            if body is not None and (not body.strip() or len(body) - len(body.lstrip()) >= column):
+                if re.match(rf" {{0,{column + 3}}}{marker[0]}{{{len(marker)},}}[ \t]*$", body): fence = None
+                elif shell: found += [(number, *match.groups()) for match in QK_COMMAND.finditer(line)]
+                prose.append("\n")
+                continue
+            fence = None
+        quote = QUOTE.match(line)
+        depth = quote[0].count(">") if quote else 0
+        body = line[quote.end() if quote else 0:].expandtabs(4)
+        content = body.lstrip()
+        indent = len(body) - len(content)
+        if not content:
+            prose.append(line + "\n")
+            fresh = True
             continue
-        opening = re.match(r" {0,3}(`{3,}|~{3,})[ \t]*([^\s`{]*)", line)
+        item = None if BREAK.match(body) else ITEM.match(body)
+        # A line left of an item's text ends the item, unless it only carries on the item's paragraph.
+        if fresh or item or FENCE.match(content) or ATX.match(content):
+            while items and (items[-1][0] > depth or items[-1][0] == depth and items[-1][1] > indent): items.pop()
+        fresh = bool(ATX.match(content) or BREAK.match(body) or content.startswith("|"))
+        column = items[-1][1] if items and items[-1][0] == depth else 0
+        if item and indent - column <= 3:
+            column = item.end()
+            items.append((depth, column))
+        opening = OPENING.match(body[min(column, item.end() if item else indent):])
         if opening:
-            fence = (opening[1], opening[2].lower() in SHELL)
+            fence = (opening[1], opening[2].lower() in SHELL, depth, column)
             prose.append("\n")
+            fresh = True
             continue
         prose.append(line + "\n")
     first = 1
