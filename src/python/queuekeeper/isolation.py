@@ -114,7 +114,7 @@ def operator(root):
     return {name: requirement(f"{path} {project} {name}", value) for name, value in policy.get(project, {}).items()}
 
 
-def compatible(project, name, request, *, device=False, screen=False):
+def compatible(project, name, request, *, screen=False):
     """Apply the same restrictions to declared, inherited and one-run requirements."""
     from . import config, sandbox
     lanes = project.get("lanes", {})
@@ -133,7 +133,7 @@ def compatible(project, name, request, *, device=False, screen=False):
         raise Invalid(f"{where} needs a command as an argv list")
     config.compile_first(name, lane)
     sandbox.settings(name, lane)
-    if device or "devices" in lane or "deviceRunMinutes" in lane or any(
+    if "devices" in lane or "deviceRunMinutes" in lane or any(
             budgets.passes_devices(words) for words in (command, lane.get("compileFirst", []))):
         raise Invalid(f"{where} cannot use physical devices. {SPLIT}")
     if (request.kind == "clean-user" or request.mode == offload_host.FRESH_MODE) and (screen or any(lane.get(key) for key in
@@ -186,7 +186,7 @@ def declarations(project):
     return found
 
 
-def requirements(project, selected, policy, *, protected=None, additions=(), device=False, screen=False):
+def requirements(project, selected, policy, *, protected=None, additions=(), screen=False):
     """Check the entire selection before starting even its first command. The base supplies requirements
     even when a batch runs a different lane definition. A group runs its members without another qk run."""
     effective_vm_policy(project, protected)
@@ -202,7 +202,7 @@ def requirements(project, selected, policy, *, protected=None, additions=(), dev
         if request:
             if request.kind == "clean-vm" and effective_vm_policy(project, protected)["placement"] == "remote" and lanes.get(name, {}).get("here"):
                 raise Invalid(f"{name}: local-only lane conflicts with remote VM placement")
-            compatible(project, name, request, device=device, screen=screen)
+            compatible(project, name, request, screen=screen)
             if protected and name in protected.get("lanes", {}):
                 compatible(protected, name, request)
             required[name] = request
@@ -214,8 +214,8 @@ def requirements(project, selected, policy, *, protected=None, additions=(), dev
     return required
 
 
-def check(project, selected, policy, *, protected=None, additions=(), device=False, screen=False, placement=None):
-    required = requirements(project, selected, policy, protected=protected, additions=additions, device=device, screen=screen)
+def check(project, selected, policy, *, protected=None, additions=(), screen=False, placement=None):
+    required = requirements(project, selected, policy, protected=protected, additions=additions, screen=screen)
     if required:
         lanes = project["lanes"]
         from . import remote

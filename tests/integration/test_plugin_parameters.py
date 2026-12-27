@@ -15,7 +15,8 @@ USES = ("queuekeeper_apple", "queuekeeper_mac_desktop", "queuekeeper_mobile")
 COMMAND = "import sys; from queuekeeper import cli; sys.exit(cli.main(sys.argv[1:]))"
 # (the command, a parameter of it, the plugin that adds it)
 MOVED = ((("run",), "--erase", "queuekeeper_apple"), (("run",), "--repeat", "queuekeeper_mobile"), (("remote", "setup"), "--runtimes", "queuekeeper_apple"),
-         (("admit",), "--foreground", "queuekeeper_mac_desktop"), (("remote", "admit"), "--app", "queuekeeper_mac_desktop"))
+         (("admit",), "--foreground", "queuekeeper_mac_desktop"), (("remote", "admit"), "--app", "queuekeeper_mac_desktop"),
+         (("remote", "run"), "--device", "queuekeeper_mobile"), (("remote", "admit"), "--git-commit", "queuekeeper_mobile"))
 
 
 class ParameterTests(unittest.TestCase):
