@@ -1008,14 +1008,21 @@ class Baseline(PrivateMac):
         self.assertEqual(request.call_count, 2)
         self.assertEqual(tart_desktop_service.scoped_diagnostics({**self.GRANTED, "rawSpeech": "synthetic secret"}), self.GRANTED)
 
-    def test_the_window_picker_question_is_named_once_the_permissions_it_follows_are_there(self):
+    def test_nobody_has_to_answer_the_window_picker_question(self):
         from queuekeeper_mac_desktop import tart_desktop_service
         recipe = profile("ui")
-        for answer in ("refused", "unknown", None):
+        asked = {**self.GRANTED, "directCapture": "refused"}
+        for answer in ("unknown", None):
             status = {**self.GRANTED, "directCapture": answer}
-            self.assertEqual(tart_desktop_service.missing(recipe, status),
-                             ["click Allow when the VM asks to bypass the window picker"])
-            self.assertNotIn("picker", " ".join(tart_desktop_service.missing(recipe, {**status, "accessibilityPreflight": "refused"})))
+            self.assertIn("record its screen once", tart_desktop_service.missing(recipe, status)[0])
+            self.assertNotIn("record", " ".join(tart_desktop_service.missing(recipe, {**status, "accessibilityPreflight": "refused"})))
+        self.assertEqual(tart_desktop_service.missing(recipe, asked), [])
+        result, _, said, printed = self.attend(recipe, [asked], [0, 1])
+        self.assertEqual((result, said), (asked, []))
+        self.assertIn("Nobody has to answer", printed)
+        # The question stays open while something else is still missing.
+        result, _, _, _ = self.attend(recipe, [{**asked, "signingIdentity": "unknown"}, {**asked, "directCapture": "unknown"}], [0, 1, 2])
+        self.assertEqual(result, asked)
         self.assertEqual(tart_desktop_service.missing(recipe, self.GRANTED), [])
         self.assertEqual(tart_desktop_service.missing({**recipe, "guiGrants": []}, {**self.GRANTED, "directCapture": None}), [])
 
