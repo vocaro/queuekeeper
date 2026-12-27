@@ -1635,31 +1635,96 @@
           }
         },
         "maxCommits": {
-          "description": "The code commits main may hold since a release lane's last pass before the checkpoint calls that lane due. Without it, the toolkit's default",
-          "type": "integer",
-          "minimum": 1
+          "description": "The code commits main may hold since a release lane's last pass before qk land and qk doctor warn that the lane is due. 50 when left out, and false for no limit",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "const": false
+            }
+          ]
         },
         "maxDays": {
-          "description": "The days since a release lane's last pass before the checkpoint calls that lane due. Without it, the toolkit's default",
-          "type": "integer",
-          "minimum": 1
+          "description": "The days since a release lane's last pass before qk land and qk doctor warn that the lane is due. 14 when left out, and false for no limit",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "const": false
+            }
+          ]
         },
         "limits": {
-          "description": "A release lane's own maxCommits or maxDays, in place of release.maxCommits or release.maxDays, keyed by a lane in release.lanes",
+          "description": "A release lane's own maxCommits or maxDays, in place of release.maxCommits or release.maxDays, keyed by a lane in release.lanes. False for a lane means that it is never called due, and false in place of the object that none is",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "maxCommits": {
+                        "description": "The code commits since this lane's last pass before it is due, or false for no limit",
+                        "oneOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "const": false
+                          }
+                        ]
+                      },
+                      "maxDays": {
+                        "description": "The days since this lane's last pass before it is due, or false for no limit",
+                        "oneOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "const": false
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "const": false
+                  }
+                ]
+              }
+            },
+            {
+              "const": false
+            }
+          ]
+        },
+        "dueAtOnce": {
+          "description": "The paths whose change makes every release lane with an older pass due at once, beside those a platform's plugin names. A path is a file, or a folder ending in /",
           "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "maxCommits": {
-                "description": "The code commits since this lane's last pass before it is due",
-                "type": "integer",
-                "minimum": 1
-              },
-              "maxDays": {
-                "description": "The days since this lane's last pass before it is due",
-                "type": "integer",
-                "minimum": 1
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "description": "Paths whose change can alter everything a release lane checks, with why",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "exclude": {
+              "description": "Paths a plugin or paths names whose change does not, with why. They still count as code commits",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
               }
             }
           }

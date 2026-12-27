@@ -149,9 +149,13 @@ def shared_changes(toolkit):
 def worktrees(checkout):
     """Each worktree of checkout's repository, from `git worktree list --porcelain`, as a dict of its
     fields (worktree, HEAD, branch, detached, locked, prunable); the main checkout comes first."""
-    listed = git(checkout, "worktree", "list", "--porcelain")
+    return parse_worktrees(git(checkout, "worktree", "list", "--porcelain") or "")
+
+
+def parse_worktrees(listed):
+    """Each worktree in the output of `git worktree list --porcelain`, as worktrees gives it."""
     entries = []
-    for block in (listed or "").split("\n\n"):
+    for block in listed.split("\n\n"):
         fields = dict((line.split(" ", 1) + [""])[:2] for line in block.splitlines() if line.strip())
         if "worktree" in fields: entries.append(fields)
     return entries

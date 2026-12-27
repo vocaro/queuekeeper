@@ -6,7 +6,7 @@
 - and, from doctor alone, a direct-main gate with no budget. What a lane may do with a physical device is the mobile
   plugin's to judge (queuekeeper_mobile.device_lanes).
 
-A project's own tooling adds what else a landing warns of, such as a release gate's commit limit
+A landing also warns of each release lane that is due (release_due.py), and of what a project's own tooling adds
 (plugins.LANDING_WARNINGS).
 
 The queue's worker records each landed entry's gate run (Worker.gate): its wall time as the queue saw
@@ -215,11 +215,12 @@ def stale_mark(root, config):
 
 
 def landing_warnings(root, config, entries):
-    """What a landing prints after its result, and doctor warns of too: the gate over its budget, and what the
-    project's tooling adds (plugins.LANDING_WARNINGS). A check that cannot be made says so rather than stopping
-    the landing."""
+    """What a landing prints after its result, and doctor warns of too: the gate over its budget, the release lanes
+    that are due (release_due), and what the project's tooling adds (plugins.LANDING_WARNINGS). A check that cannot be
+    made says so rather than stopping the landing."""
+    from . import release_due
     warnings = []
-    for check in (lambda: gate_warnings(config, entries, stale_mark(root, config)), *(lambda added=added: added(root, config) for added in plugins.LANDING_WARNINGS)):
+    for check in (lambda: gate_warnings(config, entries, stale_mark(root, config)), lambda: release_due.warnings(root, config), *(lambda added=added: added(root, config) for added in plugins.LANDING_WARNINGS)):
         try: warnings += check()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             warnings.append(f"could not check the gate's budget: {error}")
