@@ -2121,7 +2121,8 @@ def command_parser(plugged):
     where = run.add_mutually_exclusive_group()
     where.add_argument("--here", action="store_true", help="run the lane on this Mac rather than on another Mac: "
         "for a build whose products the session uses here, or, with the owner's decision, while another Mac is "
-        f"misconfigured (exit {remote.MISCONFIGURED})")
+        f"misconfigured (exit {remote.MISCONFIGURED}). It waits for this Mac alone; \"Keeping work on this Mac\" in "
+        "the user guide says when to use it and what to do instead")
     where.add_argument("--offload-only", action="store_true", help="offer the lane to another Mac, which runs it "
         f"only if it can start it now, and never run it here: exit {BUSY} when another Mac declines it, cannot be "
         f"reached or none is configured, {remote.MISCONFIGURED} when it is misconfigured, else the lane's status "
@@ -2196,7 +2197,9 @@ def command_parser(plugged):
     placed = admission.add_mutually_exclusive_group()
     placed.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
         "another Mac: for a command whose products this session uses here afterwards, such as build output, derived "
-        "data, files Git ignores or an app it then launches. Without it, the command may go to one of the farm's Macs, "
+        "data, files Git ignores or an app it then launches. It waits for this Mac alone; "
+        "\"Keeping work on this Mac\" in the user guide says when to use it and what to do instead. "
+        "Without it, the command may go to one of the farm's Macs, "
         "to run in its checkout's directory that matches this one, at HEAD or a snapshot commit, and stays here when "
         "its directory is outside the checkout or one Git ignores, it names this checkout's path, an existing file "
         "Git ignores (such as a scratch script under .build, which the commit sent lacks), a simulator or "

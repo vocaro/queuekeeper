@@ -41,7 +41,10 @@ is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land -
 follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
 waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
 never report the branch as queued. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
@@ -61,7 +64,10 @@ pull request; a person reviews and merges it. Then run `qk pr check` as a backgr
 which tests the pull request on the shared Macs and posts the result on it, and follow it to its
 result: exit 0 means every lane passed, 1 that one failed, and 75 that one gave no verdict and
 needs another check. Check again after each push. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
@@ -73,7 +79,10 @@ Never push to main or merge a pull request. Commit on your own branch, push it a
 pull request; a person reviews it and labels it for the merge queue, which tests it with the
 pull requests ahead of it and merges it. The label approves only what was pushed before it, so say
 when you push again: a person must review that, take the label off and add it again. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
