@@ -16,6 +16,9 @@ BREAK = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 # Lines that open a block other than a paragraph, which no setext underline turns into a heading.
 OTHER_BLOCK = re.compile(r" {4}|\t| {0,3}(?:[-*+][ \t]|\d{1,9}[.)][ \t]|[>|<])")
 CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+# A block quote's markers, and the row of dashes and pipes that makes a table of the lines around it.
+QUOTE = re.compile(r"(?: {0,3}>)+[ \t]?")
+DELIMITER = re.compile(r"\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?)?$")
 HTML_ANCHOR = re.compile(r"<[A-Za-z][^>]*?\s(?:id|name)\s*=\s*([\"'])(.*?)\1")
 # A link to a source line, PATH:LINE, as in [kernel](../Shaders/Grid.hlsl:180).
 LINE_LINK = re.compile(r"(.+):(\d+)")
@@ -83,28 +86,52 @@ def html_images(markdown):
 def without_code(text):
     """text, a Markdown document, with each fenced block set apart and each code span blanked, as CommonMark
     reads them: a span closes at the next backtick run of the opening run's length and may cross a line break,
-    but not the end of its inline content: a blank line or the start of another block (a heading, list item,
-    quote, table row, thematic break or HTML block). An unmatched run is literal text. A backslash is literal
-    inside a span, so it escapes only a run that would open one."""
+    but not the end of its inline content (inline_blocks). An unmatched run is literal text. A backslash is
+    literal inside a span, so it escapes only a run that would open one."""
     text = re.sub(r"```.*?```", "\n\n", text, flags=re.S)
-    chunks, current = [], []
-    for line in text.splitlines(keepends=True):
-        alone = (not line.strip() or ATX.match(line.rstrip("\r\n")) or BREAK.match(line.rstrip("\r\n"))
-                 or SETEXT.match(line.rstrip("\r\n")) or "|" in line)
-        if alone or OTHER_BLOCK.match(line):
-            if current: chunks.append("".join(current))
+    out = []
+    for block in inline_blocks(text):
+        last = 0
+        for start, end, _ in code_spans(block):
+            out += [block[last:start], re.sub(r"[^\n]", " ", block[start:end])]
+            last = end
+        out.append(block[last:])
+    return "".join(out)
+
+
+def inline_blocks(text):
+    """text's lines, grouped as the inline content that no code span leaves. A paragraph's lines stay together,
+    however they are indented, and so do a block quote's. A blank line, a heading, a list item, another depth of
+    quote, a thematic break, a fence or an HTML block ends one, and each table row is by itself."""
+    blocks, current, table, quoted = [], [], False, 0
+    lines = text.splitlines(keepends=True)
+    for line, following in zip(lines, [*lines[1:], ""]):
+        quote = QUOTE.match(line)
+        depth = quote[0].count(">") if quote else 0
+        content = line[quote.end() if quote else 0:].strip()
+        # A line with no marker may carry on a quoted paragraph.
+        opens = depth not in (0, quoted) or OTHER_BLOCK.match(content) or FENCE.match(content)
+        ends = not content or ATX.match(content) or BREAK.match(content) or SETEXT.match(content)
+        if ends or (opens and not content.startswith("|")): table = False
+        if "|" in content and DELIMITER.match(QUOTE.sub("", following, count=1).strip()): table = True
+        row = table or content.startswith("|")
+        if current and (opens or ends or row):
+            blocks.append("".join(current))
             current = []
         current.append(line)
-        if alone:
-            chunks.append("".join(current))
+        if ends or row:
+            blocks.append("".join(current))
             current = []
-    if current: chunks.append("".join(current))
-    return "".join(map(_without_spans, chunks))
+        quoted = depth
+    if current: blocks.append("".join(current))
+    return blocks
 
 
-def _without_spans(text):
+def code_spans(text):
+    """Each (start, end, backticks) of a code span in one block of inline content: where it starts and ends,
+    its delimiters included, and how many backticks each of those is."""
     runs = [(m.start(), m.end()) for m in re.finditer(r"`+", text)]
-    out, last, i = [], 0, 0
+    last, i = 0, 0
     while i < len(runs):
         start, end = runs[i]
         backslashes = len(text[:start]) - len(text[:start].rstrip("\\"))
@@ -116,9 +143,8 @@ def _without_spans(text):
         if close is None:
             i += 1
             continue
-        out += [text[last:start], re.sub(r"[^\n]", " ", text[start:runs[close][1]])]
+        yield start, runs[close][1], end - start
         last, i = runs[close][1], close + 1
-    return "".join(out + [text[last:]])
 
 
 def slug(text):
@@ -195,20 +221,31 @@ def anchors_from(headings, ids):
 
 def commands_typed(text):
     """Each (line number, word, the word after it or None) of a `qk WORD` that text, a Markdown document, tells a reader
-    to type: in a fenced block of shell commands, or in a code span outside any fenced block."""
-    found, fence = [], None
+    to type: in a fenced block of shell commands, or in a code span outside any fenced block, which may wrap across
+    lines. The number is that of the line the command starts on."""
+    found, fence, prose = [], None, []   # prose: text's lines, with each fenced block's left empty
     for number, line in enumerate(text.splitlines(), 1):
         if fence:
             if re.match(rf" {{0,3}}{re.escape(fence[0][0])}{{{len(fence[0])},}}[ \t]*$", line): fence = None
             elif fence[1]: found += [(number, *match.groups()) for match in QK_COMMAND.finditer(line)]
+            prose.append("\n")
             continue
         opening = re.match(r" {0,3}(`{3,}|~{3,})[ \t]*([^\s`{]*)", line)
         if opening:
             fence = (opening[1], opening[2].lower() in SHELL)
+            prose.append("\n")
             continue
-        found += [(number, *match.groups()) for span in CODE_SPAN.finditer(line)
-                  for match in QK_COMMAND.finditer(span[2])]
-    return found
+        prose.append(line + "\n")
+    first = 1
+    for block in inline_blocks("".join(prose)):
+        for start, end, ticks in code_spans(block):
+            # A line break in a span reads as a space, and a quote's markers after it are no part of the span.
+            # Blanking both in place keeps each match's offset, which gives its line.
+            span = re.sub(r"\n[ \t>]*", lambda broken: " " * len(broken[0]), block[start + ticks:end - ticks])
+            found += [(first + block.count("\n", 0, start + ticks + match.start()), *match.groups())
+                      for match in QK_COMMAND.finditer(span)]
+        first += block.count("\n")
+    return sorted(found, key=lambda command: command[0])
 
 
 def check(root, paths=None, citations=False, commands=(), groups={}):
