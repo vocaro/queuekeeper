@@ -680,7 +680,10 @@ is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land -
 follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
 waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
 never report the branch as queued. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
@@ -703,7 +706,10 @@ pull request; a person reviews and merges it. Then run `qk pr check` as a backgr
 which tests the pull request on the shared Macs and posts the result on it, and follow it to its
 result: exit 0 means every lane passed, 1 that one failed, and 75 that one gave no verdict and
 needs another check. Check again after each push. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
@@ -718,7 +724,10 @@ Never push to main or merge a pull request. Commit on your own branch, push it a
 pull request; a person reviews it and labels it for the merge queue, which tests it with the
 pull requests ahead of it and merges it. The label approves only what was pushed before it, so say
 when you push again: a person must review that, take the label off and add it again. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
@@ -733,7 +742,10 @@ Never push to main or merge a pull request. Commit on your own branch, push it a
 pull request and add the project's queue label. Queuekeeper waits for the configured checks
 and validates the combined candidate before merging it automatically. The label covers only what was
 pushed before it: after pushing again, take it off and add it again. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
+only when this session uses the products on this Mac afterwards or the command works on large local files, since
+it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
@@ -2118,7 +2130,7 @@ The most useful settings:
 | `resource` | `"exclusive"` for timing measurements that need the Mac to themselves; `"self"` for a script that admits its own parts |
 | `wholeHost` | The lane starts its own parallel jobs and needs the whole Mac |
 | `width` | The lane starts N parallel jobs and needs N of the Mac's slots, not the whole Mac: a number, or `"jobs"` to read it from the lane's own `qk unittest --jobs` or a group's `jobs` ([Choosing the request](#choosing-the-request)) |
-| `here` | Why the lane runs only on this Mac, such as a physical device |
+| `here` | Why the lane runs only on this Mac, such as a physical device ([Keeping work on this Mac](#keeping-work-on-this-mac)) |
 | `unlockedScreen` | Runs only on a Mac whose screen is unlocked ([Screen lock](#screen-lock)) |
 | `holdReason` | A foreground lane's reason, in words, for a `timeout` over an hour; without one, admission warns of the long hold on every run |
 | `labels` | Runs only on a Mac whose settings give it every label, such as `["unity-license"]` |
@@ -5194,9 +5206,8 @@ qk remote admit [--timeout SECONDS] -- COMMAND  # in the root of a checkout on a
 qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at exactly that commit
 ```
 
-- **`--here` is not for a busy Mac.** Use it only when the session needs the products here
-  afterwards: build output, DerivedData, a result bundle, an app it launches. A test a lane covers
-  runs best as `qk run LANE -- FILTER`.
+- **`--here`** is for work that belongs on this Mac. [Keeping work on this Mac](#keeping-work-on-this-mac)
+  says when that is, and what to do instead.
 - **`--offload-only`** is for a caller that holds admission here already. It exits 75 when no
   other Mac is configured, reachable or free, so the caller runs the lane itself, and 78 when
   another Mac is misconfigured.
@@ -5247,6 +5258,37 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   starts, and `--checkout-wait SECONDS` with `--checkout-slot N` to bound the wait for that checkout.
 - `qk remote` always means another Mac: the first in the farm that takes work now, or the one
   `--host` names by farm name or SSH destination. It takes no slot here.
+
+#### Keeping work on this Mac
+
+Avoid `--here` where you can. Work with it can only wait for this Mac, even while another is free,
+and it lengthens the wait of everything else that runs here. From December 24 to 27, 2026, one Mac
+admitted about 950 commands and lanes with `--here`. They waited a median of about 12 minutes, and
+about half of them then ran for less than a minute.
+
+**Use it** when the work belongs on this Mac:
+
+- the session uses the products here afterwards: build output, DerivedData, a result bundle, an app
+  it opens;
+- the command works on large local files, such as the next step after a build that left gigabytes here.
+
+**Otherwise, take away the reason:**
+
+| Why it seems to need this Mac | What to do instead |
+|---|---|
+| Another Mac lacks a tool | Declare the tool in `toolchains` ([Declared toolchains](#declared-toolchains)) |
+| Its dependencies are installed in the checkout | Give the project a `provision` lane, which runs before a lane on the Mac that takes it. It does not run before `qk admit`, so make the work a lane or let the command install them |
+| The work is not committed | Nothing: a snapshot is sent, with new files that Git does not ignore |
+| It writes small results | Nothing, if Git does not ignore them: `qk admit` applies them here. Change nothing in the checkout meanwhile, or they are [kept as a patch](#how-the-code-gets-there) and it exits 73. A lane writes its results to `QUEUEKEEPER_RESULTS_DIR` |
+| It runs a scratch script | If the script only wraps a project command, run that command from a worktree, with loops and log redirection outside `qk admit`. Otherwise keep the script in the checkout, as a file Git does not ignore, and name it by its relative path. It is sent with the command. Use no path of this Mac inside it, which `qk` does not check, and leave it out of your commits |
+| It names the checkout's absolute path | Use a path relative to the current directory |
+| It needs a variable of this shell | Put it in the command, as in `qk admit -- env NAME=VALUE COMMAND`. Pass it to a lane as an argument after `--` |
+| It repeats tests that a lane runs | `qk run LANE -- FILTER` |
+| The other Mac is slow or busy | Nothing: placement weighs that for each request |
+
+**For a lane**, the same applies to `here` in `queuekeeper.json`. A physical device, or a measurement
+tied to this Mac's hardware, is a good reason. Let any other reason say what would let the lane move,
+such as `"here": "Needs ImageMagick, which toolchains does not declare yet"`.
 
 ### How the code gets there
 
@@ -5308,21 +5350,19 @@ environment. Pass lane settings as arguments after `--`, such as
 add to each command's environment is computed on the Mac running it. This lets a plugin supply
 the path to its toolkit package from its checkout on that Mac. For commands sent to another Mac,
 `QUEUEKEEPER_ROOT` names the Queuekeeper checkout selected for that run.
-Use `qk admit --here -- COMMAND` when the command depends on this shell's environment. A value
+Give `qk admit` a variable in the command itself, as in `qk admit -- env NAME=VALUE COMMAND`. A value
 supplied by a plugin takes precedence over the shell's value on either Mac.
 
 A lane whose wrapper reads caller settings can list them by name in `queuekeeper.json`, for
 example `"environmentInputs": ["PROJECT_SIM_RUNTIME"]`. After a remote attempt at the lane's
 command, Queuekeeper warns about listed settings the sending shell set and the dispatch omitted.
 The notice gives names only. For a lane group, put `environmentInputs` on each member that reads
-the settings. Use a runner argument after `--` to supply a setting on another Mac, or
-`qk run --here LANE` to use the local value.
+the settings. Use a runner argument after `--` to supply a setting on another Mac.
 
 The Apple plugin names caller-set `TEST_RUNNER_` variables after an applicable remote lane runs.
 This covers lanes that invoke `xcodebuild test`, `xcodebuild test-without-building`, or
 `qk apple simulator-tests` directly and lanes that declare `idioms`. The notice gives names only.
-A value set explicitly by the lane's command remains part of that command. Use
-`qk run --here LANE` when a lane needs this Mac's environment.
+A value set explicitly by the lane's command remains part of that command.
 
 **What comes back:**
 
@@ -5333,7 +5373,7 @@ A value set explicitly by the lane's command remains part of that command. Use
 - For `qk admit` and `qk remote admit`, what the command changed in files Git does not ignore, as
   a patch applied to your working tree while it is still the tree that was sent. Otherwise the
   patch is kept in `.build/queuekeeper/remote/unapplied/` and the command exits 73. Build
-  products stay on the other Mac; use `qk admit --here` when you need them.
+  products stay on the other Mac ([Keeping work on this Mac](#keeping-work-on-this-mac)).
 - After a failed `qk admit` run on another Mac (including a bare `qk unittest` placed there), one
   line says where it ran and gives `qk admit --here -- COMMAND` to run it on this Mac. When its
   output says an executable was not found (`FileNotFoundError: [Errno 2] No such file or directory: 'quarto'`,
