@@ -827,9 +827,9 @@ guest starts, which also shows the administrator's.
 At its first sign-in, macOS shows `qk-test` its Setup Assistant, which covers everything else: click
 through it, without an Apple Account. The guest then opens the target app and shows macOS's own
 questions. Answer them yourself, with the `qk-admin` password each time System Settings asks for
-one; Queuekeeper grants nothing. On macOS 27 there are four:
+one; Queuekeeper grants nothing. On macOS 27 there are three:
 
-1. **Automation**: allow Python to control System Events.
+1. **Automation**: allow Python to control the test app.
 2. **Screen & System Audio Recording**, under **Privacy & Security** in System Settings: turn on
    `python3.15`, or the version that the guest has.
 3. **Accessibility**, which macOS 27 keeps for Python under **System & App Protection Override** in
@@ -837,14 +837,36 @@ one; Queuekeeper grants nothing. On macOS 27 there are four:
    Command-Shift-G, enter the interpreter's path, such as
    `/Library/Frameworks/Python.framework/Versions/3.15/bin/python3.15`, and open it. Click
    **Override System Protections**, confirm each item, and click **Allow System & App Protection Override**.
-4. **The window picker**: once the other three are allowed, the guest makes a short recording, and macOS
-   says that Python is requesting to bypass the system private window picker. Click **Allow**.
+
+Once those are allowed, the guest makes a short recording, and macOS says that Python is requesting to bypass
+the system private window picker. **Nobody has to answer that.** macOS 27.3 asks it once, so the step leaves the
+question open and shuts the VM down; after the next start the guest records without being asked.
 
 ![macOS asking which apps Python may control](../assets/tart-protection-override-apps.png)
 
 ![macOS's warning before it allows the override](../assets/tart-protection-override-warning.png)
 
 ![macOS asking to bypass the window picker](../assets/tart-window-picker.png)
+
+What was tried for that question, so that nobody has to try it again (macOS 27.3, in disposable copies of a VM):
+
+- Left unanswered, with no window through which anyone could have answered: after a restart the guest recorded
+  without a question, and the whole desktop check passed. This is what Queuekeeper relies on.
+- Recording for the first time in a disposable clone does not work: the question is still open there, and
+  covers the app that is tested. So the VM itself has to have been asked before it is cloned.
+- Writing the approval into the guest is not needed and not supported. macOS keeps it in the
+  `group.com.apple.replayd` folder, which the guest's Python cannot read even with its three permissions.
+- Apple's setting that turns the question off, `forceBypassScreenCaptureAlert`, only counts when a device
+  management service (MDM) installs it, which a disconnected VM does not have.
+- Having the guest press **Allow** itself was considered and not needed.
+
+On an ordinary Mac each approval has a date, at first 30 days on, after which macOS may ask again. That has not been
+seen in a VM yet. If qualification or a test reports that it still waited for a macOS notification or question, run
+`--prepare-runner` again.
+
+The three permissions above cannot be given in advance either. System Integrity Protection guards the database
+that holds them, and the supported way around it, a privacy profile, again needs MDM. They stay in the VM through
+restarts, clones and [updates of its service](#prepare-the-protected-desktop-service).
 
 The command prints what the guest still needs each time that changes, and the receiving Mac
 says it aloud while it waits. For Books, open the system Books app within that synthetic login if

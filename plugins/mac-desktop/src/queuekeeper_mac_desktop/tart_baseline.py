@@ -24,6 +24,7 @@ from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tar
 
 FILES = ("config.json", "disk.img", "nvram.bin")
 # How long an attended runner stage waits for the operator to sign in to the guest, in seconds.
+PICKER_QUESTION_WAIT = 10  # for macOS to record that it asked
 DESKTOP_LOGIN_WAIT = 900
 # The service starts with the guest, before anyone signs in, so a longer silence is a fault in the guest.
 SERVICE_ANSWER_WAIT = 180
@@ -1628,7 +1629,7 @@ else:
         out the last answer is returned with whatever it left unknown.
         """
         started = time.monotonic()
-        remind, last, asked, answered = 120, None, False, False
+        remind, last, asked, answered, picker = 120, None, False, False, False
         while True:
             if processes.requested():
                 raise GuestPrerequisiteUnavailable("attended desktop staging was canceled")
@@ -1637,8 +1638,16 @@ else:
             waited = time.monotonic() - started
             answered = answered or status is not None
             if status is not None:
+                # While macOS's window-picker question is open, the guest does not record again.
+                picker = picker or status.get("directCapture") == "refused"
+                if picker and status.get("directCapture") != "confirmed": status = {**status, "directCapture": "refused"}
                 missing = tart_desktop_service.missing(recipe, status)
-                if not missing: return status
+                if not missing:
+                    if status.get("directCapture") == "refused":
+                        print("macOS asks in the VM about the window picker. Nobody has to answer: it does not ask again "
+                              "after this shutdown.", file=sys.stderr, flush=True)
+                        time.sleep(PICKER_QUESTION_WAIT)
+                    return status
                 if not asked and tart_desktop_service.signed_in(status):
                     # A guest that cannot show the questions leaves them to System Settings.
                     asked = tart_desktop_service.request_permissions(recipe, endpoint)

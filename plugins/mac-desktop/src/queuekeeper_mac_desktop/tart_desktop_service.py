@@ -285,8 +285,9 @@ def missing(recipe, status):
              "screen-capture": ("capturePreflight", "allow Screen Recording in the VM's System Settings"),
              "automation": ("automationPreflight", "allow the VM's Automation question for the test app")}
     needed = [text for grant, (key, text) in names.items() if grant in recipe["guiGrants"] and status.get(key) != "confirmed"]
-    if not needed and "screen-capture" in recipe["guiGrants"] and status.get("directCapture") != "confirmed":
-        needed.append("click Allow when the VM asks to bypass the window picker")
+    # Refused means that macOS has just asked about the window picker. It asks once: the next boot records without it.
+    if not needed and "screen-capture" in recipe["guiGrants"] and status.get("directCapture") not in ("confirmed", "refused"):
+        needed.append("answer or close whatever macOS shows in the VM, so that it can record its screen once")
     if (not needed and recipe["desktop"]["mode"] == "books"
             and status.get("booksAccountMenu") not in ("sign-in-shown", "sign-out-shown")):
         needed.append("open Books in the VM")
