@@ -14,11 +14,12 @@ import time
 import uuid
 import zipfile
 
-from queuekeeper import isolated_wire as wire, offload_host as host
+from queuekeeper import isolated_wire as wire, offload_host as host, waiting
 from . import desktop_service
 
 GRANTS = {'automation': 'Automation', 'accessibility': 'Accessibility', 'screen-capture': 'Screen Recording'}
 MODES = ('ui', 'books', 'picker')
+ANSWER_LIMIT, RESTORE_LIMIT = 300, 120  # the most seconds one answer may take, however busy the Mac is
 PHRASE = 'The silver moon rises over the quiet lake'
 SERVICE_UNAVAILABLE = b'guest desktop: protected console service unavailable; run desktop-diagnostics'
 
@@ -99,7 +100,9 @@ class Desktop:
     def call(self, operation, **fields):
         request = self.request(operation, **fields)
         restoring = operation == 'restore'
-        timeout = 15 if restoring else min(30, self.deadline - time.monotonic())
+        # A busy Mac slows its VMs. Restoring may outlast the deadline, so it has a limit of its own.
+        timeout = (min(waiting.stretched(15), RESTORE_LIMIT) if restoring
+                   else min(waiting.stretched(30), ANSWER_LIMIT, self.deadline - time.monotonic()))
         if timeout <= 0: raise TimeoutError('guest desktop operation timed out')
         reply = exchange(self.guest, self.recipe, request, timeout, restoring)
         require(reply, **self.binding, operation=operation, challenge=request['challenge'])
@@ -184,8 +187,8 @@ request = json.load(sys.stdin)
 print(json.dumps(dict(challenge=request['challenge'], attempt=request['attempt'], uid=os.getuid())))
 """
         request = dict(self.work(script), challenge=os.urandom(16).hex(), attempt=self.binding['attempt'],
-                       timeout=10)
-        timeout = min(10, self.deadline - time.monotonic())
+                       timeout=waiting.stretched(10))
+        timeout = min(request['timeout'], self.deadline - time.monotonic())
         if timeout <= 0: raise TimeoutError('guest console launcher timed out')
         result = self.guest([self.recipe['runnerPath'], 'desktop-work-v1'], data=wire.pack(signed_request(self.recipe, request)),
                             timeout=timeout, interactive=True, restoring=False)

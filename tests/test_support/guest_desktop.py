@@ -30,7 +30,8 @@ class Login:
 
     def send(self, request, timeout, restoring):
         operation = request['operation']
-        assert restoring == (operation == 'restore') and 0 < timeout <= 30
+        assert restoring == (operation == 'restore')
+        assert 0 < timeout <= (gui.RESTORE_LIMIT if restoring else gui.ANSWER_LIMIT)
         self.calls.append(operation)
         bundle = self.recipe['desktop']['bundle']
         frame = len(self.calls)

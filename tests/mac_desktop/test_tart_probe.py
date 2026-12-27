@@ -6,8 +6,9 @@ import json
 import subprocess
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from queuekeeper import waiting
 from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_probe
 from test_support.environments import CONTRACT
 
@@ -65,6 +66,23 @@ def execute(guest, *, recipe=RECIPE):
         args, 0, guest(*args).encode(), b"")
     tart_attempt.TartAttempts.verify_guest(provider, {}, {"recipe": recipe},
                                            time.monotonic() + host_isolation.stretched(60))
+
+
+class Patience(unittest.TestCase):
+    def test_a_busy_mac_gives_each_answer_longer_but_never_past_the_deadline(self):
+        for factor, left, least, most in ((1, 1000, 10, 10), (30, 1000, 300, 300), (30, 50, 40, 50)):
+            allowed = []
+            provider = Mock()
+
+            def answer(attempt, record, args, *, timeout, **options):
+                allowed.append(timeout)
+                return subprocess.CompletedProcess(args, 0, Guest(AGREEING)(*args).encode(), b"")
+            provider.guest.side_effect = answer
+            with (self.subTest(factor=factor, left=left), patch.object(time, "monotonic", return_value=5000.0),
+                  patch.object(waiting, "stretch_reading", return_value={"factor": factor})):
+                tart_attempt.TartAttempts.verify_guest(provider, {}, {"recipe": RECIPE}, 5000.0 + left)
+                self.assertTrue(allowed)
+                self.assertTrue(all(least <= seconds <= most for seconds in allowed), allowed)
 
 
 class ProbeContract(unittest.TestCase):
