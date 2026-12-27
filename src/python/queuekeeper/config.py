@@ -407,6 +407,7 @@ def parse(source):
         if lane.get("exactTests") and "minimumTests" not in lane:
             raise ValueError(f"{name}.exactTests needs the lane's minimumTests, the count it makes exact")
     project_labels_given(value.get("labels", []), lanes)
+    toolchains_apart(value.get("toolchains", {}), lanes)
     merge_queue(value.get("queue", {}), lanes)
     lane_inputs_checked(value.get("queue", {}), lanes)
     release(value.get("release", {}), lanes, value.get("queue", {}))
@@ -1338,8 +1339,36 @@ def project_labels_given(project, lanes):
             lane["labels"] = list(dict.fromkeys([*project, *lane.get("labels", [])]))
 
 
+def toolchains_apart(declared, lanes):
+    """Move the labels that name a declared toolchain into each lane's "toolchains", which no project writes: a
+    Mac meets those by its fresh check, whatever its settings say, and the others by its settings
+    (vocaro/queuekeeper#706)."""
+    for lane in lanes.values():
+        # An isolated lane runs in a guest, whose tools no check of its Mac proves.
+        if not isinstance(lane, dict) or "isolation" in lane: continue
+        wanted = lane.get("labels", [])
+        tools = [label for label in wanted if label in declared]
+        if not tools: continue
+        lane["toolchains"] = tools
+        rest = [label for label in wanted if label not in declared]
+        if rest: lane["labels"] = rest
+        else: del lane["labels"]
+
+
+def asked_labels(lane):
+    """Every label lane itself asks for, as its project wrote them: those a Mac's settings meet, and its toolchains."""
+    return [*lane.get("labels", []), *lane.get("toolchains", [])]
+
+
+def needed_toolchains(lanes, name):
+    """The declared toolchains the lane name needs, as needed_labels gives its labels."""
+    lane = lanes.get(name, {})
+    members = [lanes.get(member, {}) for member in lane.get("parallel", [])]
+    return tuple(dict.fromkeys(label for each in [lane, *members] for label in each.get("toolchains", [])))
+
+
 def needed_labels(lanes, name):
-    """The labels the Mac that runs the lane name must have: its own and, for a group, which runs its lanes on one
+    """The labels the Mac that runs the lane name must have by its settings: its own and, for a group, which runs its lanes on one
     Mac, those of each of its lanes, each once, in the order first named."""
     lane = lanes.get(name, {})
     members = [lanes.get(member, {}) for member in lane.get("parallel", [])]

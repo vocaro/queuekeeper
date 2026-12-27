@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -184,13 +185,15 @@ class Toolchains(unittest.TestCase):
                    "labels": ["compiler"], "takes": {}}
         send = lambda host, kept: 0 if host == "third" else self.fail(f"sent to {host}")
         offered = remote.Offer("unit", "qk run unit", send, hosts=("first", "third"), labels=["compiler"])
-        offered.toolchain_check = lambda host: "missing tool" if host == "first" else None
+        judged = lambda wrong: SimpleNamespace(tools=["compiler"], refusal=lambda host, reading: remote.Unfit(
+            "missing tool") if host in wrong else None)
+        offered.eligible = judged(["first"])
         with patch.object(remote, "reachable"), patch.object(remote, "capacity_there", return_value=reading), \
                 patch.object(remote, "farm") as farm:
             farm.named.side_effect = lambda name: name
             self.assertEqual(offered.make(False), 0)
             self.assertIn("first", offered.unfit)
-            offered.toolchain_check = lambda host: None
+            offered.eligible = judged([])
             def send_again(host, kept):
                 if host == "first":
                     raise remote.ToolchainMisconfigured("drift", "repair")
@@ -198,32 +201,55 @@ class Toolchains(unittest.TestCase):
             offered.send = send_again
             self.assertEqual(offered.make(False), 0)
             self.assertIn("first", offered.unfit)
-            offered.toolchain_check = lambda host: "missing tool"
+            offered.eligible = judged(["first", "third"])
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(offered.make(False), remote.MISCONFIGURED)
 
-    def test_doctor_checks_only_labeled_macs_and_reports_actual_failure(self):
-        config = {"name": "Demo", "toolchains": declarations("/opt/demo")}
-        labels = {"labels": ["compiler"], "takes": {}}
-        ok = {"compiler": {"demo": {"verdict": "ok", "path": "/opt/demo/demo", "version": "2.1", "requires": "2.1 or newer"}}}
-        wrong = {"compiler": {"demo": {"verdict": "wrong version", "path": "/opt/demo/demo",
-                                        "version": "1.0", "requires": "2.1 or newer"}}}
-        with patch.object(remote.git_state, "git", side_effect=["a" * 40, json.dumps(config)] * 3), \
-                patch.object(remote.farm, "destinations", return_value=("second", "unlabeled")), \
+    def doctor(self, readings, *, check_only=False, excludes=None):
+        """toolchain_doctor's warnings with this Mac and `second`, whose checks give readings, by name."""
+        settings = {"name": "Demo", "toolchains": declarations("/opt/demo")}
+        reading = {"labels": [], "takes": {}, "excludes": excludes or {}}
+        with patch.object(remote.git_state, "git", side_effect=["a" * 40, json.dumps(settings)]), \
+                patch.object(remote.farm, "destinations", return_value=("second",)), \
                 patch.object(remote.farm, "named", side_effect=lambda host: host), \
-                patch.object(remote, "settings_here", return_value=labels), \
-                patch.object(remote, "capacity_there", side_effect=lambda host: labels if host == "second" else {"labels": [], "takes": {}}), \
-                patch.object(toolchains, "verify_each", return_value=ok), patch.object(toolchains, "keep"), \
-                patch.object(remote, "ask", side_effect=[ok, wrong, {}]) as ask, \
-                patch.object(toolchains, "recorded", return_value=ok):
-            self.assertEqual(remote.toolchain_doctor(Path("/project"), config), [])
-            warnings = remote.toolchain_doctor(Path("/project"), config)
-            self.assertEqual(len(warnings), 1)
-            self.assertIn("second: compiler: demo: wrong version /opt/demo/demo (1.0, requires 2.1 or newer)", warnings[0])
-            self.assertIn("qk remote setup --check", warnings[0])
-            self.assertTrue(remote.toolchain_doctor(Path("/project"), config, check_only=True))
-            self.assertTrue(ask.call_args.args[1]["recorded"])
-            self.assertEqual(ask.call_count, 3)
+                patch.object(remote, "settings_here", return_value=reading), \
+                patch.object(remote, "capacity_there", return_value=reading), \
+                patch.object(toolchains, "verify_each", return_value=readings[0]) as fresh, \
+                patch.object(toolchains, "keep"), patch.object(toolchains, "recorded", return_value=readings[0]), \
+                patch.object(remote, "ask", return_value=readings[1]) as ask:
+            warnings = remote.toolchain_doctor(Path("/project"), settings, check_only=check_only)
+        if check_only: fresh.assert_not_called()
+        if ask.called: self.assertEqual(ask.call_args.args[1]["recorded"], check_only)
+        return warnings
+
+    def test_doctor_warns_of_a_toolchain_no_mac_passes_and_of_versions_that_differ(self):
+        reading = lambda version, verdict="ok": {"compiler": {"demo": {
+            "verdict": verdict, "path": "/opt/demo/demo", "version": version, "requires": "2.1 or newer"}}}
+        wrong = reading("1.0", "wrong version")
+        for check_only in (False, True):
+            with self.subTest(check_only=check_only):
+                self.assertEqual(self.doctor([reading("2.1"), reading("2.1")], check_only=check_only), [])
+                # Work goes where the check passes, so one Mac that fails is no fault.
+                self.assertEqual(self.doctor([reading("2.1"), wrong], check_only=check_only), [])
+                [none] = self.doctor([wrong, wrong], check_only=check_only)
+                self.assertIn("no Mac passes the check of the toolchain compiler", none)
+                self.assertIn("second: compiler: demo: wrong version /opt/demo/demo (1.0, requires 2.1 or newer)", none)
+                [differs] = self.doctor([reading("2.1"), reading("2.4")], check_only=check_only)
+                self.assertIn("compiler: demo differs between the Macs that pass its check (this Mac 2.1, second 2.4)", differs)
+        [excluded] = self.doctor([reading("2.1"), reading("2.1")], excludes={"toolchains": {"compiler": "kept free"}})
+        self.assertIn("exclude the toolchain compiler: kept free", excluded)
+
+    def test_a_declared_label_becomes_a_toolchain_and_others_stay_labels(self):
+        source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations("/opt/demo"), "labels": ["compiler"],
+                  "lanes": {"unit": {"command": ["true"], "labels": ["unity-license"]}, "all": {"parallel": ["unit"]}}}
+        lanes = config.parse(json.dumps(source))["lanes"]
+        for name in ("unit", "all"):
+            self.assertEqual(config.needed_labels(lanes, name), ("unity-license",))
+            self.assertEqual(config.needed_toolchains(lanes, name), ("compiler",))
+        del source["toolchains"]
+        lanes = config.parse(json.dumps(source))["lanes"]
+        self.assertEqual((config.needed_labels(lanes, "unit"), config.needed_toolchains(lanes, "unit")),
+                         (("compiler", "unity-license"), ()))
 
     def test_incomplete_and_malformed_readings_are_unverified(self):
         config = {"name": "Demo", "toolchains": declarations("/opt/demo")}
@@ -243,7 +269,7 @@ class Toolchains(unittest.TestCase):
 
     def test_dispatch_checks_group_and_raw_requirements_before_snapshot(self):
         config = {"name": "Demo", "toolchains": declarations("/opt/demo"), "lanes": {
-            "group": {"parallel": ["part"]}, "part": {"labels": ["compiler"]}}}
+            "group": {"parallel": ["part"]}, "part": {"toolchains": ["compiler"]}}}
         with patch.object(remote, "toolchain_refusal", return_value="missing tool") as check, \
                 patch.object(remote, "snapshot", side_effect=AssertionError("dispatch started")):
             for work, lane in [(["run", "group"], "group"), (["admit", "--label", "compiler", "--", "true"], None)]:

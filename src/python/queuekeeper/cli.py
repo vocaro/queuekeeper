@@ -21,8 +21,8 @@ import traceback
 
 from . import command_list, lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     plugin_approval, direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
-from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
-    source_identity, lane_devices, unrun_carry_checks, project_checkout, \
+from .config import asked_labels, lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
+    source_identity, lane_devices, needed_toolchains, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
 from . import isolated_execution, isolation, packaged, parameters, views, visibility, toolchains, worktree_links
@@ -1467,8 +1467,19 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
     declined = remote.here_unfit(exclusive=args.exclusive, model=args.model) \
         if (args.exclusive or args.model) and not inherited and not os.environ.get(remote.DISPATCHER) \
         and not os.environ.get(SELF_LANE) else None
-    # Labels are an explicit requirement even inside an inherited admission or a received dispatch.
-    missing = remote.here_unfit(labels=labels) if labels else None
+    # Labels are an explicit requirement even inside an inherited admission or a received dispatch. One that names a
+    # declared toolchain is met by a check of its tools, which work that stays here gets as it starts.
+    settled = [label for label in labels if label not in config.get("toolchains", {})]
+    missing = remote.here_unfit(labels=settled) if settled else None
+    if missing is None and not inherited and not os.environ.get(remote.DISPATCHER):
+        judged = remote.judged_lane(config)
+        eligible, settings = remote.Eligibility(root, config, lane=judged, labels=labels), remote.settings_here()
+        if isinstance(settings, dict):
+            # A rerun of a lane's failed test that stays here counts only on a Mac that may take the lane.
+            asks = reason is None or judged is not None
+            why = None if asks else eligible.excluded(settings)
+            missing = f"this Mac: {why}" if why else eligible.refusal(None, settings) if asks else None
+        elif eligible.tools: missing = settings
     if reason is not None and missing is not None:
         print(f"queuekeeper: the command not run: it runs on this Mac ({reason}), and {missing}",
               file=sys.stderr, flush=True)
@@ -1691,7 +1702,12 @@ def lane_placement(root, config, words):
     try: found = lane_coverage.placement(root, config, words)
     except (OSError, ValueError, subprocess.SubprocessError): return [], None
     project = tuple(config.get("labels", []))
-    named = lambda labels: ", ".join(f"`{label}`" for label in labels)
+    def mac_with(labels):
+        """What the Mac needs for labels: a check meets those that name a declared toolchain, and settings the others."""
+        tools = [f"`{label}`" for label in labels if label in config.get("toolchains", {})]
+        others = [f"`{label}`" for label in labels if label not in config.get("toolchains", {})]
+        return "a Mac " + " and ".join([*([f"labeled {', '.join(others)}"] if others else []),
+                                        *([f"that passes the check of {', '.join(tools)}"] if tools else [])])
     lines = [f"placed for the project's labels: {', '.join(project)}"] if project else []
     options = remote.command_label_arguments(project)
     if found is not None:
@@ -1699,13 +1715,13 @@ def lane_placement(root, config, words):
         extra = tuple(label for label in found.labels if label not in project)
         parts = [f"the `{name}` lane, which {found.lanes[name]}, runs here ({reason})" for name, reason in found.here.items()]
         if not parts:
-            parts = [f"the `{name}` lane, which {what}, needs a Mac labeled {named(lane_labels)}"
+            parts = [f"the `{name}` lane, which {what}, needs {mac_with(lane_labels)}"
                      for name, what in found.lanes.items()
-                     for lane_labels in [[label for label in config["lanes"][name].get("labels", []) if label not in project]]
+                     for lane_labels in [[label for label in asked_labels(config["lanes"][name]) if label not in project]]
                      if lane_labels]
         if parts:
             line = ("stays here: " if found.here else "placed for its lanes: ") + "; ".join(parts)
-            if found.here and extra: line += f"; it needs a Mac labeled {named(extra)}"
+            if found.here and extra: line += f"; it needs {mac_with(extra)}"
             if found.disagree:
                 line += (f". The lanes {', '.join(f'`{name}`' for name in found.disagree)} ask for less: the strictest "
                          "placement is taken")
@@ -2381,6 +2397,7 @@ def whole_parser():
 
 def perform(argv, report, *, start_project=None):
     """Run the command argv names. A command that selects lanes defers project startup until it checks isolation."""
+    queue_gate = False  # whether this is a merge queue's run of a gate lane, once that is read
     if start_project is None: visibility.load()
     parser, commands = whole_parser() if start_project is None else command_parser(False)
     # Everything after the first -- belongs to the command. Python 3.9's argparse rejects options
@@ -2746,8 +2763,11 @@ def perform(argv, report, *, start_project=None):
             if lane.get("foreground") and not second and beside is None:
                 if args.lane != PROVISION and (args.offload_only or args.offload_wait or not (args.here or lane.get("here"))):
                     if unsent: raise ValueError(f"{args.lane} not run: it runs on another Mac, and {unsent}")
-                    return remote.foreground_lane(root, config, args.lane, extra, args.expect,
-                                                  exclude=exclude, queue_gate=queue_gate)
+                    try:
+                        return remote.foreground_lane(root, config, args.lane, extra, args.expect,
+                                                      exclude=exclude, queue_gate=queue_gate)
+                    except remote.Declined as error:
+                        return declined_everywhere(args.lane, str(error))
                 plugins.FOREGROUND.require_foreground()
             group = report.group = lane.get("parallel")
             if group is not None and args.expect:
@@ -2772,6 +2792,14 @@ def perform(argv, report, *, start_project=None):
                 # Not by foreground work, which this Mac runs only as its foreground allows, above.
                 declined = remote.here_unfit(bool(lane.get("wholeHost")), admission_of(lane) == "exclusive",
                                              **{**requirements, "foreground": False})
+                settings = remote.settings_here()
+                if declined is None and isinstance(settings, dict):
+                    eligible = remote.Eligibility(root, config, lane=args.lane)
+                    # What stays here checks its tools as it starts, so only the owner's exclusion keeps it out.
+                    stays_here = (args.here and queue_context != remote.QUEUE_GATE_RETRY_HERE or args.serial
+                                  or reason is not None)
+                    why = eligible.excluded(settings) if stays_here else None
+                    declined = f"this Mac: {why}" if why else None if stays_here else eligible.refusal(None, settings)
             elif requirements["labels"] and (inherited or os.environ.get(remote.CHECK_LANE_LABELS)):
                 # The enclosing admission or placement cannot stand in for this lane's explicit labels.
                 if missing := remote.here_unfit(labels=requirements["labels"]):
@@ -3191,7 +3219,8 @@ def perform(argv, report, *, start_project=None):
                             lane_watches.extend(plugins.lane_watches(
                                 [config["lanes"][name] for name in (group or [args.lane])], receipt))
                             if lane_watches: screen_watch = Watches([screen_watch] * (screen_watch is not None) + lane_watches)
-                            if message := declared_toolchains(stack, root, config, requirements["labels"], receipt,
+                            if message := declared_toolchains(stack, root, config,
+                                                               needed_toolchains(config["lanes"], args.lane), receipt,
                                                                lane_tree=tree):
                                 print(f"queuekeeper: {args.lane} not run: {message}", file=sys.stderr, flush=True)
                                 status = record_toolchain_refusal(directory, receipt, message)
@@ -3354,6 +3383,10 @@ def perform(argv, report, *, start_project=None):
         return lane_results.UNMEASURED
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
+        if args.action == "run" and isinstance(error, remote.Unavailable):
+            # The only Mac that could take the lane is busy, away, or refuses it, which says nothing of the commit.
+            if queue_gate and isinstance(error, remote.NoLocalNetwork): return remote.LOST_ACCESS
+            return remote.MISCONFIGURED if isinstance(error, remote.Misconfigured) else BUSY
         # A lane that could not write its log, its receipt or its record ran out of disk space: the host's fault, not
         # the commits' (vocaro/queuekeeper#162). On 2026-11-15 a spelling lane whose log could not be written was sent
         # back to its session as a failure of its own.

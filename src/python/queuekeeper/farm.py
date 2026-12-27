@@ -321,6 +321,13 @@ def mark_foreground(name, on=True, *, mark):
     return mac, found
 
 
+def exclude(name, kind, what, reason, *, write):
+    """Keep the work of the project, toolchain or lane what (kind, of offload_host.EXCLUDES) off the Mac name for reason, or
+    with None let it go there again, in that Mac's own settings, through write (remote.exclude)."""
+    mac = None if name.lower() in THIS_MAC else find(name)
+    return mac, write(mac and mac["ssh"], kind, what, reason)
+
+
 def remove(name, *, running=lambda ssh: []):
     """Take the Mac out of the farm for good: nothing is offered to it and nothing reports it from then on. What
     earlier runs recorded of it stays. running(ssh) names the runs this Mac still has there, and while it names
@@ -567,6 +574,16 @@ def main(argv):
                                     "written into that Mac's own settings")
     marking.add_argument("name", help="a Mac of the farm, or `here` for the Mac this runs on")
     marking.add_argument("--off", action="store_true")
+    keeping_off = operations.add_parser("exclude", help="keep the work of a project, work that needs a declared "
+                                        "toolchain, or one lane, off a Mac, or with --off let it go there again: a setting of "
+                                        "that Mac's own, which wins over any check")
+    keeping_off.add_argument("name", help="a Mac of the farm, or `here` for the Mac this runs on")
+    named_work = keeping_off.add_mutually_exclusive_group(required=True)
+    named_work.add_argument("--project", metavar="PROJECT")
+    named_work.add_argument("--toolchain", metavar="LABEL")
+    named_work.add_argument("--lane", metavar="PROJECT/LANE")
+    keeping_off.add_argument("--reason", help="why, which placement shows")
+    keeping_off.add_argument("--off", action="store_true")
     keeping = operations.add_parser("device-record", help="say which Mac's device record keeps physical-device "
                                     "reservations, or with a name make that Mac the keeper")
     keeping.add_argument("name", nargs="?", help="a Mac of the farm, or `here` for the Mac this runs on (the "
@@ -636,6 +653,15 @@ def main(argv):
             taken = [named(ssh) for ssh in remote.foreground_hosts()]
             if offload_host.mac_settings()["takes"]["foreground"]: taken.append("this Mac")
             print(f"Foreground lanes now go to: {', '.join(taken) or 'no Mac'}")
+        elif args.operation == "exclude":
+            if bool(args.reason and args.reason.strip()) == args.off:
+                raise ValueError("--off takes no --reason" if args.off else "Give --reason, which placement shows")
+            if args.lane is not None and not all(args.lane.partition("/")): raise ValueError("--lane takes PROJECT/LANE")
+            kind, what = next((kind, name) for kind, name in (
+                ("projects", args.project), ("toolchains", args.toolchain), ("lanes", args.lane)) if name)
+            mac, found = exclude(args.name, kind, what, None if args.off else args.reason.strip(), write=remote.exclude)
+            print(f"{mac['name'] if mac else 'This Mac'} {'takes' if args.off else 'takes no'} work of the "
+                  f"{offload_host.EXCLUDES[kind]} {what}{' again' if args.off else ''}, by its settings ({found.get('file')})")
         elif args.operation == "device-record":
             mac = keep_device_record(args.name, holds=held_here)
             print(keeper_line())

@@ -76,7 +76,7 @@ import zlib
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
 from . import count_history, toolchains, toolchain_plan, toolchain_safety, worktree_links
 from . import placement
-from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
+from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, needed_toolchains, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
 from .resources import BUSY, FREE_WAIT
 # The decisions placement makes, under the names callers and tests have always used here.
@@ -213,6 +213,8 @@ RENAMED = {}
 DISPATCHER = offload_host.DISPATCHER
 # An automatically placed lane checks its explicit labels again when it reaches the receiving Mac.
 CHECK_LANE_LABELS = "QUEUEKEEPER_CHECK_LANE_LABELS"
+# The lane whose failed test a merge queue's rerun judges, which then runs only on a Mac that may take that lane.
+JUDGED_LANE = "QUEUEKEEPER_JUDGED_LANE"
 # Seconds `qk doctor` waits for another Mac to report its Xcodes and runtimes.
 SURVEY_TIMEOUT = 180
 # Seconds `qk doctor` waits for the census of another Mac's leftover processes.
@@ -2913,7 +2915,46 @@ def timing_marks(root, config):
         return {}
 
 
-def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, independent=False):
+def judged_lane(config):
+    """The lane whose failed test this command reruns for the merge queue (JUDGED_LANE), or None."""
+    lane = os.environ.get(JUDGED_LANE)
+    return lane if lane in config.get("lanes", {}) else None
+
+
+class Eligibility:
+    """Whether a Mac may take a lane, or a command with labels, by what its settings' labels do not say: its owner's
+    exclusions, and a fresh check of the declared toolchains the work needs (vocaro/queuekeeper#706). With both, it is a
+    rerun of the lane's failed test, which goes only where the lane may."""
+    def __init__(self, root, config, *, lane=None, labels=()):
+        lanes = config.get("lanes", {})
+        self.config, self.project = config, git_state.project_name(root, config)
+        self.lanes = [lane, *lanes.get(lane, {}).get("parallel", [])] if lane else []
+        self.tools = toolchains.required(config, dict.fromkeys(
+            [*(needed_toolchains(lanes, lane) if lane else ()), *labels]))
+
+    def excluded(self, reading):
+        """Why the owner of the Mac read as reading keeps the work off it, or None."""
+        return offload_host.excluded(reading, self.project, self.tools, self.lanes)
+
+    def refusal(self, host, reading, *, recorded=False, revision=None):
+        """Why the Mac read as reading does not take the work, as an Unfit, or None."""
+        if why := self.excluded(reading): return Unfit(f"{farm.named(host) if host else HERE}: {why}")
+        failure = toolchain_refusal(host, self.config, self.tools, revision=revision, recorded=recorded)
+        return Unfit(failure) if failure else None
+
+    def known(self, host, reading):
+        """refusal by the Mac's last check, which runs nothing there. None too where no check was kept: placement's
+        fresh check then decides."""
+        if why := self.excluded(reading): return Unfit(f"{farm.named(host) if host else HERE}: {why}")
+        failure = toolchain_refusal(host, self.config, self.tools, recorded=True)
+        return None if failure is None or isinstance(failure, Unchecked) else Unfit(failure)
+
+
+class Unchecked(str):
+    """A toolchain_refusal without a whole check behind it, which says nothing of the Mac's tools."""
+
+
+def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, independent=False, found=None):
     declarations = toolchains.required(config, labels)
     if not declarations:
         return None
@@ -2930,17 +2971,21 @@ def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, in
                       toolchains.verify(declarations, toolchains.environment(declarations, os.environ)))
             toolchains.keep(config["name"], revision, checks, declarations=declarations)
     except (Unavailable, OSError, ValueError) as error:
-        return f"{mac}: toolchain check unavailable: {error}"
+        return Unchecked(f"{mac}: toolchain check unavailable: {error}")
     if not toolchains.complete(declarations, checks):
-        return f"{mac}: toolchains {', '.join(declarations)} unverified; run `qk remote setup --check` on the Mac"
+        return Unchecked(f"{mac}: toolchains {', '.join(declarations)} unverified; run `qk remote setup --check` on the Mac")
     if toolchains.passed(checks):
+        if found is not None: found.update(checks)
         return None
     return f"{mac}: {'; '.join(toolchains.lines(checks))}; verify with `qk remote setup --check`"
 
 
 def toolchain_doctor(root, config, *, check_only=False):
-    """Check only landed declarations; inspection-only mode reads advisory evidence."""
-    if not config.get("toolchains"):
+    """What `qk doctor` says of the declared toolchains, checking only landed declarations; inspection-only mode reads
+    advisory evidence. A Mac that fails a check is no fault while another passes it, since work goes there. What is:
+    a toolchain no Mac passes, and a tool whose version differs between the Macs that pass (vocaro/queuekeeper#706)."""
+    declared = config.get("toolchains")
+    if not declared:
         return []
     revision = git_state.git(root, "rev-parse", "--verify", "origin/main^{commit}")
     source = git_state.git(root, "show", f"{revision}:queuekeeper.json") if revision else None
@@ -2949,20 +2994,39 @@ def toolchain_doctor(root, config, *, check_only=False):
     except ValueError:
         landed = {}
     # Never execute newly introduced verification argv merely because doctor inspected a branch.
-    recorded = check_only or not isinstance(landed, dict) or landed.get("toolchains") != config.get("toolchains")
-    warnings = []
+    recorded = check_only or not isinstance(landed, dict) or landed.get("toolchains") != declared
+    warnings, failures, versions, passing = [], {}, {}, {}
+    project = git_state.project_name(root, config)
     for host in (None, *farm.destinations()):
+        mac = farm.named(host) if host else HERE
         try:
             reading = capacity_there(host) if host else settings_here()
         except Unavailable as error:
-            warnings.append(f"{host}: declared toolchains unverified: {error}")
+            reading = str(error)
+        if (why := settings_reading(reading)) is not None:
+            warnings.append(f"{mac}: declared toolchains unverified: {why}")
             continue
-        if settings_reading(reading) is not None:
-            warnings.append(f"{host or HERE}: declared toolchains unverified: {settings_reading(reading)}")
-            continue
-        labels = [label for label in reading["labels"] if isinstance(label, str) and label in config["toolchains"]]
-        if reason := toolchain_refusal(host, config, labels, revision=revision, recorded=recorded, independent=True):
-            warnings.append(reason)
+        for label in declared:
+            if why := offload_host.excluded(reading, project, [label]):
+                failures.setdefault(label, []).append(f"{mac}: {why}")
+                continue
+            found = {}
+            if reason := toolchain_refusal(host, config, [label], revision=revision, recorded=recorded, independent=True,
+                                           found=found):
+                failures.setdefault(label, []).append(reason)
+                continue
+            passing.setdefault(label, []).append(mac)
+            for tool, result in found.get(label, {}).items():
+                if result.get("version"): versions.setdefault((label, tool), {})[mac] = result["version"]
+    for label in declared:
+        if label not in passing:
+            warnings.append(f"no Mac passes the check of the toolchain {label}, so the work that needs it cannot run: "
+                            + ("; ".join(failures.get(label, [])) or "none could be read"))
+    for (label, tool), found in versions.items():
+        if len(set(found.values())) > 1:
+            warnings.append(f"{label}: {tool} differs between the Macs that pass its check ("
+                            + ", ".join(f"{mac} {version}" for mac, version in found.items())
+                            + "), so a lane's result may depend on the Mac; set verify.version, or update the older one")
     return warnings
 
 
@@ -3005,7 +3069,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         raise Misconfigured(f"{lane} requires isolation", "no isolation executor is available")
     from . import lane_timing
     options = work[:work.index("--")] if "--" in work else work
-    labels = (needed_labels(config.get("lanes", {}), lane) if lane is not None else
+    labels = (needed_toolchains(config.get("lanes", {}), lane) if lane is not None else
               [word for flag, word in zip(options, options[1:]) if flag == "--label"])
     declared = toolchains.required(config, labels)
     if declared and (reason := toolchain_refusal(host, config, labels)):
@@ -3484,6 +3548,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
               f"{local.get('macOS')} ({local.get('build')}): the result qualifies that Mac's platform",
               file=sys.stderr, flush=True)
     if result.get("stage") == "provision" and status and not result["stopped"]:
+        # A lane that got no admission says nothing of that Mac's tools.
+        if status == BUSY:
+            raise Busy(f"{called(host)} is busy: the provision lane got no admission there, so {name} did not run; its log is "
+                       f"{own / 'run.log'}")
         raise Misconfigured(f"{host} {UNPROVISIONED}: the provision lane exited {status} in "
                             f"{result.get('checkout')}, so {name} did not run there; its log is {own / 'run.log'}",
                             f"give {host} what provisioning needs, which that log names, such as a tool "
@@ -3664,10 +3732,10 @@ def main(root, config, args):
     refused = exclusive_refusal(config, command) if args.exclusive else None
     if refused: raise ValueError(f"qk remote admit --exclusive refused: {refused}")
     labels = command_labels(args)
-    if labels:
+    if undeclared := [label for label in labels if label not in config.get("toolchains", {})]:
         # Check before preparing a checkout or running its provision lane. The receiving admit checks again.
         try:
-            missing = unfit(capacity_there(host), called(host), labels=labels)
+            missing = unfit(capacity_there(host), called(host), labels=undeclared)
         except Unavailable as error:
             missing = f"cannot verify required host labels on {called(host)}: {error}"
         if missing is not None:
@@ -3741,7 +3809,8 @@ def _foreground_lane(root, config, lane, arguments, expect, *, exclude, queue_ga
         raise ValueError(f"{lane} takes a Mac's screen, and {none}. This Mac's foreground needs a "
                          "window the owner agrees first, then "
                          f"`qk run --here {lane}`")
-    host = waiting_host(hosts)
+    host = waiting_host(hosts, config["lanes"][lane], needed_labels(config["lanes"], lane),
+                        Eligibility(root, config, lane=lane))
     print(f"queuekeeper: {lane} takes a Mac's screen, so it runs on {called(host)}, under its foreground",
           file=sys.stderr, flush=True)
     work = ["run", "--here", *(["--expect", str(expect)] if expect else []), lane,
@@ -3831,6 +3900,17 @@ def mark_foreground(host, on=True):
     return found
 
 
+def exclude(host, kind, name, reason):
+    """Have the settings of the Mac at host, or of this one with None, keep the work of the project, toolchain or lane
+    name off it for reason, or with None take it again (offload_host.exclude)."""
+    if host is None: return {"mac": offload_host.mac_name(), **offload_host.exclude(kind, name, reason)}
+    found = ask(host, {"exclude": {"kind": kind, "name": name, "reason": reason}}, timeout=CENSUS_TIMEOUT)
+    if not isinstance(found, dict) or found.get("error") or not isinstance(found.get("excludes"), dict):
+        why = found.get("error") if isinstance(found, dict) else None
+        raise ValueError(f"{called(host)}'s settings were not changed: {why or 'it gave no answer this toolkit reads'}")
+    return found
+
+
 def farm_mac(host):
     """What a record keeps of the farm's Mac at host beside its SSH destination: its name in the farm (farmMac) and
     its hardware UUID (macId), which stays the Mac's own when the owner renames it; nothing for a destination the
@@ -3846,11 +3926,11 @@ def called(host):
     return farm.named(host)
 
 
-def waiting_host(hosts, lane=None, labels=()):
+def waiting_host(hosts, lane=None, labels=(), eligible=None):
     """The one of hosts, Macs of the farm, that work which runs on no other Mac goes to and waits on: the first with
     spare capacity for lane, a lane's settings, when there are several and one has; else the first that can be
     reached; else the first, whose failure says why. A Mac whose settings decline the lane, by its kind or by
-    labels, the labels it needs (unfit), is none to wait on: when every Mac reached declines it, Declined says why
+    labels, the labels it needs (unfit), or by eligible, its Eligibility, is none to wait on: when every Mac reached declines it, Declined says why
     each does."""
     if lane and "isolation" in lane:
         settings = {**lane, "labels": list(set([*lane.get("labels", []), *labels]))}
@@ -3858,7 +3938,7 @@ def waiting_host(hosts, lane=None, labels=()):
         if placed.ready: return placed.ready[0][2]["ssh"]
         if placed.waiting: return placed.waiting[0]
         raise Declined(placed.words())
-    if len(hosts) == 1 and (lane is None or not (lane.get("wholeHost") or lane.get("resource") == "exclusive"
+    if len(hosts) == 1 and eligible is None and (lane is None or not (lane.get("wholeHost") or lane.get("resource") == "exclusive"
                                                  or lane.get("model") or lane.get("foreground") or labels)):
         return hosts[0]
     def judged_macs():
@@ -3867,9 +3947,13 @@ def waiting_host(hosts, lane=None, labels=()):
                 reachable(host)
                 # Work that asks nothing of the Mac waits on the first it reaches.
                 if lane is None: reason = "reached"
-                else: reason = spare(capacity_there(host), farm.named(host), bool(lane.get("wholeHost")),
-                                     lane.get("resource") == "exclusive", model=bool(lane.get("model")), labels=labels,
-                                     foreground=bool(lane.get("foreground")), width=lane_width(lane) or 0)
+                else:
+                    reading = capacity_there(host)
+                    reason = spare(reading, farm.named(host), bool(lane.get("wholeHost")),
+                                   lane.get("resource") == "exclusive", model=bool(lane.get("model")), labels=labels,
+                                   foreground=bool(lane.get("foreground")), width=lane_width(lane) or 0)
+                    if eligible is not None and not isinstance(reason, Unfit):
+                        reason = eligible.refusal(host, reading) or reason
             except Unavailable:
                 continue
             yield host, reason
@@ -3894,7 +3978,7 @@ def there_lane(root, config, lane, arguments, expect, why, hosts=None, *, queue_
         if not usable: raise Paused(f"it runs only on another Mac of the farm ({why}), and {said}")
         try:
             host = waiting_host(usable, config.get("lanes", {}).get(lane, {}),
-                                needed_labels(config.get("lanes", {}), lane))
+                                needed_labels(config.get("lanes", {}), lane), Eligibility(root, config, lane=lane))
         except Declined as error:
             raise Declined(f"it runs only on another Mac of the farm ({why}), and {'; '.join(filter(None, [str(error), said]))}"
                            ) from None
@@ -3922,7 +4006,7 @@ def offering_here(here, send):
     try:
         return send()
     except Unreachable as away:
-        raise Unreachable(away.problem, f"{away.fix}; or ask the owner for a window on this Mac's foreground, "
+        raise type(away)(away.problem, f"{away.fix}; or ask the owner for a window on this Mac's foreground, "
                                         "saying what would run there and for how long, since foreground work never "
                                         "moves to this Mac without one, and within it reserve mac-foreground and run "
                                         f"`{here}`") from None
@@ -4273,8 +4357,7 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
                     exclude=exclude if queue_gate else None, hosts=hosts, **lane_needs(config.get("lanes", {}), lane))
     # A lane that may take a place on another Mac names the project whose checkouts go with it (places_for).
     if offered.whole_host or offered.width: offered.checkout_root = root
-    if toolchains.required(config, offered.labels):
-        offered.toolchain_check = lambda host: toolchain_refusal(host, config, offered.labels)
+    offered.eligible = Eligibility(root, config, lane=lane)
     return offered
 
 
@@ -4506,9 +4589,9 @@ def first_command(root, config, command, kind, *, labels=()):
                       file=sys.stderr, flush=True)
         return applied
     offered = Offer("the command", "`qk admit --here`", send, refused, exclusive="--exclusive" in kind,
-                    model="--model" in kind, labels=labels)
-    if toolchains.required(config, labels):
-        offered.toolchain_check = lambda host: toolchain_refusal(host, config, labels)
+                    model="--model" in kind,
+                    labels=[label for label in labels if label not in config.get("toolchains", {})])
+    offered.eligible = Eligibility(root, config, lane=judged_lane(config), labels=labels)
     offered.make()
     return offered
 
@@ -4568,7 +4651,8 @@ class Offer:
         self.place = None
         # The work's label in this Mac's admission, set with its place: what its places on other Macs are called.
         self.label = None
-        self.toolchain_check = None
+        # What else keeps a Mac from the work (Eligibility), set by whoever knows the project.
+        self.eligible = None
 
     @property
     def sent(self):
@@ -4631,7 +4715,7 @@ class Offer:
         Every Mac is for work: a session uses one with
         capacity and never asks the owner which. A Mac whose configuration stops the work
         stops it (Misconfigured), and so does this process's loss of the local network. An offer that never runs here,
-        to a farm of one Mac, reads no capacity."""
+        to a farm of one Mac, asks that Mac for its owner's exclusions alone, and lets it judge its own room."""
         if self.environment is not None:
             raise Misconfigured(f"{self.name} requires isolation", "no isolation executor is available")
         if self.refused is not None: raise Unavailable(self.refused)
@@ -4666,14 +4750,16 @@ class Offer:
                     if not reached and self.away is not None and self.busy is not None:
                         lane_wait.waiting(lane_wait.OVERFLOW, self.busy)
                     reached = True
-                    if not (self.choosing or self.several() or skip_busy or self.toolchain_check): return self.offer(host)
+                    compared = self.choosing or self.several() or skip_busy or self.eligible and self.eligible.tools
+                    if not (compared or self.eligible): return self.offer(host)
                     kept = self.sents.get(host, {})
                     reading = capacity_there(host, **({"started": kept["requestStarted"]} if "requestStarted" in kept else {}))
+                    # The one Mac to ask says itself whether it has room. Its owner's exclusions only this Mac reads.
+                    if not compared and not self.eligible.excluded(reading): return self.offer(host)
                     self.slots_there[host] = reading.get("slotsMax")
                     reason = self.room(reading, self.called(host))
-                    if self.toolchain_check and not isinstance(reason, Unfit):
-                        failure = self.toolchain_check(host)
-                        if failure: reason = Unfit(failure)
+                    if self.eligible and not isinstance(reason, Unfit):
+                        reason = self.eligible.refusal(host, reading) or reason
                     ranking.judge(reason, reading, order, host, self.called(host))
                     # It does not take the work, by its settings: no wait there would end.
                     if isinstance(reason, Unfit): self.unfit[host] = reason
@@ -4690,9 +4776,8 @@ class Offer:
                                                 before=self.started)
                 here = (f"this Mac's capacity cannot be read: {reading['error']}" if reading.get("error")
                         else self.room(reading, HERE))
-                if self.toolchain_check and not isinstance(here, Unfit):
-                    failure = self.toolchain_check(None)
-                    if failure: here = Unfit(failure)
+                if self.eligible and not isinstance(here, Unfit):
+                    here = self.eligible.refusal(None, reading) or here
                 ranking.here(here, reading, len(self.hosts), HERE)
             if self.hosts and not self.choosing and all(host in resting for host in self.hosts):
                 raise Paused(f"no other Mac can take it: {'; '.join(said)}")
@@ -5652,7 +5737,7 @@ def settings_here():
     try: found = offload_host.mac_settings()
     except ValueError as error: return str(error)
     return {"takes": found["takes"], "takesSet": found["set"], "labels": found["labels"], "settingsFile": found["file"],
-            "settingsIgnored": found["ignored"]}
+            "excludes": found["excludes"], "settingsIgnored": found["ignored"]}
 
 
 def read_macs(hosts, read_there, limit, *, name=farm.named):
@@ -5760,7 +5845,7 @@ def spare(reading, mac, *needs, **fits):
     return placement.spare(reading, mac, *needs, candidate=environment_candidate, **fits)
 
 
-def retry_macs(hosts, lanes, lane, screen=False, *, vm_placement="either"):
+def retry_macs(hosts, lanes, lane, screen=False, *, vm_placement="either", eligible=None):
     """([each Mac, one of the farm's by its SSH destination and this Mac as None], why them, to follow "next on")
     that a run of lanes' lane, about to start, could use, by each Mac's capacity now as Offer.attempt reads it: the
     merge queue's settle wait before a retry reads these. hosts are the farm's Macs the lane
@@ -5768,7 +5853,7 @@ def retry_macs(hosts, lanes, lane, screen=False, *, vm_placement="either"):
     Macs with spare capacity for the lane, this Mac among them, the one with the most headroom against its own CPU
     limit (headroom), and whichever admits the lane first when none has, so then each could take it. Even a Mac's spare capacity is only its reading, and it can
     still decline the offer: then another takes the run. screen says the lane needs an unlocked screen, for this run
-    if not by its configuration."""
+    if not by its configuration. eligible is its Eligibility, whose last checks say which Macs cannot take it."""
     settings = lanes[lane]
     if "isolation" in settings:
         placed = isolated_placement(lanes, lane, hosts=(hosts,) if isinstance(hosts, str) else hosts, screen=screen, vm_placement=vm_placement)
@@ -5783,11 +5868,13 @@ def retry_macs(hosts, lanes, lane, screen=False, *, vm_placement="either"):
         except Unavailable as away:
             ranking.said.append(f"{name}'s capacity cannot be read: {getattr(away, 'problem', away)}")
             continue
-        ranking.judge(spare(reading, name, *needs, **fits), reading, order, host, name)
+        reason = spare(reading, name, *needs, **fits)
+        ranking.judge(eligible and eligible.known(host, reading) or reason, reading, order, host, name)
     if not ranking.full and not ranking.roomy: return [None], f"this Mac, since {'; '.join(ranking.said) or NO_MAC}"
     reading = offload_host.capacity()
     here = (f"this Mac's capacity cannot be read: {reading['error']}" if reading.get("error")
             else spare(reading, HERE, *needs, **fits))
+    if eligible and not isinstance(here, Unfit): here = eligible.known(None, reading) or here
     ranking.here(here, reading, len(hosts), HERE)
     return placement.retry_choice(lane, ranking, here)
 

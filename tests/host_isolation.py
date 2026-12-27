@@ -137,7 +137,7 @@ os.environ.pop("NONINTERACTIVE", None)
 os.environ.pop(resources.TOKEN, None)
 # A suite another Mac runs for a dispatch, as the toolkit's gate is, inherits the dispatch's variables, which make every
 # receipt a test writes say it ran there; a test of a dispatch sets them itself.
-for variable in (remote.DISPATCHER, remote.CHECK_LANE_LABELS, "QUEUEKEEPER_DEVICE_LEASE",
+for variable in (remote.DISPATCHER, remote.CHECK_LANE_LABELS, remote.JUDGED_LANE, "QUEUEKEEPER_DEVICE_LEASE",
                  "QUEUEKEEPER_WITHDRAW_DISPATCH"):
     os.environ.pop(variable, None)
 # Nor does a Mac a test adds to its farm take a hardware UUID the suite was handed for its own (farm.add).

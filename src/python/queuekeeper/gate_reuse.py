@@ -16,7 +16,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-HOST_REQUIREMENTS = ("timing", "labels", "foreground", "unlockedScreen", "devices")
+HOST_REQUIREMENTS = ("timing", "labels", "toolchains", "foreground", "unlockedScreen", "devices")
 
 
 def needs_live_host(definition):

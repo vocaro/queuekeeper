@@ -23,6 +23,7 @@ import re
 import subprocess
 
 from . import parallel, plugins
+from .config import asked_labels
 
 EVERY_TEST_HAS_A_LANE = "every-test-has-a-lane"
 TESTS_WITHOUT_A_LANE = "tests-without-a-lane"
@@ -224,7 +225,7 @@ def placement(root, config, words, tracked=None):
     failure to list the files, since a run that starts by hand must not stop for a question of placement.
     Where lanes differ the most restrictive placement is taken: here if any lane says so, and every label."""
     lanes = {name: lane for name, lane in config.get("lanes", {}).items() if "command" in lane}
-    if not any("here" in lane or "labels" in lane for lane in lanes.values()): return None
+    if not any("here" in lane or asked_labels(lane) for lane in lanes.values()): return None
     root = Path(root).resolve()
     try:
         runner = read_command(root, ["qk", *words])
@@ -238,16 +239,16 @@ def placement(root, config, words, tracked=None):
         try: selection = declared(statements[name]) if name in statements else read_command(root, lane["command"])
         except Unread: continue
         if not any(selection.selects(test) for test in tests): continue
-        if "here" in lane or "labels" in lane:
+        if "here" in lane or asked_labels(lane):
             asking[name] = (lane, "selects " + ", ".join(f"`{path}`" for path in statements[name]) if name in statements
                             and statements[name] else "runs a command that selects them")
         else: others.append(name)
     if not asking: return None
-    labels = tuple(dict.fromkeys(label for lane, _ in asking.values() for label in lane.get("labels", [])))
+    labels = tuple(dict.fromkeys(label for lane, _ in asking.values() for label in asked_labels(lane)))
     here = {name: lane["here"] for name, (lane, _) in asking.items() if "here" in lane}
     return Placement(labels, here, {name: what for name, (_, what) in asking.items()},
                      sorted(others) + sorted(name for name, (lane, _) in asking.items()
-                                             if ("here" in lane) != bool(here) or set(lane.get("labels", [])) != set(labels)))
+                                             if ("here" in lane) != bool(here) or set(asked_labels(lane)) != set(labels)))
 
 
 def named(items):

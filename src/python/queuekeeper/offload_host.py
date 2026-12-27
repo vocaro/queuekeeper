@@ -121,6 +121,9 @@ MAC_SETTINGS = "mac-settings.json"
 # The kinds of work a Mac's settings may decline, by their key under "takes", each with what a message calls it.
 KINDS = {"wholeHost": "whole-host gates", "exclusive": "exclusive work", "model": "model runs",
          "foreground": "foreground work"}
+# What a Mac's settings may keep off it by name under "excludes", each with what a message calls it.
+# A lane is named PROJECT/LANE.
+EXCLUDES = {"projects": "project", "toolchains": "toolchain", "lanes": "lane"}
 # A label, as a Mac's settings give it and a lane names it: lowercase words joined by hyphens, as a chip is named.
 LABEL = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # The simulators' devices, relative to the home: a booted device's processes name its directory.
@@ -3088,6 +3091,11 @@ def mac_settings():
     except ValueError as error: raise wrong(f"is not JSON: {error}")
     if not isinstance(data, dict): raise wrong("holds no JSON object")
     takes, labels = data.get("takes", {}), data.get("labels", [])
+    excludes = data.get("excludes", {})
+    if not isinstance(excludes, dict) or any(
+            not isinstance(named, dict) or any(not isinstance(why, str) or not why.strip() for why in named.values())
+            for named in excludes.values()):
+        raise wrong("gives excludes as something other than projects, toolchains and lanes, each name with its reason")
     if not isinstance(takes, dict): raise wrong("gives takes as something other than an object of kinds")
     for kind, value in takes.items():
         if kind in KINDS and not isinstance(value, bool):
@@ -3095,11 +3103,39 @@ def mac_settings():
     if not isinstance(labels, list) or any(not isinstance(label, str) or not LABEL.fullmatch(label) for label in labels):
         raise wrong("gives labels as something other than a list of labels, each lowercase words joined by hyphens, "
                     "such as [\"unity-license\"]")
-    ignored = sorted([key for key in data if key not in ("takes", "labels")]
+    ignored = sorted([key for key in data if key not in ("takes", "labels", "excludes")]
+                     + [f"excludes.{kind}" for kind in excludes if kind not in EXCLUDES]
                      + [f"takes.{kind}" for kind in takes if kind not in KINDS])
     found = {kind: takes.get(kind, kind != "foreground") for kind in KINDS}
     return {"takes": found, "set": sorted(kind for kind in takes if kind in KINDS), "labels": sorted(set(labels)),
-            "file": str(path), "ignored": ignored}
+            "excludes": {kind: dict(excludes.get(kind, {})) for kind in EXCLUDES}, "file": str(path), "ignored": ignored}
+
+
+def excluded(settings, project, tools=(), lanes=()):
+    """Why a Mac whose settings (or reading) these are takes none of project's work that needs tools and runs lanes, or
+    None: its owner keeps the project's, a toolchain's or a lane's work off it (`qk farm exclude`, vocaro/queuekeeper#706)."""
+    found = settings.get("excludes")
+    if not isinstance(found, dict): return None
+    for kind, names in (("projects", [project]), ("toolchains", tools),
+                        ("lanes", [f"{project}/{lane}" for lane in lanes])):
+        for name in names:
+            if name in (found.get(kind) or {}):
+                return f"its settings exclude the {EXCLUDES[kind]} {name}: {found[kind][name]}"
+    return None
+
+
+def exclude(kind, name, reason):
+    """Have this Mac's settings keep the work of a project, toolchain or lane (kind, of EXCLUDES) off it for reason, or
+    with None take it again, and return mac_settings() as it then reads (`qk farm exclude`)."""
+    def change(data):
+        excludes = {each: dict(names) for each, names in data.get("excludes", {}).items()}
+        names = excludes.setdefault(kind, {})
+        names.pop(name, None)
+        if reason is not None: names[name] = reason
+        excludes = {each: names for each, names in excludes.items() if names}
+        data = {key: value for key, value in data.items() if key != "excludes"}
+        return {**data, "excludes": excludes} if excludes else data
+    return change_settings(change)
 
 
 def mark_foreground(on):
@@ -3108,15 +3144,22 @@ def mark_foreground(on):
     writes the file. Whatever else the file holds stays, keys this toolkit does not know among them, and the file
     is replaced whole. A file that cannot be read as settings is left as it is, and mac_settings' ValueError says
     what is wrong with it."""
+    def change(data):
+        takes = dict(data.get("takes", {}))
+        takes.pop("foreground", None)
+        if on: takes["foreground"] = True
+        data = {key: value for key, value in data.items() if key != "takes"}
+        return {"takes": takes, **data} if takes else data
+    return change_settings(change)
+
+
+def change_settings(change):
+    """Replace this Mac's settings file with what change makes of its contents, and return them read again."""
     mac_settings()
     path = admission_directory() / MAC_SETTINGS
     try: data = json.loads(path.read_text())
     except FileNotFoundError: data = {}
-    takes = dict(data.get("takes", {}))
-    takes.pop("foreground", None)
-    if on: takes["foreground"] = True
-    data = {key: value for key, value in data.items() if key != "takes"}
-    if takes: data = {"takes": takes, **data}
+    data = change(data)
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(f".{MAC_SETTINGS}.{os.getpid()}")
     try:
@@ -3372,6 +3415,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
             "sinceAdmission": since_admission(directory, found["slotsMax"]), "settle": found["settleSeconds"],
             "memory": memory_level(), "screen": screen(), **limit_sources(sources),
             "takes": settings["takes"], "takesSet": settings["set"], "labels": settings["labels"],
+            "excludes": settings["excludes"],
             "settingsFile": settings["file"], "settingsIgnored": settings["ignored"],
             **environment_inventory(),
             **environment_capacity(),
@@ -5208,6 +5252,10 @@ def answer(request):
     if "markForeground" in request:
         try: return {"mac": mac_name(), **mark_foreground(request["markForeground"] is True)}
         except (OSError, ValueError) as error: return {"mac": mac_name(), "error": str(error)}
+    if "exclude" in request:
+        wanted = request["exclude"]
+        try: return {"mac": mac_name(), **exclude(wanted["kind"], wanted["name"], wanted.get("reason"))}
+        except (OSError, ValueError) as error: return {"mac": mac_name(), "error": str(error)}
     # The Farm tab asks for health beside pressure; the merge queue, which reads pressure between runs, does not.
     if "pressure" in request: return {**pressure(), **({"health": host_health()} if request.get("health") else {})}
     if "capacity" in request:
@@ -6841,8 +6889,8 @@ if __name__ == "__main__":
     if "keepUnlocked" in request: sys.exit(keep_unlocked(request["keepUnlocked"]))
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
     if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
-            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "sandbox", "checkpointHold", "activeLanding",
-            "environments", *MOVED_REQUESTS} \
+            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "exclude", "sandbox", "checkpointHold",
+            "activeLanding", "environments", *MOVED_REQUESTS} \
             & request.keys():
         print(json.dumps(answer(request)))
     else:

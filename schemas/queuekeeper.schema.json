@@ -1184,7 +1184,7 @@
           "tools"
         ]
       },
-      "description": "Named host toolchains keyed by placement label. Verification commands and paths are read-only; extra executable paths apply to lanes requiring the label."
+      "description": "Named host toolchains. A lane needs one by naming it in labels, and runs on any Mac whose tools pass the check. Verification commands and paths are read-only; extra executable paths apply to lanes requiring the label."
     },
     "disk": {
       "description": "The project's free disk space settings",
