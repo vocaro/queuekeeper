@@ -136,9 +136,10 @@ def compatible(project, name, request, *, screen=False):
     if "devices" in lane or "deviceRunMinutes" in lane or any(
             budgets.passes_devices(words) for words in (command, lane.get("compileFirst", []))):
         raise Invalid(f"{where} cannot use physical devices. {SPLIT}")
-    if (request.kind == "clean-user" or request.mode == offload_host.FRESH_MODE) and (screen or any(lane.get(key) for key in
+    # A desktop VM can be freshly provisioned; which registration serves such a lane is judged when it is placed.
+    if (request.kind == "clean-user" or request.system_keychain) and (screen or any(lane.get(key) for key in
                                                       ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):
-        kind = request.kind if request.mode == offload_host.STRICT_MODE else request.mode
+        kind = request.kind if request.kind == "clean-user" else "systemKeychain"
         raise Invalid(f"{where} cannot use {kind} for GUI work. {SPLIT}")
     # The worker also runs a short light docs command and the toolkit docs check unadmitted, even
     # when queue.quick doesn't list them. Judge that route without the isolation key itself.
