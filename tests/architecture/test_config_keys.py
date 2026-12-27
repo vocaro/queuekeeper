@@ -172,6 +172,7 @@ class ShippedKeys(unittest.TestCase):
     def test_each_key_is_taken_with_its_provider_and_refused_naming_it_without(self):
         # A valid value of each key. A new key needs one here.
         top = {"unity": {}, "app": {"project": "App.xcodeproj", "mac": {"scheme": "App"}}, "simulatorPool": "Pool",
+               "githubArtifacts": ["Package"],
                "android": {}, "emulatorPool": "Pool", "emulatorRetention": {}}
         lane = {"display": True, "unity": True, "devices": ["iPhone"], "deviceRunMinutes": 5, "idioms": "why",
                 "dimensions": "why"}

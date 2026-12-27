@@ -96,6 +96,15 @@
       "type": "string",
       "minLength": 1
     },
+    "githubArtifacts": {
+      "description": "The Apple plugin's key, which a project gets with queuekeeper_apple: the packages whose binary targets are release archives of private GitHub repositories, each a dependency's identity in Package.resolved, or . for this package. Before an admitted lane or command, their archives are downloaded through GitHub's API, checked against the pinned checksums and put in SwiftPM's artifact cache",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(\\.|[A-Za-z0-9_-]+)$"
+      }
+    },
     "emulatorPool": {
       "description": "The Android plugin's key, which a project gets with queuekeeper_android: the name every member of the project's emulator pool starts with, as in 'NAME_Pixel_8_API_36_1'",
       "type": "string",

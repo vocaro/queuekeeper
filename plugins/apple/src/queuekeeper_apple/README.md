@@ -129,6 +129,13 @@ different number of tests than it was given counts as failed.
 For lanes that call `xcodebuild` themselves, `qk apple results keep` reads a result bundle and
 records each test's outcome and duration in the same form.
 
+## Private release archives
+
+SwiftPM cannot download a binary target from a private GitHub repository's release. `githubArtifacts` in
+`queuekeeper.json` names the packages that have one, and the plugin puts their archives in SwiftPM's cache
+before each admitted run, checked against the checksums the manifests pin
+([Private GitHub release archives for SwiftPM](../../../../doc/user_guide.md#private-github-release-archives-for-swiftpm)).
+
 ## Reused build folders
 
 A worker checkout keeps its build folders between gates, so a lane's `xcodebuild` or `swift` called by

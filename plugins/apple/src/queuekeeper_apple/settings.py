@@ -71,6 +71,13 @@ def simulator_pool(value):
         raise ValueError("simulatorPool must be a nonempty name, such as the project's")
 
 
+def github_artifacts(value):
+    """The packages whose release archives are prepared before an admitted run (github_artifacts.py)."""
+    if not isinstance(value, list) or any(not isinstance(name, str) or not re.fullmatch(r"\.|[A-Za-z0-9_-]+", name)
+                                          for name in value) or len(set(value)) != len(value):
+        raise ValueError("githubArtifacts must list distinct package identities, or . for this package")
+
+
 # The words that start a command that runs Xcode or SwiftPM, which a lane's sandbox cannot hold (sandbox_refusal).
 XCODE_WORDS = frozenset({"xcodebuild", "xcrun", "swift", "simulator-tests", "xctest", "xcodes", "simctl", "devicectl"})
 
@@ -129,7 +136,7 @@ def remote_environment(lane, names):
 
 
 def register():
-    plugins.CONFIG_KEYS.update(app=app, simulatorPool=simulator_pool)
+    plugins.CONFIG_KEYS.update(app=app, simulatorPool=simulator_pool, githubArtifacts=github_artifacts)
     plugins.LANE_KEYS.update(idioms=Idioms(), dimensions=Dimensions())
     if remote_environment not in plugins.REMOTE_ENVIRONMENT: plugins.REMOTE_ENVIRONMENT.append(remote_environment)
     if sandbox_refusal not in plugins.SANDBOX_REFUSALS: plugins.SANDBOX_REFUSALS.append(sandbox_refusal)
