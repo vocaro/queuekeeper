@@ -574,6 +574,14 @@ def main(argv):
                                     "written into that Mac's own settings")
     marking.add_argument("name", help="a Mac of the farm, or `here` for the Mac this runs on")
     marking.add_argument("--off", action="store_true")
+    preparing = operations.add_parser("setup", help="show what a Mac needs for the toolchains of every project known "
+                                      "here, and which work it takes now; with --project or --toolchain, install those")
+    preparing.add_argument("name")
+    preparing.add_argument("--project", action="append", default=[], help="install this project's toolchains (repeatable)")
+    preparing.add_argument("--toolchain", action="append", default=[], metavar="LABEL",
+                           help="install only this toolchain, of the projects named or of all (repeatable)")
+    preparing.add_argument("--allow-shared-changes", action="store_true", help="allow the steps whose plan says that "
+                           "they upgrade installed packages or that their effects cannot be known")
     keeping_off = operations.add_parser("exclude", help="keep the work of a project, work that needs a declared "
                                         "toolchain, or one lane, off a Mac, or with --off let it go there again: a setting of "
                                         "that Mac's own, which wins over any check")
@@ -628,7 +636,7 @@ def main(argv):
                 print(f"Linked {found['linked']} there to it, for build state that still names the old path")
             for problem in found.get("unrepaired", []): print(f"A checkout there was not repaired: {problem}")
             if found.get("left"): print(f"Not moved there: {found['left']}")
-            print(f"Next, give it the tools the lanes need: `qk remote setup --host {mac['name']}`")
+            print(f"Next, give it the tools the lanes need: `qk farm setup {mac['name']}`")
             print(f"If lanes may take its screen, say so in its settings: `qk farm foreground {mac['name']}`")
         elif args.operation == "rename":
             mac = rename(args.name, args.new)
@@ -653,6 +661,9 @@ def main(argv):
             taken = [named(ssh) for ssh in remote.foreground_hosts()]
             if offload_host.mac_settings()["takes"]["foreground"]: taken.append("this Mac")
             print(f"Foreground lanes now go to: {', '.join(taken) or 'no Mac'}")
+        elif args.operation == "setup":
+            from . import mac_setup
+            return mac_setup.main(args.name, args.project, args.toolchain, approved=args.allow_shared_changes)
         elif args.operation == "exclude":
             if bool(args.reason and args.reason.strip()) == args.off:
                 raise ValueError("--off takes no --reason" if args.off else "Give --reason, which placement shows")

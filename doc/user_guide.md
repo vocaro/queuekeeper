@@ -795,7 +795,8 @@ Once changes land on one Mac, you can add more:
 3. Install the tools it needs, then check every Mac:
 
    ```sh
-   qk remote setup
+   qk remote setup --host NAME
+   qk farm setup NAME
    qk doctor
    ```
 
@@ -4774,10 +4775,10 @@ The owner prepares each added Mac once:
    ([Keychains on another Mac](#keychains-on-another-mac)).
 9. **Plugin folders.** Clone each folder the project's plugins load from beside it
    ([Plugin folders beside a project](#plugin-folders-beside-a-project)).
-10. **Project toolchains.** Install the [toolchains](#declared-toolchains) that projects declare. The
-    Mac needs no label for them, and gets the work of their lanes once the tools pass the check. Run each such
-    lane there once with `qk remote run LANE --host NAME`. If one fails on this Mac alone, repair the Mac or
-    [exclude the lane](#what-a-mac-takes). A toolchain
+10. **Project toolchains.** Install the [toolchains](#declared-toolchains) that projects declare with
+    [`qk farm setup NAME`](#set-up-a-mac-for-your-projects). The Mac needs no label for them, and gets the work of
+    their lanes once the tools pass the check. Setup first tries each such lane there once. If one fails on this Mac
+    alone, repair the Mac or [exclude the lane](#what-a-mac-takes). A toolchain
     that every command of the project needs, including those no lane selects, such as a render run
     by hand, goes in the top-level `"labels"` of `queuekeeper.json` instead
     ([What a Mac takes](#what-a-mac-takes)).
@@ -4800,6 +4801,35 @@ create symbolic links at those paths pointing to the actual Git checkouts. For e
 that checkout. Use the same pattern for each sibling, with its declared name. Do not replace an existing
 folder without first inspecting what it holds. The farm's own working and pinned checkouts remain under
 `~/Development/queuekeeper-farm` and `~/Development/queuekeeper-pins`.
+
+#### Set up a Mac for your projects
+
+```sh
+qk farm setup NAME                       # read only: what every project needs there, and what the Mac can take now
+qk farm setup NAME --project PROJECT     # install what this project declares (repeatable)
+qk farm setup NAME --toolchain LABEL     # install only this toolchain, of the projects named or of all (repeatable)
+```
+
+The command covers every project with a main checkout in `~/Development` (or `QUEUEKEEPER_CHECKOUTS_DIR`), as it
+has landed, freshly fetched. By itself it installs nothing. It shows the [tools every project's gates
+use](#tools), then the [setup plan](#declared-toolchains) of each project that declares toolchains.
+
+With `--project` or `--toolchain` it installs what you name, one project after another. A failure in one project
+does not stop the others, but an install that [breaks a tool of another
+project](#shared-host-installer-safety) stops the whole setup. Run the same command again to go on: it skips
+every tool that passes its check. Add `--allow-shared-changes` if the plan asks for it.
+
+After an install, setup tries each lane that needed those tools and that the Mac could not take before: it runs the
+lane there once, on landed main. Until the lane has passed, the Mac's own settings exclude it
+([Excluding](#what-a-mac-takes)), so no change is judged there meanwhile. If a lane fails, setup says so and leaves it
+excluded. Repair the Mac and run the same command again, which tries it again. A lane whose tools already passed there
+is not tried, and neither is one that needs a physical device, a license or another label the Mac lacks. A later
+change to a toolchain's declaration starts no trial.
+
+It ends with the work the Mac can take now, lane by lane, from fresh checks, and why it cannot take the rest. You
+add no label: a Mac takes the lanes whose tools pass there. It also names the steps that it does not check, such
+as Xcode and keychains. The plan exits 1 if a step conflicts with another project or a project cannot be read, and
+an install exits 1 if anything named is not in place.
 
 #### Tools
 

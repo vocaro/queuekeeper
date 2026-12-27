@@ -211,7 +211,9 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
     return {'passed': toolchains.passed(result), 'toolchains': result}
 
 
-def install(root, host, names, revision, *, json_output=False, approved=False):
+def install(root, host, names, revision, *, json_output=False, approved=False, kept=None):
+    """Install the toolchains names as project root has landed them at revision, and return the exit status. kept, a
+    dict, receives the report."""
     from . import remote, toolchain_plan, toolchain_safety, toolchains
 
     if not names:
@@ -253,6 +255,7 @@ def install(root, host, names, revision, *, json_output=False, approved=False):
         report['pause'] = shlex.join(['qk', 'farm', 'pause', remote.called(host)])
     if not report['passed']:
         report['retry'] = retry
+    if kept is not None: kept.update(report)
     if json_output:
         print(json.dumps(report))
     else:

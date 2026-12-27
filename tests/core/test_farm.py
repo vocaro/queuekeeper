@@ -262,7 +262,7 @@ class CommandTests(FarmCase):
             "Added Studio  active  ssh studio.local",
             "Moved /Users/o/Development/build-host there to /Users/o/Development/queuekeeper-farm, with its checkouts",
             "Linked /Users/o/Development/build-host there to it, for build state that still names the old path",
-            "Next, give it the tools the lanes need: `qk remote setup --host Studio`",
+            "Next, give it the tools the lanes need: `qk farm setup Studio`",
             "If lanes may take its screen, say so in its settings: `qk farm foreground Studio`"])
         self.assertEqual(self.qk("add", "mini.local", "--name", "render")[0], 0)
         self.assertEqual(self.qk("rename", "render", "Render-Box"), (0, "render is now Render-Box\n", ""))
