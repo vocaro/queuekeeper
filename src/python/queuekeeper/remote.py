@@ -1935,6 +1935,13 @@ def patch_files(top, commit, patch):
     return sorted(files), None
 
 
+def overlapping(files, others):
+    """Those of files that others change too: the same path, as a Mac's volume compares them, or a folder of one that
+    is a file in the other."""
+    names, folders = ({folded(name) for name in others}, {folded(part) for name in others for part in leading(name)[:-1]})
+    return [name for name in files if folded(name) in folders or any(folded(part) in names for part in leading(name))]
+
+
 def file_marks(top, files):
     """What tells whether each of files under top was written since: its inode, mode, size and time, or None."""
     marks = {}
@@ -1971,9 +1978,9 @@ def brought_back(root, sent, status, products=True):
     checkout here: its own status there, or UNAPPLIED, after saying why and where the patch is kept, when the changes
     cannot be applied.
 
-    The patch applies only while the tree here is still the one sent (changed_since): a session that edited the
-    checkout meanwhile keeps its edits, and the patch waits for it. It is applied only when it changes what the
-    other Mac said (apply_changes). Files Git ignores, such as the command's build products, stay on another Mac, which is said in one line when products:
+    A session that edited the checkout meanwhile keeps its edits: the patch is applied beside them when it changes
+    other files, and waits for it otherwise. It is applied only when it changes what the other Mac said
+    (apply_changes). Files Git ignores, such as the command's build products, stay on another Mac, which is said in one line when products:
     `qk admit` chose that Mac for the command, while `qk remote admit` was sent there on purpose."""
     ran = sent.get("ran")
     if not ran: return status
@@ -1999,31 +2006,41 @@ def brought_back(root, sent, status, products=True):
         print(f"queuekeeper: the command changed {named_files(files)} on {where}, and the patch did not come back; that "
               f"Mac's copy is {ran.get('checkout')}/.build/queuekeeper/admit/{CHANGES}", file=sys.stderr, flush=True)
         return UNAPPLIED
-    return apply_changes(root, sent["commit"], patch, files, f"on {where}", Path(ran["results"]).name, status)
+    return apply_changes(root, sent, patch, files, f"on {where}", Path(ran["results"]).name, status)
 
 
-def apply_changes(root, sent_commit, patch, files, where, name, status):
-    """status once the patch of what a command changed in a checkout of sent_commit, where says which, is applied
-    to the checkout here, or UNAPPLIED once it is kept as UNAPPLIED_DIRECTORY/NAME.patch, after saying why: the tree
-    here is no longer sent_commit's, git apply refused it, or it is not what it was said to be (brought_back).
+def apply_changes(root, sent, patch, files, where, name, status):
+    """status once the patch of what a command changed in a checkout of the commit sent, where says which, is applied
+    to the checkout here, or UNAPPLIED once it is kept as UNAPPLIED_DIRECTORY/NAME.patch, after saying why: a file it
+    changes has changed here since, the checkout is on a commit that does not hold the one it was sent from or in a
+    rebase, git apply refused it, or it is not what it was said to be (brought_back).
+
+    What changed here meanwhile in other files stays, as do commits made on top. The command did not see it, which is
+    said, since a check that passed there says nothing about the two together.
 
     files is what the patch was said to change. What it does change is read from the patch (patch_files), and that is
     what is said here: a patch that changes anything else is not applied. A change that `git status` does not show, such
     as a new file that Git ignores here, is applied and named, and so is what git apply wrote before it failed."""
     top = git(root, "rev-parse", "--show-toplevel")
     # The project's tree alone, as changed_since reads it: the toolkit's is not what the patch applies to.
-    now, _head = snapshot(root)
-    why, named, once = None, named_files(files), "once the tree allows"
-    if git(root, "rev-parse", f"{now}^{{tree}}") != git(root, "rev-parse", f"{sent_commit}^{{tree}}"):
-        moved = git(root, "diff", "--name-status", "--no-renames", sent_commit, now)
-        why = f"the working tree here changed after {sent_commit[:12]} was sent:\n{moved}"
-    if why is None:
-        try:
-            holds, why = patch_files(top, sent_commit, patch)
-            named = named_files(holds)
-            if set(holds) != set(files): why = f"it was sent as a change to other files: {named_files(files)}"
-            if why: once = "once you have read it"
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error: why = str(error)
+    sent_commit, why, named, once = sent["commit"], None, named_files(files), "once the tree allows"
+    try:
+        now, _head = snapshot(root)
+        moved = changed_between(top, sent_commit, now)
+        holds, why = patch_files(top, sent_commit, patch)
+        named = named_files(holds)
+        if set(holds) != set(files): why = f"it was sent as a change to other files: {named_files(files)}"
+        if why: once = "once you have read it"
+        elif moved:
+            both = overlapping(holds, moved)
+            if both: why = (f"the working tree here changed after {sent_commit[:12]} was sent, in files the command "
+                            f"changed too: {named_files(both)}")
+            elif not holds_commit(root, sent.get("head") or sent_commit):
+                why = f"the checkout here is no longer on the commit that {sent_commit[:12]} was sent from, or one after it"
+            elif rebasing(root): why = "a rebase is under way here, which would drop them if it is aborted"
+            # Beside what is here now, which may hold another spelling of a new file's name.
+            else: _holds, why = patch_files(top, now, patch)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error: why = str(error)
     if why is None:
         marks = file_marks(top, holds)
         done = subprocess.run(["git", "apply", "--binary", "--whitespace=nowarn", str(patch)], cwd=top,
@@ -2037,6 +2054,8 @@ def apply_changes(root, sent_commit, patch, files, where, name, status):
             else:
                 if unseen: print(f"queuekeeper: of those, `git status` does not show: {named_files(unseen, None)}",
                                  file=sys.stderr, flush=True)
+            if moved: print("queuekeeper: the command did not see what changed here meanwhile, which stays: "
+                            f"{named_files(moved)}", file=sys.stderr, flush=True)
             return status
         said = last_line(done.stderr.decode(errors="replace"))
         why = f"git apply refused it: {printable(said or f'exit {done.returncode}')}"
@@ -2055,7 +2074,28 @@ def apply_changes(root, sent_commit, patch, files, where, name, status):
     return UNAPPLIED
 
 
-def brought_back_here(root, sent_commit, checkout, status):
+def changed_between(top, commit, other):
+    """The paths that differ between two commits, relative to the checkout's top, as they are: a name may begin with a
+    space or hold a line's end."""
+    done = subprocess.run(["git", "diff-tree", "-r", "--name-only", "--no-renames", "--ignore-submodules=none", "-z",
+                           commit, other], cwd=top, env=environment(), capture_output=True, timeout=120)
+    if done.returncode: raise RuntimeError(f"git diff-tree failed: {last_line(done.stderr.decode(errors='replace'))}")
+    return [os.fsdecode(path) for path in done.stdout.split(b"\0") if path]
+
+
+def rebasing(root):
+    """Whether a rebase stopped in the checkout, whose abort resets the working tree."""
+    return any(Path(git(root, "rev-parse", "--path-format=absolute", "--git-path", name)).exists()
+               for name in ("rebase-merge", "rebase-apply"))
+
+
+def holds_commit(root, commit):
+    """Whether the checkout's HEAD is commit or one made after it."""
+    return subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", commit, "HEAD"], env=environment(),
+                          capture_output=True, timeout=120).returncode == 0
+
+
+def brought_back_here(root, sent, checkout, status):
     """`qk admit`'s status once what its command changed in the worktree of what it sent (sent_tree) is applied to
     the checkout here, as brought_back applies what it changed on another Mac, or UNAPPLIED. The patch is
     gathered as another Mac gathers it (offload_host.gather_changes)."""
@@ -2069,7 +2109,7 @@ def brought_back_here(root, sent_commit, checkout, status):
                   f"with the worktree: {error}", file=sys.stderr, flush=True)
             return UNAPPLIED
         if not files: return status
-        return apply_changes(root, sent_commit, patch, files, "in the worktree of what was sent", name, status)
+        return apply_changes(root, sent, patch, files, "in the worktree of what was sent", name, status)
 
 
 def returned_path(path, returns):
