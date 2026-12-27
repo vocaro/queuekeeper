@@ -119,13 +119,15 @@ def execute_provider(step, env, scripts):
             path.write_bytes(data)
             path.chmod(0o700)
         argv[0] = os.path.expanduser(argv[0])
-        subprocess.run(argv, cwd=cwd, env={**env, 'NONINTERACTIVE': '1', 'HOMEBREW_NO_AUTO_UPDATE': '1'},
+        subprocess.run(argv, cwd=cwd, env=env,
                        stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, check=True, timeout=LIMIT)
 
 
-def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider):
-    """Run under the receiver's exclusive admission. Fresh verification is the retry record."""
+def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider, approved=False):
+    """Run under the receiver's exclusive admission. Fresh verification is the retry record. approved: the operator
+    accepts steps that upgrade installed packages or whose effects cannot be known."""
     result = {}
+    snapshot, before = safety.discover(plan, env), None
     for step in plan['steps']:
         label, name = step['label'], step['tool']
         entry = plan['toolchains'][label]
@@ -143,18 +145,24 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
         if not step.get('provider'):
             tools[name] = {**reading, 'action': 'owner', 'detail': 'No installer declared'}
             continue
-        snapshot = safety.discover(plan, env)
-        conflicts = safety.conflicts(plan, snapshot, step, env=env)
+        conflicts = safety.conflicts(snapshot, step)
         if conflicts:
             tools[name] = {**reading, 'action': 'refused', 'detail': '; '.join(conflicts)}
             continue
         if step.get('needs'):
             tools[name] = {**reading, 'action': 'owner', 'detail': ', '.join(step['needs']), 'step': step}
             continue
-        before = safety.recheck(snapshot, env, toolchains.verify_each)
+        asked = safety.approval(snapshot, step, env)
+        if asked and not approved:
+            tools[name] = {**reading, 'action': 'refused',
+                           'detail': f"{safety.explain(asked)}. Review it, then repeat with {safety.APPROVE}"}
+            continue
+        packages = [*asked['dependents'], *(each['name'] for each in asked['upgrades'])] if asked else []
+        if before is None or not set(packages) <= set(before['asked']):
+            before = safety.state(snapshot, env, toolchains.verify_each, packages)
         failure = None
         try:
-            provider(step, configured, scripts)
+            provider(step, safety.homebrew(configured), scripts)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
             failure = str(error)
         reading = toolchains.check_tool(verify, configured)
@@ -162,15 +170,16 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
         if failure:
             tools[name]['detail'] = failure
             tools[name]['verdict'] = 'unverified'
-        affected = safety.recheck(snapshot, env, toolchains.verify_each)
-        previously_ok = {(item['project'], item['revision'], item['label'], name)
-                         for item in before for name, check in item['tools'].items() if check['verdict'] == 'ok'}
-        broken = [item for item in affected if any(
-            (item['project'], item['revision'], item['label'], tool) in previously_ok and check['verdict'] != 'ok'
-            for tool, check in item['tools'].items())]
+        after = safety.state(snapshot, env, toolchains.verify_each, before['asked'])
+        upgraded = safety.changed(before, after)
+        if upgraded:
+            tools[name]['upgraded'] = upgraded
+        broken = safety.broken(before, after)
         if broken:
-            return {'passed': False, 'toolchains': result, 'affected': broken,
-                    'error': 'Shared-host verification failed; owner inspection required before further installation'}
+            return {'passed': False, 'toolchains': result, 'broken': broken, 'upgraded': upgraded,
+                    'error': f"Installing {label}/{name} broke {', '.join(each['name'] for each in broken)}. Nothing "
+                             'further was installed. Repair it on that Mac before you repeat setup'}
+        before = after
     final = toolchains.verify_each(plan['toolchains'], env)
     for label, tools in result.items():
         for name, action in tools.items():
@@ -179,7 +188,7 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
     return {'passed': toolchains.passed(result), 'toolchains': result}
 
 
-def install(root, host, names, revision, *, json_output=False):
+def install(root, host, names, revision, *, json_output=False, approved=False):
     from . import remote, toolchain_plan, toolchain_safety, toolchains
 
     if not names:
@@ -188,19 +197,19 @@ def install(root, host, names, revision, *, json_output=False):
     destination = sys.stderr if json_output else sys.stdout
     for line in toolchain_plan.lines(plan):
         print(line, file=destination, flush=True)
-    scripts = script_bytes(root, plan)
     source = Path(__file__).read_text()
     request = {'modules': {'toolchains': Path(toolchains.__file__).read_text(),
                            'toolchain_safety': Path(toolchain_safety.__file__).read_text(),
                            'toolchain_install': source},
-               'request': {'plan': plan, 'scripts': scripts}}
+               'request': {'plan': toolchain_plan.for_target(plan), 'scripts': script_bytes(root, plan),
+                           'approved': approved}}
     data = json.dumps(request)
     if len(data.encode()) > TRANSFER_LIMIT:
         raise ValueError('Toolchain installation request is too large')
     receiver_source = source[:source.rindex("\nif __name__ == '__main__':")] + '\nreceiver()\n'
     command = remote.host_command(receiver_source, '')
     retry = shlex.join(['qk', 'remote', 'setup', *[word for name in names for word in ('--toolchain', name)],
-                        '--host', host, '--rev', plan['revision']])
+                        '--host', host, '--rev', plan['revision'], *([toolchain_safety.APPROVE] if approved else [])])
     try:
         completed = remote.ssh(host, command, input=data, capture_output=True, text=True, timeout=2 * LIMIT + 120)
         if completed.stderr:
@@ -217,6 +226,8 @@ def install(root, host, names, revision, *, json_output=False):
         result = {'passed': False, 'error': f'Installation outcome unknown: {error}'}
     report = {'schemaVersion': 1, 'project': plan['project'], 'host': host, 'revision': plan['revision'],
               'source': plan['source'], **result}
+    if report.get('broken'):
+        report['pause'] = shlex.join(['qk', 'farm', 'pause', remote.called(host)])
     if not report['passed']:
         report['retry'] = retry
     if json_output:
@@ -225,6 +236,8 @@ def install(root, host, names, revision, *, json_output=False):
         for label, tools in report.get('toolchains', {}).items():
             for name, reading in tools.items():
                 print(f"{label}: {name}: {reading['verdict']} ({reading['action']}) {reading.get('detail', '')}".rstrip())
+                if reading.get('upgraded'):
+                    print(f"  upgraded: {toolchain_safety.changes(reading['upgraded'])}")
                 if 'step' in reading:
                     step = reading['step']
                     if step['provider'] == 'script':
@@ -235,10 +248,11 @@ def install(root, host, names, revision, *, json_output=False):
                         print(f"  Owner, on {host}: download {step['url']} (SHA-256 {step['sha256']}) into {step['directory']}")
         if report.get('error'):
             print(report['error'], file=sys.stderr)
-        for affected in report.get('affected', []):
-            print(f"Affected requirement: {affected['project']} / {affected['label']}", file=sys.stderr)
-            for line in toolchains.lines({affected['label']: affected['tools']}):
-                print(line, file=sys.stderr)
+        for lost in report.get('broken', []):
+            versions = f", version {lost['from']} before, {lost['to'] or 'none'} now" if lost['from'] else ''
+            print(f"  {lost['name']}: {lost['verdict']}{versions}", file=sys.stderr)
+        if 'pause' in report:
+            print(f"To keep work off that Mac until it is repaired: {report['pause']}", file=sys.stderr)
         if not report['passed']:
             print(f'Recheck and resume: {retry}', file=sys.stderr)
     return 0 if report['passed'] else 1
@@ -274,7 +288,8 @@ if __name__ == '__main__':
     import toolchain_safety
 
     request = json.loads(Path(sys.argv[1]).read_text())
-    report = execute(request['plan'], request['scripts'], os.environ, toolchains=toolchains, safety=toolchain_safety)
+    report = execute(request['plan'], request['scripts'], os.environ, toolchains=toolchains, safety=toolchain_safety,
+                     approved=request['approved'])
     actual = toolchains.verify_each(request['plan']['toolchains'], os.environ)
     toolchains.keep(request['plan']['project'], request['plan']['revision'], actual, declarations=request['plan']['toolchains'])
     Path(sys.argv[2]).write_text(json.dumps(report))

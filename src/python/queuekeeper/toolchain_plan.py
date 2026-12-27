@@ -1,11 +1,12 @@
-"""Source-pinned installation plans. Preparing a plan never contacts the target."""
+"""Source-pinned installation plans, and how a plan reads. Building one never contacts the target."""
 import hashlib
 import json
 import os
+from pathlib import Path
 import shlex
 import subprocess
 
-from . import git_state, toolchains
+from . import git_state, toolchain_safety, toolchains
 
 
 def committed(root, names, revision=None, *, all_labels=False):
@@ -25,6 +26,39 @@ def committed(root, names, revision=None, *, all_labels=False):
     if names and not all_labels:
         tools = {name: tools[name] for name in dict.fromkeys(names)}
     return declaration["name"], commit, tools
+
+
+def checkouts():
+    """The main checkouts of the projects this Mac knows, in the folder that holds its checkouts."""
+    folder = Path(os.environ.get("QUEUEKEEPER_CHECKOUTS_DIR") or Path.home() / "Development")
+    try:
+        return sorted(path for path in folder.iterdir() if (path / ".git").is_dir())
+    except OSError:
+        return []
+
+
+def known():
+    """What each project this Mac knows has landed, as last fetched, for the Mac being set up to protect
+    (toolchain_safety.discover). A project that cannot be read here is left to that Mac's own checkouts."""
+    found = []
+    for root in checkouts():
+        commit = git_state.git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+        source = git_state.git(root, "show", f"{commit}:queuekeeper.json") if commit else None
+        try:
+            declaration = json.loads(source) if source else {}
+            tools = declaration.get("toolchains", {})
+            toolchains.validate(tools)
+            if source:
+                found.append({"project": declaration["name"], "revision": commit, "toolchains": tools})
+        except (ValueError, KeyError, AttributeError):
+            continue
+    return found
+
+
+def for_target(plan):
+    """plan as the target Mac reads it: with what the projects known here have landed, and Queuekeeper's own tools."""
+    from . import remote
+    return {**plan, "known": known(), "common": remote.formulae()}
 
 
 def script_digest(root, blob):
@@ -81,6 +115,10 @@ def lines(plan):
                 continue
             provider = step.get("provider", "verification only")
             yield f"  {step['tool']}: {provider}"
+            last = plan.get("safety", {}).get("lastChecks", {}).get(label)
+            if last and step["tool"] in last["tools"]:
+                kept = "; setup installs nothing while it passes" if last["tools"][step["tool"]] == "ok" and "provider" in step else ""
+                yield f"    last check: {last['tools'][step['tool']]} ({last['checkedAt']}){kept}"
             for field in ("package", "url", "version", "sha256", "directory", "script", "scriptSHA256"):
                 if field in step:
                     yield f"    {field}: {step[field]}"
@@ -91,14 +129,20 @@ def lines(plan):
             if step.get("needs"):
                 yield f"    owner actions: {', '.join(step['needs'])}"
             yield f"    verify: {json.dumps(step['verify'])}"
+    if "knownProjects" in plan:
+        yield f"  projects whose landed toolchains this Mac sent: {', '.join(plan['knownProjects']) or 'none'}"
     if "safety" in plan:
         for requirement in plan["safety"]["requirements"]:
             tools = ", ".join(f"{name}: {detail}" for name, detail in requirement["tools"].items())
-            yield f"  configured: {requirement['project']}/{requirement['label']} ({tools}) at {requirement['revision']}"
+            yield f"  checked before and after each install: {requirement['project']}/{requirement['label']} ({tools}) at {requirement['revision']}"
+        for asked in plan["safety"].get("approvals", []):
+            yield f"  needs {toolchain_safety.APPROVE}: {asked['tool']}: {toolchain_safety.explain(asked)}"
         for conflict in plan["safety"]["conflicts"]:
             yield f"  conflict: {conflict}"
     command = ["qk", "remote", "setup"]
     for label in plan["toolchains"]:
         command.extend(["--toolchain", label])
     command.extend(["--host", plan["host"], "--rev", plan["revision"]])
+    if plan.get("safety", {}).get("approvals"):
+        command.append(toolchain_safety.APPROVE)
     yield f"Reviewed revision: {shlex.join(command)}"

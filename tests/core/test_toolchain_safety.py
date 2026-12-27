@@ -1,105 +1,253 @@
-import host_isolation  # noqa: F401
+import host_isolation
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
-from queuekeeper import toolchain_safety as safety, toolchains
+from queuekeeper import toolchain_install, toolchain_safety as safety, toolchains
 
 
-def requirement(project, label, directory, tool="node"):
-    return {"project": project, "revision": "commit", "label": label,
-            "declaration": {"paths": [str(directory)], "tools": {
-                tool: {"verify": {"command": [tool, "--version"], "atLeast": "20"}}}}}
+UPGRADE = """\
+rust 1.95 is not installed
+==> Would install 1 formula:
+rust 1.100.1 (90MB)
+==> Downloading https://example.invalid/manifest
+Already downloaded: /cache/manifest.json
+==> Would install 1 dependency for rust:
+libpsl 0.23.3
+==> Would upgrade 2 dependencies for rust:
+llhttp      9.4.0   -> 9.5.0
+libnghttp2  1.70.0  -> 1.72.0 (1.2MB)
+"""
 
 
-def plan(item, step):
-    return {"project": item["project"], "revision": item["revision"],
-            "toolchains": {item["label"]: item["declaration"]}, "steps": [step]}
+def tool(name, **settings):
+    return {"verify": {"command": [name, "--version"]}, **settings}
 
 
-class ToolchainSafety(unittest.TestCase):
-    def test_shared_provider_refuses_other_project_before_mutation(self):
-        first = requirement("one", "rust", "/opt/one", "rust")
-        second = requirement("two", "node", "/opt/two")
-        change = {"label": "rust", "tool": "rust", "provider": "brew", "package": "rust"}
-        findings = safety.conflicts(plan(first, change), {"requirements": [first, second], "uncertainties": []})
-        self.assertEqual(len(findings), 1)
-        self.assertIn("two/node", findings[0])
-        self.assertIn("shared dependencies", findings[0])
+def snapshot(*requirements, uncertainties=(), common=()):
+    return {"requirements": [{"project": project, "revision": "commit", "label": label, "selected": selected,
+                              "declaration": {"tools": tools}} for project, label, tools, selected in requirements],
+            "uncertainties": list(uncertainties), "common": list(common)}
 
-    def test_selecting_both_labels_cannot_bypass_shared_protection(self):
-        first = requirement("one", "rust", "/opt/one", "rust")
-        second = requirement("one", "node", "/opt/two")
-        change = {"label": "rust", "tool": "rust", "provider": "brew"}
-        planned = plan(first, change)
-        planned["toolchains"]["node"] = second["declaration"]
-        snapshot = {"requirements": [first, second], "uncertainties": []}
-        self.assertIn("one/node", safety.conflicts(planned, snapshot)[0])
 
-    def test_disjoint_versions_can_coexist_but_overlapping_paths_cannot(self):
-        with tempfile.TemporaryDirectory() as folder:
-            old = Path(folder) / "old" / "bin"
-            new = Path(folder) / "new"
-            first = requirement("one", "new", new / "bin")
-            second = requirement("two", "old", old)
-            change = {"label": "new", "tool": "node", "provider": "download", "directory": str(new)}
-            snapshot = {"requirements": [first, second], "uncertainties": []}
-            self.assertEqual(safety.conflicts(plan(first, change), snapshot, env={"PATH": "/usr/bin"}), [])
-            change["directory"] = str(old.parent)
-            self.assertTrue(safety.conflicts(plan(first, change), snapshot, env={"PATH": "/usr/bin"}))
+class Previews(unittest.TestCase):
+    """What Homebrew says it would do, without Homebrew: brew is a stand-in throughout."""
 
-    def test_python_import_search_cannot_be_established_by_a_read_only_plan(self):
-        first = requirement("one", "rust", "/opt/one", "rust")
-        second = requirement("two", "python", "/opt/two", "python")
-        second["declaration"]["tools"]["python"]["verify"] = {"python": "python3", "imports": ["module"]}
-        change = {"label": "rust", "tool": "rust", "provider": "download", "directory": "/example/rust/2"}
-        snapshot = {"requirements": [first, second], "uncertainties": []}
-        self.assertIn("Python imports", safety.conflicts(plan(first, change), snapshot, env={"PATH": "/usr/bin"})[0])
+    def brew(self, answer, status=0, uses="node rust\n"):
+        def run(args, env):
+            self.asked.append(args)
+            if args[0] == "uses": return subprocess.CompletedProcess(args, 0, uses, "")
+            return subprocess.CompletedProcess(args, status, answer, "")
+        self.asked = []
+        return run
 
-    def test_stale_retained_success_is_never_compatibility_evidence(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            records = root / "records"
-            records.mkdir()
-            (records / "stale.json").write_text(json.dumps({"project": "absent", "label": "node", "passed": True}))
-            first = requirement("one", "rust", root / "rust", "rust")
-            change = {"label": "rust", "tool": "rust", "provider": "brew"}
-            planned = plan(first, change)
-            snapshot = safety.discover(planned, {"QUEUEKEEPER_CHECKOUTS_DIR": folder}, home=root, records=records)
-            self.assertIn("absent/node", snapshot["uncertainties"][0])
-            self.assertTrue(safety.conflicts(planned, snapshot))
+    def test_only_upgraded_packages_count_and_an_unknown_answer_is_never_read_as_none(self):
+        self.assertEqual(safety.upgrades_in(UPGRADE), [{"name": "llhttp", "from": "9.4.0", "to": "9.5.0"},
+                                                       {"name": "libnghttp2", "from": "1.70.0", "to": "1.72.0"}])
+        self.assertEqual(safety.upgrades_in("==> Would install 1 formula:\ngradle 9.9 (141MB)\n"), [])
+        self.assertEqual(safety.upgrades_in("Warning: uv 1.2 is already installed and up-to-date.\n"), [])
+        self.assertEqual(safety.upgrades_in("==> Would upgrade 1 cask:\nquarto\n"), [{"name": "quarto", "from": None, "to": None}])
+        self.assertEqual([each["name"] for each in safety.upgrades_in(
+            "==> Would upgrade 1 formula:\nx 1 -> 2\n==> Reinstalling 2 dependents with broken linkage from source:\na, b\n")],
+            ["x", "a", "b"])
+        for answer in ("", "Something else\n", "==> Would replace 1 formula:\nnode\n",
+                       "==> Would upgrade 1 formula:\n  odd -> \n"):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                safety.upgrades_in(answer)
 
-    def test_fresh_recheck_catches_simulated_shared_library_breakage(self):
-        with tempfile.TemporaryDirectory() as folder:
-            bin_dir = Path(folder)
-            library = bin_dir / "libllhttp.9.4"
-            library.touch()
-            host_isolation.executable(bin_dir / "node", f'#!/bin/sh\ntest -e "{library}" || exit 1\necho "node 26.0"\n')
-            second = requirement("two", "node", bin_dir)
-            snapshot = {"requirements": [{**second, "trusted": True}], "uncertainties": []}
-            before = safety.recheck(snapshot, {"PATH": "/usr/bin"}, toolchains.verify_each)
-            self.assertEqual(before[0]["tools"]["node"]["verdict"], "ok")
-            library.unlink()
-            after = safety.recheck(snapshot, {"PATH": "/usr/bin"}, toolchains.verify_each)
-            self.assertEqual(after[0]["tools"]["node"]["verdict"], "unverified")
-            self.assertEqual(after[0]["tools"]["node"]["exitStatus"], 1)
+    def test_an_upgrade_needs_approval_and_names_who_uses_it_and_a_plain_install_does_not(self):
+        step = {"label": "rust", "tool": "rustc", "provider": "brew", "argv": ["brew", "install", "rust"]}
+        asked = safety.approval(snapshot(), step, {}, run=self.brew(UPGRADE))
+        self.assertEqual(self.asked[0], ["install", "--dry-run", "rust"])
+        self.assertEqual(asked["dependents"], ["node", "rust"])
+        said = safety.explain(asked)
+        for part in ("llhttp 9.4.0 -> 9.5.0", "libnghttp2 1.70.0 -> 1.72.0", "node, rust"): self.assertIn(part, said)
+        self.assertIsNone(safety.approval(snapshot(), step, {}, run=self.brew("==> Would install 1 formula:\nrust 1\n")))
+        asked = safety.approval(snapshot(), step, {}, run=self.brew("Error: no formula", status=1))
+        self.assertIn("did not say what it would change: Error: no formula", safety.explain(asked))
 
-    def test_committed_inventory_reads_other_projects_without_running_checks(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            other = root / "another"
-            (other / ".git").mkdir(parents=True)
-            item = requirement("other", "compiler", root / "compiler")
-            target = requirement("one", "rust", root / "rust", "rust")
-            declarations = [(item["project"], item["revision"], {item["label"]: item["declaration"]}, False)]
-            with patch.object(safety, "committed_declarations", return_value=declarations):
-                snapshot = safety.discover(plan(target, {}), {"QUEUEKEEPER_CHECKOUTS_DIR": folder}, home=root)
-            self.assertEqual(snapshot["requirements"], [{**target, "trusted": True, "landed": False},
-                                                        {**item, "trusted": False, "landed": False}])
-            with patch.object(toolchains, "verify_each", return_value={"rust": {}}) as verify:
-                safety.recheck(snapshot, {}, toolchains.verify_each)
-            self.assertEqual(verify.call_count, 1)
-            self.assertEqual(snapshot["uncertainties"], [])
+    def test_a_command_a_script_and_an_unreadable_project_need_approval_and_a_download_does_not(self):
+        plain = self.brew("==> Would install 1 formula:\nrust 1\n")
+        steps = {provider: {"label": "a", "tool": "b", "provider": provider, "argv": ["brew", "install", "b"]}
+                 for provider in ("brew", "command", "script", "download")}
+        needs = lambda unread: {provider for provider, step in steps.items()
+                                if safety.approval(snapshot(uncertainties=unread), step, {}, run=plain)}
+        self.assertEqual(needs([]), {"command", "script"})
+        self.assertEqual(needs(["/repo: broken"]), {"brew", "command", "script"})
+
+    def test_linkage_runs_without_turning_homebrews_developer_mode_on(self):
+        with patch.object(safety.subprocess, "run") as run:
+            safety.brew(["linkage", "--test", "node"], {})
+            self.assertEqual(run.call_args.kwargs["env"]["HOMEBREW_DEVELOPER"], "1")
+            safety.brew(["uses", "node"], {})
+            self.assertNotIn("HOMEBREW_DEVELOPER", run.call_args.kwargs["env"])
+            self.assertEqual(run.call_args.kwargs["env"]["HOMEBREW_NO_INSTALL_CLEANUP"], "1")
+
+
+    def test_a_break_shows_in_a_package_whose_linkage_already_fails(self):
+        said = ("==> Checking node linkage\nMissing libraries:\n  liba.dylib (a)\nUndeclared dependencies with linkage:\n"
+                "  icu4c@78\n==> Checking git linkage\n")
+        run = lambda args, env, timeout: subprocess.CompletedProcess(args, 1, said, "")
+        self.assertEqual(safety.linked(["node", "git"], {}, run), {"node": ["liba.dylib (a)"], "git": []})
+        # Without the headings, each is asked about alone.
+        run = lambda args, env, timeout: subprocess.CompletedProcess(args, 1, "Missing libraries:\n  " + args[-1], "")
+        self.assertEqual(safety.linked(["node", "git"], {}, run), {"node": ["node"], "git": ["git"]})
+        state = lambda **found: {"tools": {}, "versions": {"node": ["26"]}, "linked": found}
+        self.assertEqual(safety.broken(state(node=["a"]), state(node=["a"])), [])
+        self.assertEqual(safety.broken(state(node=["a"]), state(node=["a", "b"]))[0]["verdict"], "cannot find b")
+
+
+class Conflicts(unittest.TestCase):
+    def test_only_another_download_in_the_same_place_is_refused(self):
+        mine = tool("cmake", provider="download", sha256="a" * 64, directory="/opt/cmake-4")
+        step = {"label": "build", "tool": "cmake", **mine}
+        for directory, digest, refused in (("/opt/cmake-4", "a" * 64, False), ("/opt/cmake-4", "b" * 64, True),
+                                           ("/opt/cmake-4/inner", "a" * 64, True), ("/opt/cmake-3", "b" * 64, False)):
+            other = {"cmake": tool("cmake", provider="download", sha256=digest, directory=directory)}
+            with self.subTest(directory=directory, digest=digest):
+                found = safety.conflicts(snapshot(("one", "build", {"cmake": mine}, True), ("two", "make", other, False)), step)
+                self.assertEqual(bool(found), refused)
+                if refused: self.assertIn("two/make/cmake", found[0])
+        self.assertEqual(safety.conflicts(snapshot(("two", "make", {"cmake": tool("cmake")}, False)),
+                                          {**step, "provider": "script"}), [])
+
+
+class Inventory(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.env = {"QUEUEKEEPER_CHECKOUTS_DIR": str(self.root), "HEAVY_SLOT_DIR": str(self.root / "records"),
+                    "PATH": f"{self.root / 'bin'}:/usr/bin:/bin"}
+        self.plan = {"project": "one", "revision": "reviewed", "toolchains": {"rust": {"tools": {"rust": tool("rust")}}},
+                     "steps": [], "known": []}
+
+    def checkout(self, name, source, landed=True):
+        folder = self.root / name
+        git = lambda *args: subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                            *args], check=True, capture_output=True)
+        folder.mkdir()
+        git("init", "-q")
+        (folder / "queuekeeper.json").write_text(source)
+        git("add", "queuekeeper.json")
+        git("commit", "-qm", "configuration")
+        if landed: git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return folder
+
+    def test_landed_declarations_count_once_and_a_branch_never(self):
+        node = {"node": {"tools": {"node": tool("node")}}}
+        self.checkout("two", json.dumps({"name": "two", "toolchains": node}))
+        self.checkout("three", json.dumps({"name": "three", "toolchains": node}))
+        self.checkout("branch-only", json.dumps({"name": "four", "toolchains": node}), landed=False)
+        self.checkout("other-tool", json.dumps({"name": "five"}))
+        fresher = {"node": {"tools": {"node": tool("node", after=[])}}}
+        self.plan["known"] = [{"project": "two", "revision": "sent", "toolchains": fresher},
+                              {"project": "one", "revision": "landed", "toolchains": {
+                                  "rust": {"tools": {"old": tool("old")}}, "docs": {"tools": {"doc": tool("doc")}}}}]
+        found = safety.discover(self.plan, self.env)
+        self.assertEqual(found["uncertainties"], [])
+        self.assertEqual({(item["project"], item["label"], item["selected"]) for item in found["requirements"]},
+                         {("one", "rust", True), ("one", "docs", False), ("two", "node", False), ("three", "node", False)})
+        by_project = {item["project"]: item for item in found["requirements"]}
+        self.assertEqual(by_project["two"]["revision"], "sent")
+        self.assertIn("rust", found["requirements"][0]["declaration"]["tools"])
+
+    def test_an_unreadable_landed_configuration_is_named(self):
+        self.checkout("broken", "{")
+        found = safety.discover(self.plan, self.env)
+        self.assertIn(str(self.root / "broken"), found["uncertainties"][0])
+        self.env["QUEUEKEEPER_CHECKOUTS_DIR"] = str(self.root / "absent")
+        self.assertIn("unavailable", safety.discover(self.plan, self.env)["uncertainties"][0])
+
+    def test_the_report_asks_only_about_steps_that_may_run(self):
+        (self.root / "download").mkdir()
+        steps = {"rust": {"provider": "brew", "argv": ["brew", "install", "rust"]},
+                 "held": {"provider": "script", "argv": ["./x"]},
+                 "owner": {"provider": "script", "argv": ["./x"], "needs": ["administrator"]},
+                 "kept": {"provider": "download", "directory": str(self.root / "download"), "sha256": "a"},
+                 "stale": {"provider": "download", "directory": str(self.root / "download"), "sha256": "a"}}
+        entry = {"tools": {name: tool(name) for name in steps}}
+        self.plan.update(toolchains={"rust": entry}, steps=[{"label": "rust", "tool": name, "verify": {}, **step}
+                                                            for name, step in steps.items()])
+        verdicts = {"rust": "ok", "held": "ok", "owner": "missing", "kept": "ok", "stale": "missing"}
+        toolchains.keep("one", "reviewed", {"rust": {name: {"verdict": verdict} for name, verdict in verdicts.items()}},
+                        self.root / "records/toolchains", declarations={"rust": entry})
+        def refuse(*_): raise AssertionError("Homebrew was asked about a tool that passes")
+        found = safety.report(self.plan, self.env, run=refuse)
+        self.assertEqual(found["approvals"], [])
+        self.assertEqual(len(found["conflicts"]), 1)
+        self.assertIn("rust/stale: ", found["conflicts"][0])
+        # With no reading, whatever could change something shared is asked about.
+        (next((self.root / "records/toolchains").iterdir())).unlink()
+        found = safety.report(self.plan, self.env, run=lambda args, env: subprocess.CompletedProcess(
+            args, 0, UPGRADE if args[0] == "install" else "", ""))
+        self.assertEqual([asked["tool"] for asked in found["approvals"]], ["rust/rust", "rust/held"])
+        self.assertEqual(found["conflicts"], [])
+
+
+class SharedLibrary(unittest.TestCase):
+    """`brew install rust` once upgraded llhttp and left node, which no project declared, unable to start
+    (vocaro/queuekeeper#528). A stand-in brew on PATH plays that Mac, so that setup runs as it does there."""
+
+    BREW = """\
+        #!/bin/sh
+        cd {root}
+        lib=$(cat llhttp)
+        case "$1 $2" in
+        "install --dry-run") echo "==> Would install 1 formula:"; echo "rust 1.100.1"
+            [ $lib = 9.5 ] || {{ echo "==> Would upgrade 1 dependency for rust:"; echo "llhttp 9.4 -> 9.5"; }} ;;
+        "install rust") echo 9.5 > llhttp; ln -sf /usr/bin/true bin/rustc ;;
+        "uses --installed") echo node ;;
+        "list --formula") echo "llhttp $lib"; echo "node 26.13.1_4" ;;
+        "linkage --test") shift 2
+            for name; do
+                [ $# = 1 ] || echo "==> Checking $name linkage"
+                [ $name = llhttp ] || [ $lib = 9.4 ] || printf 'Missing libraries:\\n  libllhttp.9.4.dylib (llhttp)\\n'
+                printf 'Undeclared dependencies with linkage:\\n  icu4c@78\\n'
+            done; exit 1 ;;
+        *) echo "unexpected: $*" >&2; exit 9 ;;
+        esac
+        """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        (self.root / "bin").mkdir()
+        (self.root / "llhttp").write_text("9.4")
+        host_isolation.executable(self.root / "bin/brew", textwrap.dedent(self.BREW).format(root=self.root))
+        self.env = {"PATH": f"{self.root / 'bin'}:/usr/bin:/bin", "QUEUEKEEPER_CHECKOUTS_DIR": str(self.root),
+                    "HOME": str(self.root)}
+        rust = {"rust": tool("rustc", provider="brew", package="rust")}
+        self.plan = {"project": "one", "revision": "abc", "toolchains": {"rust": {"tools": rust}}, "known": [], "steps": [
+            {"label": "rust", "tool": "rust", **rust["rust"], "argv": ["brew", "install", "rust"]}]}
+
+    def execute(self, **options):
+        return toolchain_install.execute(self.plan, {}, self.env, toolchains=toolchains, safety=safety, **options)
+
+    def test_the_upgrade_is_refused_until_approved_and_then_found_to_break_node(self):
+        result = self.execute()
+        self.assertEqual(result["toolchains"]["rust"]["rust"]["action"], "refused")
+        self.assertIn("llhttp 9.4 -> 9.5. Installed packages that use them: node", result["toolchains"]["rust"]["rust"]["detail"])
+        self.assertEqual((self.root / "llhttp").read_text(), "9.4")
+        result = self.execute(approved=True)
+        self.assertFalse(result["passed"])
+        self.assertIn("broke Homebrew's node", result["error"])
+        self.assertEqual(result["upgraded"], [{"name": "llhttp", "from": "9.4", "to": "9.5"}])
+        self.assertEqual(result["broken"][0]["verdict"], "cannot find libllhttp.9.4.dylib (llhttp)")
+
+    def test_an_install_that_upgrades_nothing_needs_no_approval(self):
+        (self.root / "llhttp").write_text("9.5")
+        result = self.execute()
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(result["toolchains"]["rust"]["rust"]["action"], "installed")
+
+
+if __name__ == "__main__":
+    unittest.main()

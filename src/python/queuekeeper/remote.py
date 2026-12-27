@@ -3446,9 +3446,13 @@ def main(root, config, args):
         revision = getattr(args, "rev", None)
         declared = config.get("toolchains") and not (args.formulae or args.imports)
         json_output = getattr(args, "json", False)
+        approved = getattr(args, "allow_shared_changes", False)
+        if approved and (args.check or not named):
+            raise ValueError(f"{toolchain_safety.APPROVE} goes with an install of declared toolchains: name them with --toolchain")
         if getattr(args, "plan", False):
             if args.check or args.formulae or args.imports:
                 raise ValueError("--plan only reviews declared toolchains; omit --check, formulae and --import")
+            if approved: raise ValueError(f"{toolchain_safety.APPROVE} goes with an install; --plan says whether it is needed")
             return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
         if named or revision or declared or json_output:
             if args.formulae or args.imports:
@@ -3456,7 +3460,7 @@ def main(root, config, args):
             if args.check:
                 return check_declared_toolchains(root, host, named, revision, json_output=json_output)
             from . import toolchain_install
-            return toolchain_install.install(root, host, named, revision, json_output=json_output)
+            return toolchain_install.install(root, host, named, revision, json_output=json_output, approved=approved)
         return setup(host, args.formulae, args.imports or [], args.check, root=root)
     asked = plugins.asked(args)
     if args.operation in ("run", "admit") and asked.devices:
@@ -3905,13 +3909,16 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
 
 def plan_declared_toolchains(root, host, names, revision=None, *, json_output=False):
     plan = toolchain_plan.build(root, host, names, revision)
+    sent = toolchain_plan.for_target(plan)
+    plan["knownProjects"] = sorted(entry["project"] for entry in sent["known"])
     try:
-        safety = ask(host, {"plan": plan}, program=toolchain_safety.__file__, timeout=120)
+        safety = ask(host, {"plan": sent}, program=toolchain_safety.__file__,
+                     timeout=120 + 10 * len(plan["steps"]))
         if not isinstance(safety, dict) or not all(isinstance(safety.get(key), list)
-                                                   for key in ("requirements", "uncertainties", "conflicts")):
+                                                   for key in ("requirements", "uncertainties", "conflicts", "approvals")):
             raise ValueError("receiver returned an incomplete safety inventory")
     except (Unavailable, ValueError) as error:
-        safety = {"requirements": [], "uncertainties": [str(error)],
+        safety = {"requirements": [], "uncertainties": [str(error)], "approvals": [],
                   "conflicts": [f"{host}: cannot establish compatibility: {error}; restore receiver access and replan"]}
     plan["safety"] = safety
     if json_output:

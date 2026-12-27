@@ -4861,8 +4861,13 @@ qk remote setup --plan --toolchain book-tools --host NAME
 This fetches and pins the latest landed main, prints the selected host and executable search
 directories, and lists the planned steps with their prerequisites and owner actions. Add
 `--json` for the same plan in structured form. An explicit `--rev COMMIT` selects a committed
-revision and identifies a non-main source. Planning invokes neither verification commands nor
-installers. Use the full revision printed in the plan when proceeding, even if main advances.
+revision and identifies a non-main source. Planning runs no verification command and
+no installer, and changes no installed tool. For each Homebrew package it may install, it asks that Mac
+what Homebrew would do (`brew install --dry-run`), for which Homebrew may fetch package descriptions.
+`last check` beside a tool is what the latest check kept on that Mac found, and when;
+it appears only if that check used the same declaration. Setup checks again and skips a tool that
+still passes. The plan exits 1 if a step conflicts with another toolchain. A step marked
+`needs --allow-shared-changes` runs only [with that flag](#shared-host-installer-safety). Use the full revision printed in the plan when proceeding, even if main advances.
 
 An example mixing a formula, a versioned download (illustrative URL and digest), and
 a command that depends on Quarto:
@@ -4923,8 +4928,8 @@ declare its host prerequisites separately. Scripts and command steps must be rev
 noninteractive, unprivileged execution. A download must be a ZIP or tar archive containing files
 and directories with an existing, canonical parent directory and an absent destination. Extraction
 is staged privately and published atomically after checking the SHA-256 digest; existing destinations
-need owner inspection if they fail verification. Shared-host conflict checks can refuse an
-installation that risks other declared dependencies. Setup leaves the account's login profile alone.
+need owner inspection if they fail verification. A step that may change what other tools use
+[needs your approval](#shared-host-installer-safety). Setup leaves the account's login profile alone.
 
 Automatic placement checks the lane's required toolchains and passes over Macs whose checks fail.
 The receiving Mac checks again before its provision lane starts; the admitted lane verifies again
@@ -4941,34 +4946,38 @@ search path, add that directory to the toolchain's `paths` and repeat the checks
 
 #### Shared-host installer safety
 
-Declared installation considers the selected revision, the other toolchains in its configuration,
-committed configurations in Git checkouts beneath the receiving Mac's checkout directory
-(`QUEUEKEEPER_CHECKOUTS_DIR`, normally `~/Development`), and checkout or pending dispatch commits held by its farm repositories.
-It also looks for advisory verification records whose declared requirements can no longer be
-identified. Reconnect or restore the corresponding committed configuration before installing.
-An inventory with more than 100 distinct revisions per repository requires the owner to reconcile
-old worktrees or pending receiver refs before a shared installation. Checks outside the selected
-labels run only for landed declarations whose digest matches a retained reading; other
-configurations constrain the proposed changes.
-The retained check's verdict and version never establish compatibility.
+A Homebrew installation can upgrade a shared library and so break a tool that another project uses, even
+one no project declares. Setup finds out beforehand what a step would change, and checks afterwards what
+it broke:
 
-A Homebrew installation can upgrade shared libraries even when its requested formula is entirely
-unrelated to another executable. Declared formulae, casks and arbitrary installation commands or
-scripts are refused when other configured toolchains could be affected and their compatibility
-cannot be established. The plan names the potentially affected projects, labels and requirements.
-The installer repeats the safety check before changes. An integrity-checked archive installed into
-an unused directory with disjoint executable paths can coexist with another version of the same
-tool. Python import checks may depend on interpreter-specific search directories that a read-only
-plan cannot establish. Use separate paths in each toolchain or a dedicated Mac when a shared
-change cannot be established safe.
+| Step | What setup does |
+| --- | --- |
+| `brew`, `brew-cask` that upgrades nothing installed | Runs it. |
+| `brew`, `brew-cask` that upgrades installed packages | Needs `--allow-shared-changes`. The plan names each package with both versions, and the installed packages that use it. |
+| `command`, `script` | Needs `--allow-shared-changes`, since what it changes cannot be known beforehand. |
+| `download` | Runs it. It adds one directory and replaces nothing. |
+| A download into a directory that another declared toolchain uses for a different download | Refuses it. Give it a directory of its own. |
 
-After installation the checks run again using each affected toolchain's own effective paths.
-A regression, including a command that cannot start because a shared library is missing, prevents
-a successful setup verdict. Configuration discovery is bounded to the selected declaration,
-known receiver repositories and retained records. It does not discover tools used only in
-unregistered projects or hidden dependencies of arbitrary scripts, or provide a transactional
-rollback for host mutations. Arrange those dependencies and any administrator steps with the Mac's
-owner.
+The flag approves what the plan shows, so read the plan first. When a step needs the flag, the plan's last
+line, the command to run, includes it. Setup asks Homebrew again right before each step, and without the
+flag it refuses a step that would upgrade something, whatever the plan said earlier. A step for a tool
+that already passes does not run and needs no flag. Neither does one with owner actions, which you run
+yourself.
+
+Before the first installation and after each one, setup checks every toolchain the Mac's projects have
+landed, each with its own search directories, and Queuekeeper's own tools. After an upgrade it also checks
+that the installed packages that use what was upgraded still find their libraries. If something that worked
+before no longer does, setup stops there and exits 1. It names what broke, with its version before and
+after, and the packages the step upgraded, and prints the `qk farm pause` command that keeps work off that
+Mac until you repair it. It undoes nothing and pauses nothing itself. Homebrew keeps the versions it
+replaced, since setup turns its cleanup off.
+
+What the projects need comes from landed `main` only: that of each project the sending Mac has a checkout
+of, and of the other checkouts beneath the receiving Mac's checkout directory (`QUEUEKEEPER_CHECKOUTS_DIR`,
+normally `~/Development`). The plan names the projects the sending Mac knew. Landing on a project's `main`
+counts as the review of its read-only checks, so setup runs them on that Mac, but none that only a branch
+declares. If one of these configurations cannot be read, nothing checks
+that project's tools: the plan names it, and every step except a download then needs the flag.
 
 #### Python imports
 

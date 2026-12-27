@@ -2266,6 +2266,9 @@ def command_parser(plugged):
                               "versions of named formulae on both Macs")
     remote_setup.add_argument("--plan", action="store_true", help="review the committed toolchain installation plan without running it")
     remote_setup.add_argument("--toolchain", action="append", metavar="LABEL", help="select the declared toolchain (repeatable)")
+    remote_setup.add_argument("--allow-shared-changes", action="store_true", help="with --toolchain, also run the steps "
+                              "that --plan says need it: those that upgrade packages other tools on that Mac may use, "
+                              "and commands and scripts, whose effects cannot be known beforehand")
     remote_setup.add_argument("--rev", metavar="COMMIT", help="use the toolchains declared in this committed revision instead of origin/main")
     remote_setup.add_argument("--json", action="store_true", help="return a declared toolchain check or plan as JSON")
     for choice in (remote_run, remote_admit, remote_setup):

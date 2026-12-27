@@ -1,5 +1,6 @@
 import host_isolation  # noqa: F401
 
+import contextlib
 import hashlib
 import io
 import json
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 import zipfile
 
-from queuekeeper import toolchain_install, toolchains
+from queuekeeper import toolchain_install, toolchain_safety, toolchains
 
 
 class Installation(unittest.TestCase):
@@ -17,9 +18,12 @@ class Installation(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name).resolve()
-        self.safety = Mock()
-        self.safety.conflicts.return_value = []
-        self.safety.recheck.return_value = []
+        self.safety = Mock(wraps=toolchain_safety, APPROVE=toolchain_safety.APPROVE)
+        self.safety.discover = Mock(return_value={'requirements': [], 'uncertainties': [], 'common': []})
+        self.safety.conflicts = Mock(return_value=[])
+        self.safety.approval = Mock(return_value=None)
+        self.works = {'tools': {}, 'versions': {}, 'linked': {}, 'asked': []}
+        self.safety.state = Mock(side_effect=lambda *_: self.works)
         self.steps = []
         for name, after in [('quarto', []), ('tinytex', ['quarto'])]:
             self.steps.append({'label': 'book', 'tool': name, 'provider': 'command', 'install': ['install', name],
@@ -117,22 +121,55 @@ class Installation(unittest.TestCase):
                 toolchain_install.download(step)
             self.assertEqual(fetch.call_count, 1)
 
-    def test_shared_host_regression_stops_installation(self):
-        def shared(verdict):
-            return [{'project': 'other', 'revision': 'abc', 'label': 'docs', 'tools': {'node': {'verdict': verdict}}}]
-        self.safety.recheck.side_effect = [shared('ok'), shared('missing')]
+    def test_a_broken_tool_of_another_project_stops_installation(self):
+        def shared(verdict, version):
+            return {'tools': {('other', 'docs', 'node'): {'verdict': verdict, 'version': version}}, 'versions': {}, 'linked': {}, 'asked': []}
+        self.safety.state.side_effect = [shared('ok', '26.1'), shared('wrong version', '27.0')]
         result = self.execute(self.install)
         self.assertFalse(result['passed'])
-        self.assertEqual(result['affected'], shared('missing'))
+        self.assertEqual([(each['name'], each['from'], each['to']) for each in result['broken']],
+                         [('other/docs/node', '26.1', '27.0')])
+        self.assertIn('Installing book/quarto broke other/docs/node.', result['error'])
         self.assertEqual(self.called, ['quarto'])
+
+    def test_a_step_that_needs_approval_runs_only_with_it(self):
+        self.safety.approval.side_effect = lambda snapshot, step, env: {
+            'tool': 'book/quarto', 'reasons': ['it upgrades installed packages'], 'dependents': ['node'],
+            'upgrades': [{'name': 'llhttp', 'from': '9.4', 'to': '9.5'}]} if step['tool'] == 'quarto' else None
+        result = self.execute(self.install)
+        quarto = result['toolchains']['book']['quarto']
+        self.assertEqual(quarto['action'], 'refused')
+        self.assertIn('llhttp 9.4 -> 9.5', quarto['detail'])
+        self.assertIn('node', quarto['detail'])
+        self.assertIn('--allow-shared-changes', quarto['detail'])
+        self.assertEqual(self.called, [])
+        self.safety.state.assert_not_called()
+        result = toolchain_install.execute(self.plan, {}, {}, toolchains=toolchains, safety=self.safety,
+                                           provider=self.install, approved=True)
+        self.assertTrue(result['passed'])
+        self.assertEqual(self.called, ['quarto', 'tinytex'])
+        self.assertEqual(self.safety.state.call_args_list[0].args[-1], ['node', 'llhttp'])
+
+    def test_an_owner_step_needs_no_approval_from_setup(self):
+        self.steps[0]['needs'] = ['administrator']
+        self.safety.approval.return_value = {'tool': 'x', 'reasons': ['unknown'], 'upgrades': [], 'dependents': []}
+        self.assertEqual(self.execute(self.install)['toolchains']['book']['quarto']['action'], 'owner')
+        self.safety.approval.assert_not_called()
+
+    def test_a_tool_that_already_failed_elsewhere_does_not_stop_an_installation(self):
+        self.works = {'tools': {('other', 'docs', 'node'): {'verdict': 'missing'}}, 'versions': {}, 'linked': {'node': ['a']}, 'asked': []}
+        result = self.execute(self.install)
+        self.assertTrue(result['passed'])
+        self.assertEqual(self.called, ['quarto', 'tinytex'])
 
     def test_command_and_brew_use_exact_plan_argv(self):
         for argv in (['brew', 'install', 'quarto'], ['brew', 'install', '--cask', 'quarto'],
                      ['quarto', 'install', 'tinytex', '--no-prompt']):
             with self.subTest(argv=argv), patch.object(toolchain_install.subprocess, 'run') as run:
-                toolchain_install.execute_provider({'provider': 'command', 'argv': argv}, {'PATH': '/custom'}, {})
+                toolchain_install.execute_provider({'provider': 'command', 'argv': argv}, toolchain_safety.homebrew({'PATH': '/custom'}), {})
                 self.assertEqual(run.call_args.args[0], argv)
                 self.assertEqual(run.call_args.kwargs['env']['PATH'], '/custom')
+                self.assertEqual(run.call_args.kwargs['env']['HOMEBREW_NO_INSTALL_CLEANUP'], '1')
                 self.assertEqual(run.call_args.kwargs['stdin'], toolchain_install.subprocess.DEVNULL)
 
     def test_sender_keeps_large_scripts_out_of_ssh_arguments(self):
@@ -140,9 +177,25 @@ class Installation(unittest.TestCase):
         self.plan.update({'project': 'demo', 'host': 'mac', 'source': 'origin/main', 'revision': 'abc'})
         payload = {'install.sh': 'private-script-contents' * 4000}
         response = Mock(returncode=0, stdout=json.dumps({'passed': False, 'error': 'owner needed'}), stderr='')
+        known = [{'project': 'other', 'revision': 'def', 'toolchains': {}}]
         with patch.object(toolchain_plan, 'build', return_value=self.plan), \
+                patch.object(toolchain_plan, 'known', return_value=known), \
                 patch.object(toolchain_install, 'script_bytes', return_value=payload), \
                 patch.object(remote, 'ssh', return_value=response) as ssh:
             self.assertEqual(toolchain_install.install(self.directory, 'mac', ['book'], 'abc', json_output=True), 1)
-        self.assertNotIn('private-script-contents', ssh.call_args.args[1])
-        self.assertEqual(json.loads(ssh.call_args.kwargs['input'])['request']['scripts'], payload)
+            sent = ssh.call_args
+            response.stdout = json.dumps({'passed': False, 'error': 'Installing a/b broke c.', 'upgraded': [], 'broken': [
+                {'name': "Homebrew's node", 'verdict': 'missing libraries', 'path': None, 'from': '26.13.1', 'to': '26.13.1'}]})
+            with patch.object(remote, 'called', return_value='studio'), contextlib.redirect_stderr(io.StringIO()) as said, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(toolchain_install.install(self.directory, 'mac', ['book'], 'abc', approved=True), 1)
+            approved = json.loads(ssh.call_args.kwargs['input'])['request']['approved']
+        self.assertTrue(approved)
+        self.assertIn('qk farm pause studio', said.getvalue())
+        self.assertIn("Homebrew's node: missing libraries, version 26.13.1 before, 26.13.1 now", said.getvalue())
+        self.assertIn('--rev abc --allow-shared-changes', said.getvalue())
+        self.assertNotIn('private-script-contents', sent.args[1])
+        request = json.loads(sent.kwargs['input'])['request']
+        self.assertFalse(request['approved'])
+        self.assertEqual(request['scripts'], payload)
+        self.assertEqual(request['plan']['known'], known)
