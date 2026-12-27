@@ -13,6 +13,25 @@
       "budgetMinutes": 20,
       "testMap": true
     },
+    "repository-rules": {
+      "command": ["python3", "scripts/qk", "unittest", "--unadmitted", "-s", "tests", "--split", "class", "--jobs", "6",
+                  "architecture",
+                  "integration.test_host_isolation.InheritedVariableTests",
+                  "integration.test_host_isolation.HostIsolationTests.test_every_test_module_imports_host_isolation",
+                  "integration.test_host_isolation.HostIsolationTests.test_no_test_module_marks_a_file_executable_itself",
+                  "integration.test_host_isolation.HostIsolationTests.test_no_test_module_starts_qk_with_an_environment_that_drops_the_isolation",
+                  "integration.test_core.EntryPointTests",
+                  "integration.test_remote.EarlierNameTests",
+                  "core.test_command_list.CommandList.test_every_command_is_listed_once",
+                  "core.test_lane_coverage.ThisRepository",
+                  "core.test_package_guides",
+                  "core.test_packaged.Formula",
+                  "core.test_plugin_lists",
+                  "core.test_release.VersionsAgree.test_every_version_reference_in_this_checkout_agrees",
+                  "core.test_setup_examples",
+                  "core.test_waiting.FixedWaitTests.test_the_toolkit_holds_none"],
+      "timeout": 120
+    },
     "setup-examples": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "core.test_setup_examples"],
       "timeout": 60
@@ -40,13 +59,13 @@
     }
   },
   "testLanes": {
-    "selects": {"sim-key-smoke": []},
+    "selects": {"repository-rules": ["tests/architecture/"], "sim-key-smoke": []},
     "skip": {
       "tests/apple/fixtures/XCTestShards/": "a Swift package the XCTest shard tests stand in for; built by hand against the real toolchain as their positive control, and FailingTests fails on purpose",
       "tests/apple/fixtures/SimulatorSmoke/": "a Swift package kept as a fixture for simulator tests, not a suite of Queuekeeper's own",
       "tools/settings-template-probe/": "the Settings template-copy qualification probe (vocaro/queuekeeper#55), run by hand through its run.py as a record"}},
   "queue": {
-    "preflight": [],
+    "preflight": ["repository-rules"],
     "unread": {"paths": {
       "doc/user_guide.md": {
         "why": "only test_setup_examples (the JSON setup examples and agent rules agents copy, vocaro/queuekeeper#147 and vocaro/queuekeeper#605), test_plugin_lists (its Further reading), test_package_guides (anchors the packaged guides link to) and test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) read it",

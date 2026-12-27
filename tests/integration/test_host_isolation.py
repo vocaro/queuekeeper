@@ -1,4 +1,5 @@
 import ast
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -448,6 +449,13 @@ LEFT = ("import json, os, sys; sys.path[:0] = sys.argv[1:3]; named = set(json.lo
         "if name.startswith(host_isolation.PREFIXES) or name in named}))")
 
 
+@cache
+def parsed(text, name):
+    """The syntax tree of text, the module name's. The checks below each read the whole toolkit, so they share it."""
+    return ast.parse(text, name)
+
+
+@cache
 def toolkit_code():
     """The toolkit's code outside its tests: the package, the plugins, the launchers and the tools, Python modules and
     the Python scripts without a suffix among them (a shim, scripts/duo-pose)."""
@@ -460,6 +468,7 @@ def toolkit_code():
     return found
 
 
+@cache
 def toolkit_variables(paths=None, root=TOOLKIT):
     """Every variable of the toolkit's prefixes that the code in paths (the toolkit's) names, as {name: ["file:line", ...]}
     in the order of the names.
@@ -471,7 +480,7 @@ def toolkit_variables(paths=None, root=TOOLKIT):
     function or an attribute named QUEUEKEEPER_* (vocaro/queuekeeper#346), and nor is a comment."""
     found = {}
     for path in toolkit_code() if paths is None else paths:
-        for node in ast.walk(ast.parse(path.read_text(), str(path))):
+        for node in ast.walk(parsed(path.read_text(), str(path))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str): names = VARIABLE.findall(node.value)
             elif isinstance(node, ast.keyword) and node.arg and VARIABLE.fullmatch(node.arg): names = [node.arg]
             else: continue
@@ -508,7 +517,7 @@ def child_variables(paths, root=TOOLKIT):
     cli's environment(**values)), a name built at run time, an environment the code names otherwise, or a
     variable set in the text of a shell command (remote's `DEVELOPER_DIR=... qk` over ssh). The toolkit's own prefixes
     are planted by name, wherever the code names them, so this matters only for a variable of another name."""
-    trees = {path: ast.parse(path.read_text(), str(path)) for path in paths}
+    trees = {path: parsed(path.read_text(), str(path)) for path in paths}
 
     def constants(tree, kind):
         return {target.id: node.value for node in tree.body if isinstance(node, ast.Assign) and isinstance(node.value, kind)
@@ -653,7 +662,7 @@ class InheritedVariableTests(unittest.TestCase):
                 subprocess.run(["true"], env=dict(os.environ, QUEUEKEEPER_PLANTED_KEYWORD="1"))
                 subprocess.run(["sh", "-c", f"QUEUEKEEPER_PLANTED_SHELL=1 {NAME}"])
                 '''))
-            found = toolkit_variables([module], Path(directory))
+            found = toolkit_variables((module,), Path(directory))
         self.assertEqual(list(found), ["HEAVY_PLANTED_GETENV", "QUEUEKEEPER_PLANTED_BY_NAME", "QUEUEKEEPER_PLANTED_ENV",
                                        "QUEUEKEEPER_PLANTED_GET", "QUEUEKEEPER_PLANTED_KEYWORD", "QUEUEKEEPER_PLANTED_SHELL",
                                        "QUEUEKEEPER_PLANTED_SUBSCRIPT"])

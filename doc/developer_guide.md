@@ -5190,8 +5190,15 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 
 ## Checks this repository runs
 
-- **No preflight lanes.** Queuekeeper has no spelling check of its own, and this repository runs
-  none before the gate. See [Spelling](#spelling), below.
+- **The repository-wide rules.** The `repository-rules` lane is this repository's one
+  [preflight lane](user_guide.md#preflight-lanes), so `qk land` refuses a change that breaks a rule before it is
+  queued, where the gate would find it only in a batch and bisect. Run it with `python3 scripts/qk preflight`. It holds
+  `tests/architecture/`, and the tests elsewhere that scan the whole repository for a rule that a change to any
+  file can break, so that its author would not think to run them. Add such a test to the lane's command, or put it
+  in `tests/architecture/`, which the lane runs whole. Leave out tests of one component's behavior and tests that depend on
+  the Mac's load: the lane runs without admission, and must stay well under the 60 s after which the
+  worker runs it again admitted. Its `--unadmitted` is needed, since `qk unittest` started
+  with no admission otherwise waits for one. Queuekeeper has no spelling check. See [Spelling](#spelling), below.
 - **Docs check.** `python3 scripts/qk docs check` checks links, anchors and the `qk` commands a
   document tells a reader to type. See [Docs check](#docs-check), below.
 - **The setup examples and agent rules.** `tests/core/test_setup_examples.py` parses each complete
