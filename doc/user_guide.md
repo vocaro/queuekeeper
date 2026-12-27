@@ -4834,8 +4834,25 @@ lane to one Mac with `here`.
 
 The example is part of `queuekeeper.json`. A `verify` command is an argv, never shell source. It
 must be a read-only host check independent of the checked-out project, since it runs from the
-account's home directory. A command must exit zero, and with `atLeast` its first dotted numeric
-version on stdout or stderr must meet the minimum. A path check tests existence. All added paths
+account's home directory. A command must exit zero. It can also carry one rule for the version it prints:
+
+| Rule | Meets it | Does not |
+| --- | --- | --- |
+| `"atLeast": "1.24"` | 1.24, 1.30, 2 | 1.9 |
+| `"version": "4.3.2"` | 4.3.2 | 4.3.3, 4.3.20, 4.5.2 |
+| `"version": "21"` | 21, 21.0.13 | 2, 22 |
+
+`version` matches the numbers you give from the left, so give all of them for one exact version. The version
+is the first number the command prints, on stdout and then stderr. If the command prints another number
+first, name the text before the version in `precededBy`, as for `swift --version`:
+
+```json
+{"command": ["swift", "--version"], "version": "6.4", "precededBy": "Apple Swift version"}
+```
+
+Only the numbers count: a suffix such as `-rc1` is not read. The report shows the tool's own path and
+version, so prefer a rule to a script that compares versions. If a tool goes by different names, put the
+directory of the one you mean first in `paths`. A path check tests existence. All added paths
 must be absolute or start with `~/`; they apply to verification and the named admitted lanes'
 commands without changing the login profile. The existing build-tool wrappers still apply.
 A group uses the ordered paths of all its labels and verifies all its declared tools together.
@@ -4907,7 +4924,15 @@ provider requires an HTTPS URL, explicit version, SHA-256 digest and absolute or
 installation directory. The `command` provider takes an argv. Dependencies in `after` name
 tools in the same toolchain and must be acyclic. Owner actions in `needs` can be
 `administrator`, `license` or `interactive`. A command that starts with `sudo` or `su`
-always requires the owner. Declare any other privilege or interaction requirements explicitly.
+always requires the owner.
+
+**A version needs a provider that can promise it.** Homebrew installs whatever version a package has that
+day, so `version` with `brew` or `brew-cask` is accepted only for a versioned package that covers it, such as
+`node@26` for version `26`, but not `26.1`. For one exact version use `download`, whose URL and SHA-256 fix
+it, with a directory of its own listed in `paths`, so that other projects keep their version. For a tool with
+an installer that takes a version, such as `rustup`, use `command`.
+
+Declare any other privilege or interaction requirements explicitly.
 
 After resolving any conflicts, run the plan's printed command to install. Check the same revision afterward.
 
@@ -4925,8 +4950,8 @@ the owner, and leaves placement labels to the owner.
 
 A script runs from private temporary staging with only its reviewed executable file available;
 declare its host prerequisites separately. Scripts and command steps must be reviewed for
-noninteractive, unprivileged execution. A download must be a ZIP or tar archive containing files
-and directories with an existing, canonical parent directory and an absent destination. Extraction
+noninteractive, unprivileged execution. A download must be a ZIP or tar archive containing files,
+directories and symbolic links to something in the same archive, with an existing, canonical parent directory and an absent destination. Extraction
 is staged privately and published atomically after checking the SHA-256 digest; existing destinations
 need owner inspection if they fail verification. A step that may change what other tools use
 [needs your approval](#shared-host-installer-safety). Setup leaves the account's login profile alone.
@@ -4957,6 +4982,7 @@ it broke:
 | `command`, `script` | Needs `--allow-shared-changes`, since what it changes cannot be known beforehand. |
 | `download` | Runs it. It adds one directory and replaces nothing. |
 | A download into a directory that another declared toolchain uses for a different download | Refuses it. Give it a directory of its own. |
+| A tool that another declared toolchain needs at another version, under the same command and with the same `paths` | Refuses it. Keep the versions apart with a download and `paths`. |
 
 The flag approves what the plan shows, so read the plan first. When a step needs the flag, the plan's last
 line, the command to run, includes it. Setup asks Homebrew again right before each step, and without the

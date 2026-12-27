@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -89,6 +90,40 @@ class Installation(unittest.TestCase):
                 toolchain_install.download(step)
         self.assertFalse(target.exists())
         self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_archive_links_stay_inside(self):
+        def archive(kind, *members):
+            path = self.directory / f'archive.{kind}'
+            if kind == 'tar':
+                with tarfile.open(path, 'w') as package:
+                    for name, leads_to in members:
+                        member = tarfile.TarInfo(name)
+                        if leads_to is None:
+                            member.size = 4
+                            package.addfile(member, io.BytesIO(b'data'))
+                        else:
+                            member.type, member.linkname = tarfile.SYMTYPE, leads_to
+                            package.addfile(member)
+            else:
+                with zipfile.ZipFile(path, 'w') as package:
+                    for name, leads_to in members:
+                        member = zipfile.ZipInfo(name)
+                        member.external_attr = (0o100644 if leads_to is None else 0o120755) << 16
+                        package.writestr(member, 'data' if leads_to is None else leads_to)
+            return path
+        # As in a macOS framework, with a link to a file through another link, named before both.
+        framework = [('F/Qt', 'Versions/Current/Qt'), ('F/Versions/Current', 'A'), ('F/Versions/A/Qt', None)]
+        file = ('F/Versions/A/Qt', None)
+        for kind in ('tar', 'zip'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir=self.directory) as target:
+                toolchain_install.extract(archive(kind, *framework), Path(target))
+                self.assertEqual((Path(target) / 'F/Qt').read_bytes(), b'data')
+            for members in ([file, ('out', '../outside')], [file, ('out', '/etc')], [file, ('gone', 'F/absent')],
+                            [file, ('F/up', '..'), ('out', 'F/up/../../outside')], [file, ('loop', 'loop')],
+                            [file, ('out', '/private/tmp'), ('out/written', '../F')]):
+                with self.subTest(kind=kind, members=members), tempfile.TemporaryDirectory(dir=self.directory) as target:
+                    with self.assertRaisesRegex(ValueError, 'Unsafe archive'):
+                        toolchain_install.extract(archive(kind, *members), Path(target))
 
     def test_script_integrity_is_checked_before_execution(self):
         step = {'provider': 'script', 'script': 'install.sh', 'scriptSHA256': '0' * 64, 'argv': ['./install.sh']}

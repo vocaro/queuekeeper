@@ -25,10 +25,75 @@ class Toolchains(unittest.TestCase):
         schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
         self.assertIn("toolchains", schema["properties"])
         for check in [{"command": "demo --version"}, {"command": ["./demo"]}, {"path": "relative"},
-                      {"command": ["demo"], "atLeast": "latest"}, {"command": ["demo"], "install": ["brew"]}]:
+                      {"command": ["demo"], "atLeast": "latest"}, {"command": ["demo"], "version": "4.3.x"},
+                      {"command": ["demo"], "version": 26}, {"path": "/opt/demo", "version": "1"},
+                      {"command": ["demo"], "atLeast": "1", "version": "1"}, {"command": ["demo"], "precededBy": "x"},
+                      {"command": ["demo"], "version": "1", "precededBy": " "}, {"command": ["demo"], "install": ["brew"]}]:
             source["toolchains"]["compiler"]["tools"]["demo"]["verify"] = check
             with self.subTest(check=check), self.assertRaises(ValueError):
                 config.parse(json.dumps(source))
+
+    def test_a_version_parses_unless_homebrew_cannot_promise_it(self):
+        source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations("/opt/demo")}
+        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        described = next(choice["properties"] for choice in schema["properties"]["toolchains"]["additionalProperties"][
+            "properties"]["tools"]["additionalProperties"]["properties"]["verify"]["oneOf"] if "command" in choice["properties"])
+        self.assertEqual(set(described), {"command", "precededBy", *toolchains.RULES})
+        formula = lambda package: {"provider": "brew", "package": package}
+        for provider, wanted, valid in [
+                ({}, "4.3.2", True), ({"provider": "command", "install": ["rustup", "1.95"]}, "1.95", True),
+                (formula("node@26"), "26", True), (formula("tap/tools/python@3.12"), "3.12", True), (formula("python@3.12"), "3", True),
+                (formula("node@26"), "26.1", False), (formula("node@26"), "2", False), (formula("node"), "26", False),
+                (formula("cmake"), "4.3.2", False), ({"provider": "brew-cask", "package": "quarto"}, "1.11", False)]:
+            verify = {"command": ["demo", "--version"], "version": wanted, "precededBy": "demo"}
+            source["toolchains"]["compiler"]["tools"]["demo"] = {**provider, "verify": verify}
+            with self.subTest(provider=provider, wanted=wanted):
+                if valid: self.assertEqual(config.parse(json.dumps(source))["toolchains"], source["toolchains"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "versioned package.*or use the download provider"):
+                        config.parse(json.dumps(source))
+
+    def test_a_version_matches_whole_components(self):
+        for rule, wanted, yes, no in [
+                ("atLeast", "2.1", ["2.1", "2.1.0", "2.10", "3"], ["2.0.9", "2", "1.9"]),
+                ("version", "4.3.2", ["4.3.2", "4.3.2.1"], ["4.3.20", "4.3.3", "4.3", "4.5.2"]),
+                ("version", "21", ["21", "21.0.13"], ["2", "210", "22", "1.21"]),
+                ("version", "3.12", ["3.12", "3.12.4"], ["3.1", "3.120", "3.13.0", "3", "4.3.12"])]:
+            for found in yes + no:
+                with self.subTest(rule=rule, wanted=wanted, found=found):
+                    self.assertEqual(toolchains.meets({rule: wanted}, found), found in yes)
+
+    def test_the_version_is_the_first_number_or_the_first_after_the_named_text(self):
+        swift = "swift-driver version: 1.127.14.1 Apple Swift version 6.4.1 (swiftlang-6.4.1.2)"
+        for output, preceded_by, version in [
+                ("v26.12.1\n", None, "26.12.1"), ("rustc 1.95.0 (59807616e 2026-04-14)", None, "1.95.0"),
+                ('openjdk version "21.0.13" 2026-10-20', None, "21.0.13"), ("no number", None, None),
+                ("q2 (quarto 2) 2.0.55\n", None, "2"), ("q2 (quarto 2) 2.0.55\n", "(quarto 2)", "2.0.55"),
+                (swift, None, "1.127.14.1"), (swift, "Apple Swift version", "6.4.1"), (swift, "Swift 7", None)]:
+            with self.subTest(output=output, preceded_by=preceded_by):
+                self.assertEqual(toolchains.printed_version(output, preceded_by), version)
+
+    def test_a_version_rule_reports_the_tools_own_path_and_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            wanted = declarations(folder)
+            settings = wanted["compiler"]["tools"]["demo"]
+            host_isolation.executable(Path(folder) / "demo", "#!/bin/sh\necho 'demo 9 version 4.5.2'\n")
+            for version, preceded_by, verdict, said in [
+                    ("4.5.2", "version", "ok", "(4.5.2, requires 4.5.2)"), ("4", "version", "ok", "(4.5.2, requires 4)"),
+                    ("4.3.2", "version", "wrong version", "(4.5.2, requires 4.3.2)"),
+                    ("4", "release", "unverified", "(printed no version; requires 4)")]:
+                settings["verify"] = {"command": ["demo", "--version"], "version": version, "precededBy": preceded_by}
+                with self.subTest(version=version, preceded_by=preceded_by):
+                    result = toolchains.verify_each(wanted, {"PATH": "/usr/bin"})
+                    reading = result["compiler"]["demo"]
+                    self.assertEqual((reading["verdict"], reading["path"]), (verdict, str(Path(folder) / "demo")))
+                    self.assertTrue(toolchains.complete(wanted, result))
+                    self.assertIn(said, next(toolchains.lines(result)))
+                    if verdict == "unverified": continue
+                    # A verdict that disagrees with its version, or a reading of another rule, is no reading.
+                    flipped = {"ok": "wrong version", "wrong version": "ok"}[verdict]
+                    self.assertFalse(toolchains.valid_reading({**reading, "verdict": flipped}, settings["verify"]))
+                    self.assertFalse(toolchains.valid_reading(reading, {"command": ["demo"], "atLeast": version}))
 
     def test_python_import_configuration(self):
         source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations("/opt/demo")}
@@ -140,9 +205,9 @@ class Toolchains(unittest.TestCase):
     def test_doctor_checks_only_labeled_macs_and_reports_actual_failure(self):
         config = {"name": "Demo", "toolchains": declarations("/opt/demo")}
         labels = {"labels": ["compiler"], "takes": {}}
-        ok = {"compiler": {"demo": {"verdict": "ok", "path": "/opt/demo/demo", "version": "2.1", "atLeast": "2.1"}}}
+        ok = {"compiler": {"demo": {"verdict": "ok", "path": "/opt/demo/demo", "version": "2.1", "requires": "2.1 or newer"}}}
         wrong = {"compiler": {"demo": {"verdict": "wrong version", "path": "/opt/demo/demo",
-                                        "version": "1.0", "atLeast": "2.1"}}}
+                                        "version": "1.0", "requires": "2.1 or newer"}}}
         with patch.object(remote.git_state, "git", side_effect=["a" * 40, json.dumps(config)] * 3), \
                 patch.object(remote.farm, "destinations", return_value=("second", "unlabeled")), \
                 patch.object(remote.farm, "named", side_effect=lambda host: host), \
@@ -206,7 +271,7 @@ class Toolchains(unittest.TestCase):
 
     def test_remote_check_pins_commit_and_requires_complete_answer(self):
         declaration = {"name": "Demo", "toolchains": declarations("/opt/demo")}
-        verified = {"verdict": "ok", "path": "/opt/demo/demo", "version": "2.2", "atLeast": "2.1"}
+        verified = {"verdict": "ok", "path": "/opt/demo/demo", "version": "2.2", "requires": "2.1 or newer"}
         with patch.object(remote.git_state, "git", side_effect=["", "a" * 40, json.dumps(declaration)]) as git, \
                 patch.object(remote, "ask", return_value={"compiler": {"demo": verified}}) as ask, \
                 contextlib.redirect_stdout(io.StringIO()):

@@ -798,11 +798,22 @@
                         "atLeast": {
                           "type": "string",
                           "pattern": "^[0-9]+(?:\\.[0-9]+)*$"
+                        },
+                        "version": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(?:\\.[0-9]+)*$"
+                        },
+                        "precededBy": {
+                          "type": "string",
+                          "pattern": "\\S"
                         }
                       },
                       "required": [
                         "command"
-                      ]
+                      ],
+                      "not": {"required": ["atLeast", "version"]},
+                      "if": {"required": ["precededBy"]},
+                      "then": {"anyOf": [{"required": ["atLeast"]}, {"required": ["version"]}]}
                     },
                     {
                       "type": "object",
