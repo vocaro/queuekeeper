@@ -626,6 +626,10 @@ GROUPS = {}
 # does, such as ("apple", "xctest") or ("unity", "test"). Started outside an admission, such a command is admitted and placed
 # as `qk admit -- COMMAND` would be (cli.bare_runner).
 RUNNERS = set()
+# The words that start one of RUNNERS -> variables(config, environ): the names of the variables set in environ that it
+# reads from the shell that starts it. A shell's variables do not go to another Mac, so while any is set, such a
+# command started by hand stays on this one (cli.runner_placement).
+CALLER_VARIABLES = {}
 # The words that start each other command of a plugin's that runs the project's code, such as ("apple", "app", "build"). It loads
 # the project's own plugins as a lane does (plugin_approval.WORK holds the core's).
 WORK = set()

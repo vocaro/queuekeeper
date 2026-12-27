@@ -24,3 +24,4 @@ def register():
         "cargo": ("build and test Rust for Android with Cargo", cargo.main),
         "emulator-pool": ("list, take, release and prune the project's emulators", emulator_pool.main),
     }, runners=("cargo", "emulator-tests", "gradle-tests"))
+    plugins.CALLER_VARIABLES["android", "cargo"] = cargo.caller_variables

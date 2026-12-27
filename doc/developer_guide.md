@@ -601,8 +601,9 @@ A command that serves one platform goes under that platform's name, as `qk andro
 `qk unity test` do, so that `qk --help` gains one line per platform and not one per tool. Its plugin registers
 them together with `plugins.add_group(NAME, LINE, HEADING, ACTIONS, runners=...)`, where `ACTIONS` is
 `{action: (help, main)}` and `runners` names the actions that run tests or other heavy work themselves, which
-are admitted first when they are started by hand. A command that several platforms share, such as `qk devices`,
-or that is about the Macs themselves keeps a name of its own.
+are admitted first when they are started by hand. One that reads variables from the shell that starts it names those
+that are set through `plugins.CALLER_VARIABLES`, and then stays on this Mac, since they do not go to another.
+A command that several platforms share, such as `qk devices`, or that is about the Macs themselves keeps a name of its own.
 
 A project's own tooling imports some plugin functions, such as `queuekeeper_apple.simulators.speech.hold_mute`,
 and it often stubs them in its tests, which keep passing when the real function changes shape. So a change to

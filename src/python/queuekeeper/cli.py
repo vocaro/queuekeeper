@@ -1671,11 +1671,24 @@ def admitted_runner(root, argv, first):
 def runner_placement(root, words):
     """(the `qk admit` options, the line that says why) a runner started by hand takes from the project's `labels`
     and from the lanes that select its tests: --here when one has `here`, and each of their labels
-    (lane_coverage.placement, vocaro/queuekeeper#464). No options and no line where neither asks for anything, or
-    where that cannot be told."""
-    try:
-        config = load(root)
-        found = lane_coverage.placement(root, config, words)
+    (lane_coverage.placement, vocaro/queuekeeper#464). --here too while the shell sets a variable the runner reads
+    from it (plugins.CALLER_VARIABLES): without it on another Mac, a test that skips itself for want of one would
+    count as passed (vocaro/queuekeeper#703). No options and no line where nothing asks for anything, or where that
+    cannot be told."""
+    try: config = load(root)
+    except (OSError, ValueError, subprocess.SubprocessError): return [], None
+    options, line = lane_placement(root, config, words)
+    reads = plugins.CALLER_VARIABLES.get(runner_named(words))
+    if not (names := reads(config, os.environ) if reads else []): return options, line
+    # Names alone: a value can be a secret.
+    kept = (f"stays here: it reads {', '.join(names)} from this shell, whose variables do not go to another Mac. To let "
+            "it run on either, give a value that holds on both in the command: `qk admit -- env NAME=VALUE COMMAND`")
+    return (options if "--here" in options else ["--here", *options]), "; ".join(filter(None, [line, kept]))
+
+
+def lane_placement(root, config, words):
+    """runner_placement's options and line from the project's labels and the lanes that select the runner's tests."""
+    try: found = lane_coverage.placement(root, config, words)
     except (OSError, ValueError, subprocess.SubprocessError): return [], None
     project = tuple(config.get("labels", []))
     named = lambda labels: ", ".join(f"`{label}`" for label in labels)
