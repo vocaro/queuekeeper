@@ -31,6 +31,10 @@ Replace the example with the relevant module, class or test. For more than a cla
 `--split class --batch-size 4 --jobs 4` before `-s`, or everything runs in one process. Put the whole
 command in a subagent's brief.
 
+Run `python3 scripts/qk preflight` with your focused tests. It runs the repository-wide rule tests, such as the
+component boundaries and the variables `tests/host_isolation.py` must clear, which a change to any file can break
+and focused tests miss. It needs no admission. `qk land` runs it too and refuses a change that breaks a rule.
+
 Before landing, run the focused tests that cover the change. The queue runs
 `python3 scripts/qk run gate` on the batch. Run the full gate by hand when asked, to reproduce a failure the queue reported,
 or after a broad change whose failures are cheaper to find first than by a bisect of the queue's
@@ -39,6 +43,7 @@ take admission, even a single test: use `python3 scripts/qk admit -- COMMAND` fo
 commands. Do not run bare `python3 -m unittest`, `swift test` or `xcodebuild`. Use `--unadmitted` only
 when testing a runner itself, as described in
 [the user guide's admission section](doc/user_guide.md#admission).
+The `repository-rules` preflight lane passes it because preflight lanes run without admission.
 When a change affects how the dashboard looks, retake the README's screenshots by running
 `python3 tools/dashboard-screenshots.py` directly. The script uses local Chrome and writes to this
 checkout. See [the screenshot instructions](doc/developer_guide.md#the-readmes-screenshots).

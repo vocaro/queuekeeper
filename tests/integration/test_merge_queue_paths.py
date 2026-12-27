@@ -2254,8 +2254,9 @@ class DefaultDocsOnly(Fixture):
         older queue.docsOnly or queue.carryOver; nothing is left at guides/, which is no default folder (vocaro/queuekeeper#106).
         Its queue.unread keeps the defaults and adds the README assets and screenshot script (vocaro/queuekeeper#127).
         Paths a test reads name the lanes of those tests, which a docs-only batch changing them runs in place of the
-        code gate and never carries over."""
+        code gate and never carries over. The repository-wide rules are a preflight lane, which runs first on every batch."""
         own = configuration.load(ROOT)
+        always = ["repository-rules", "docs"]
         self.assertEqual(configuration.DOCS_FOLDERS, ("doc/", "docs/"))
         self.assertFalse({"docsOnly", "carryOver"} & set(own.get("queue", {})))
         self.assertEqual(set(own["queue"]["unread"]), {"paths"})
@@ -2272,13 +2273,13 @@ class DefaultDocsOnly(Fixture):
         self.assertEqual(set(own["queue"]["unread"]["paths"]), {"assets/", *checked})
         for path, lanes in checked.items():
             with self.subTest(path=path):
-                self.assertEqual(mq.docs_lanes(own, [path]), ["docs", *lanes])
+                self.assertEqual(mq.docs_lanes(own, [path]), [*always, *lanes])
                 self.assertFalse(mq.carried_over(path, own, set()))
         self.assertEqual(run(ROOT, "git", "ls-files", "--", "guides"), "")
         for path in ("assets/dashboard-farm.png",):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
-                self.assertEqual(mq.docs_lanes(own, [path]), ["docs"])
+                self.assertEqual(mq.docs_lanes(own, [path]), always)
                 self.assertIsNone(mq.docs_lanes(own, [path, "src/python/queuekeeper/config.py"]))
                 self.assertTrue(mq.carried_over(path, own, set()))
         old = "guides" + "/maintenance.md"   # the guide's path before the move, which no default takes
@@ -2287,7 +2288,7 @@ class DefaultDocsOnly(Fixture):
                 self.assertIsNone(mq.docs_lanes(own, [path]))
                 self.assertFalse(mq.carried_over(path, own, set()))
         # Its implicit docs lane checks agent instructions that no other lane reads (#255).
-        self.assertEqual(mq.docs_lanes(own, ["CLAUDE.md"]), ["docs"])
+        self.assertEqual(mq.docs_lanes(own, ["CLAUDE.md"]), always)
         self.assertTrue(mq.carried_over("CLAUDE.md", own, set()))
 
     def test_a_default_docs_file_moved_into_source_keeps_code_gate(self):
