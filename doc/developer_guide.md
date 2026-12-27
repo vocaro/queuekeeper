@@ -1970,6 +1970,14 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   back in an enclosing dispatch's results so the sender can check their counts and keep eligible
   passes. A serial reference is checked but does not set the baseline. A `Tests-Removed:`
   trailer names the member and counts only in a commit after the run compared with.
+  A fall that a trailer declares is told to the check of the run the lane ran within (`dropped`'s
+  `falls` and `declared`), which accepts a fall of its own total no larger than those together
+  (`explaining`), and fails a larger one saying what they leave unexplained. A dispatched lane's
+  sender collects them as it judges the receipts that came back, deepest folder first
+  (`remote.dispatched_lanes`). A lane run here writes them to `declared-count-falls/LANE.json` in
+  the results folder of the run around it, which `QUEUEKEEPER_RESULTS_DIR` names
+  (`declare_up`, `declared_in`). Only a fall measured from the outer baseline's commit or a later
+  commit of `main` counts, and a part's fall explains only the same part.
   A receipt's `tests.parts` (a group member's `testsByPart`) holds the counts of the parts whose records say
   `countedApart`. `dropped` holds the total first, and then each of the baseline's parts, by the same rules
   and against the same baseline run (vocaro/queuekeeper#663).

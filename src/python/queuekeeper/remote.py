@@ -1707,16 +1707,19 @@ def keep_here(root, lane, receipt, status, whole=True, results=None):
     return directory / f"{lane}.json"
 
 
-def held_to_history(root, lane, receipt):
+def held_to_history(root, lane, receipt, declared=(), falls=None):
     """Fail a whole lane's pass on another Mac, in its dispatch's receipt, that executed fewer tests than the lane's
     last passing whole run on main on that Mac, or on any Mac where it has none (count_history.dropped), saying why: its result's exitStatus becomes 2
-    and the lane's own receipt says failed, with the reason under error, so that it is kept and returned as a failure."""
+    and the lane's own receipt says failed, with the reason under error, so that it is kept and returned as a failure.
+    declared holds the falls that trailers declare for the lanes that ran within it (dispatched_lanes), and falls is
+    given its own, as count_history.dropped takes them."""
     result = receipt.get("result") if isinstance(receipt.get("result"), dict) else {}
     if result.get("exitStatus") != 0 or result.get("stopped") or result.get("stage", "work") != "work": return
     inner = count_history.lane_receipt(receipt)
     if not inner: return
     why = count_history.dropped(root, store(root), lane, {**inner, "project": {"revision": receipt.get("commit")}},
-                                HERE, say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True))
+                                HERE, say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True),
+                                declared=declared, falls=falls)
     if why is None: return
     print(f"queuekeeper: {why}", file=sys.stderr, flush=True)
     result["exitStatus"] = 2
@@ -1737,8 +1740,10 @@ def hand_up_lane(lane, receipt, *, group=False, serial=False):
         print(f"remote: {lane}'s receipt could not be copied into {outer}: {error}", file=sys.stderr, flush=True)
 
 
-def group_held_to_history(root, config, store_path, group, inner, commit):
-    """Judge the passed members of a group that ran for this Mac. Return the names whose counts fell."""
+def group_held_to_history(root, config, store_path, group, inner, commit, declared=None, falls=None):
+    """Judge the passed members of a group that ran for this Mac. Return the names whose counts fell. declared(name)
+    gives the falls that trailers declare for the lanes that ran within the member name, and falls is given the
+    members' own, as count_history.dropped takes them."""
     failed = []
     members = inner.get("lanes") or {}
     lanes = config["lanes"]
@@ -1748,7 +1753,8 @@ def group_held_to_history(root, config, store_path, group, inner, commit):
             continue
         why = count_history.dropped(root, store_path, name, {
             "mac": inner.get("mac"), "project": {"revision": commit}, "tests": count_history.member_tests(member)
-        }, HERE, say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True), group=group)
+        }, HERE, say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True), group=group,
+            declared=declared(name) if declared else (), falls=falls)
         if why is not None:
             print(f"queuekeeper: {group}: {why}", file=sys.stderr, flush=True)
             member.update(status=2, outcome="failed", error=why)
@@ -1758,8 +1764,11 @@ def group_held_to_history(root, config, store_path, group, inner, commit):
     return failed
 
 
-def dispatched_lanes(root, config, store_path, receipt, staging, returned):
-    """Judge a dispatch's group and nested lanes. Return the nested passes eligible to keep by commit."""
+def dispatched_lanes(root, config, store_path, receipt, staging, returned, falls=None):
+    """Judge a dispatch's group and nested lanes. Return the nested passes eligible to keep by commit. falls, a list,
+    is given the falls that trailers declare for the lanes that ran directly within the dispatched lane, or for its
+    members when it is a group, which explain a fall of its own total (count_history.dropped). A lane nested deeper
+    tells the lane it ran within, by the folder its receipt came back in, and so is judged before it."""
     result = receipt["result"]
     inner = count_history.lane_receipt(receipt)
     if result.get("exitStatus") != 0 or result.get("stopped") or result.get("stage", "work") != "work" or not inner:
@@ -1767,8 +1776,9 @@ def dispatched_lanes(root, config, store_path, receipt, staging, returned):
     group = receipt["lane"]
     commit = receipt["commit"]
     lanes = config.get("lanes", {})
+    if falls is None: falls = []
     if lanes.get(group, {}).get("parallel"):
-        failed = group_held_to_history(root, config, store_path, group, inner, commit)
+        failed = group_held_to_history(root, config, store_path, group, inner, commit, falls=falls)
         for member in failed:
             path = staging / "lanes" / f"{member}.json"
             if path.is_file():
@@ -1778,7 +1788,11 @@ def dispatched_lanes(root, config, store_path, receipt, staging, returned):
         if failed: result["exitStatus"] = 1
 
     passes = []
-    for file in returned:
+    # The declared falls of each nested lane or group, by the folder of results it ran with.
+    told = {}
+    def within(folder):
+        return [each for inside, found in told.items() if inside.parent == folder for each in found]
+    for file in sorted(returned, key=lambda file: -len(Path(file).parts)):
         relative = Path(file)
         prefix = relative.name
         is_group = prefix.startswith(count_history.GROUP_RECEIPT_PREFIX)
@@ -1793,12 +1807,16 @@ def dispatched_lanes(root, config, store_path, receipt, staging, returned):
         nested_inner = nested.get("receipt") if isinstance(nested, dict) else None
         if not isinstance(nested_inner, dict) or (nested_inner.get("project") or {}).get("revision") != commit:
             continue
+        # A group's serial reference ran its lanes a second time, whose falls the run beside it has told.
+        own = [] if nested.get("serial") else told.setdefault(relative.parent, [])
         if is_group:
-            failed = group_held_to_history(root, config, store_path, name, nested_inner, commit)
+            failed = group_held_to_history(root, config, store_path, name, nested_inner, commit,
+                                           declared=lambda member: within(relative.parent / member), falls=own)
         else:
             why = None if lane.get("exactTests") else count_history.dropped(
                 root, store_path, name, nested_inner, HERE,
-                say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True))
+                say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True),
+                declared=within(relative.parent), falls=own)
             failed = why is not None
             if failed:
                 print(f"queuekeeper: {why}", file=sys.stderr, flush=True)
@@ -1810,6 +1828,7 @@ def dispatched_lanes(root, config, store_path, receipt, staging, returned):
         elif not nested.get("serial") and not nested_inner.get("checkoutChanged") and \
                 nested_inner["project"].get("workingChangesSHA256") == CLEAN:
             passes.append((name, nested_inner, relative.parent))
+    falls.extend(within(Path(RESULTS)))
     return passes
 
 
@@ -3244,9 +3263,12 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     # it holds none of this repository's (count_history).
     nested_passes = []
     if lane is not None and not arguments and expect is None:
-        nested_passes = dispatched_lanes(root, config, kept.parent, receipt, staging, returned)
+        declared, own_falls = [], []
+        nested_passes = dispatched_lanes(root, config, kept.parent, receipt, staging, returned, falls=declared)
         if commit == head and not serial and not members:
-            held_to_history(root, lane, receipt)
+            held_to_history(root, lane, receipt, declared=declared, falls=own_falls)
+        # A lane sent from within another run here tells that run, as one run here does (cli.held_to_history).
+        count_history.declare_up(lane, declared if config.get("lanes", {}).get(lane, {}).get("parallel") else own_falls)
     own = file_results(base, name, dispatch, staging, receipt, preserve=preserve)
     if sent is not None:
         sent["ran"] = {"mac": farm.named(host), "results": str(own), "checkout": result.get("checkout"), "changes": result.get("changes"),

@@ -2245,8 +2245,18 @@ With no number in `queuekeeper.json`:
   Tests-Removed: gate, unit
   ```
 
-  For a group, name the member whose count fell. If an outer gate also checks its own aggregate
-  count and that count fell, name the outer gate too.
+  For a group, name the member whose count fell. A lane that runs other lanes, such as a gate that
+  runs a group, counts their tests in its own total, and that total needs no trailer of its own when
+  the named lanes explain its fall: it fell by no more than they did together. So a commit that
+  removes 10 tests from each of three lanes names those three, and the gate passes even though its
+  total is lower. The run says so, as in `which the lanes within it explain`. A total that fell
+  further fails and says how many tests the named lanes leave unexplained: those were lost in the
+  gate's own tests, so find them, or name the gate too if they were removed on purpose.
+  `Tests-Removed: gate` alone still covers any fall of the gate's total, but not a fall of a lane
+  within it, which is held to its own count. A named lane explains only a fall measured since the
+  gate's last passing run, and a device's fall explains only the same device's count in the gate.
+  Two cases still want the gate named: a lane within it that did not run because the queue reused
+  its earlier pass, and a lane that runs in an isolated environment.
 
   Git reads it only as a trailer: a line in the message's final paragraph, beside lines such as
   `Co-Authored-By`, with no blank line between them. A `Tests-Removed:` line in an earlier paragraph
