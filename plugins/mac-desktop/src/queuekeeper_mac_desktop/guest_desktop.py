@@ -190,8 +190,10 @@ print(json.dumps(dict(challenge=request['challenge'], attempt=request['attempt']
         result = self.guest([self.recipe['runnerPath'], 'desktop-work-v1'], data=wire.pack(signed_request(self.recipe, request)),
                             timeout=timeout, interactive=True, restoring=False)
         if result.returncode: raise ValueError('guest console launcher failed')
-        require(signed_reply(self.recipe, json.loads(result.stdout)), challenge=request['challenge'], attempt=request['attempt'],
-                uid=self.policy['uid'])
+        # A second line is the service's refusal of what the launch left behind.
+        reply, *refusals = [signed_reply(self.recipe, json.loads(line)) for line in result.stdout.splitlines()]
+        if refusals: raise ValueError('guest console launcher gave more than one answer')
+        require(reply, challenge=request['challenge'], attempt=request['attempt'], uid=self.policy['uid'])
         self.finished(request, 0)
 
     def restore(self):
@@ -244,6 +246,7 @@ def signed_reply(recipe, reply):
                    "native-capture": "visible-window capture could not be verified",
                    "native-console": "dedicated active unlocked console could not be verified",
                    "native-guard": "continuous native guard is unavailable",
+                   "work-not-quiescent": "a process the test started was still running when it ended",
                    "unrestored-quiescent": "a process the test started could not be shown to have ended",
                    "unrestored-voiceRestored": "VoiceOver could not be put back as it was",
                    "unrestored-fixtureAbsent": "the test's own file could not be shown to be gone",

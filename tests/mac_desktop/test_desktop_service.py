@@ -233,11 +233,17 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual({pid for pid, _ in before}, {300})
         # The next request comes through another relay, and macOS starts services of its own.
         for quiet in ((502, 401, 90, broker.RELAY), (502, 402, 1, "/usr/libexec/replayd"), (0, 403, 1, "/usr/bin/yes"),
-                      (502, 404, 1, "/System/Library/Frameworks/CoreServices.framework/Support/mdworker_shared")):
+                      (502, 404, 1, "/System/Library/Frameworks/CoreServices.framework/Support/mdworker_shared"),
+                      (502, 405, 1, "/System/Applications/Calendar.app/Contents/PlugIns/CalendarWidgetExtension.appex"
+                                    "/Contents/MacOS/CalendarWidgetExtension"),
+                      (502, 406, 1, "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents"
+                                    "/Extensions/SafariLinkExtension.appex/Contents/MacOS/SafariLinkExtension")):
             with self.subTest(quiet=quiet): self.assertLessEqual(seen(quiet), before)
         for left in ((502, 501, 1, "/usr/bin/yes"), (502, 502, 1, "/System/Applications/Calculator.app/Contents/MacOS/Calculator"),
                      (502, 503, 300, "/System/Library/CoreServices/helper"), (502, 504, 1, broker.RELAY),
-                     (502, 505, 1, "/Users/qk-test/a tool")):
+                     (502, 505, 1, "/Users/qk-test/a tool"),
+                     (502, 506, 1, "/System/Volumes/Data/Users/qk-test/A.app/Contents/PlugIns/B.appex/Contents/MacOS/B"),
+                     (502, 507, 1, "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari")):
             with self.subTest(left=left): self.assertFalse(seen(left) <= before)
 
     def test_a_clone_opens_its_target_before_a_test_and_says_what_it_waits_for(self):
