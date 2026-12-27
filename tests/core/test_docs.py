@@ -70,6 +70,11 @@ class DocumentationTests(unittest.TestCase):
     def test_a_lazily_wrapped_list_item_line_continues_its_span(self):
         self.assertEqual(self.check_readme("- item `starts\n[x](y.md) ends` here\n"), [])
 
+    def test_a_span_continues_over_the_indented_quoted_and_piped_lines_of_its_paragraph(self):
+        for text in ("1. item\n\n     `starts\n     [x](y.md)` ends\n", "- item\n  - `starts\n    [x](y.md)` ends\n",
+                     "text `a|b\n[x](y.md) c|d` end\n", "> `starts\n> [x](y.md)` ends\n"):
+            self.assertEqual(self.check_readme(text), [], text)
+
     def test_a_backslash_is_literal_inside_a_span_and_escapes_only_an_opening_run(self):
         self.assertEqual(self.check_readme("`a\\` [x](y.md) `b`\n"), ["missing link: y.md"])
         self.assertEqual(self.check_readme("\\\\`[x](y.md)`\n"), [])
@@ -271,6 +276,42 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(docs.commands_typed(self.TEXT), [
             (3, "features", "enable"), (3, "sevre", None), (7, "land", None), (8, "lnad", None), (9, "queue", "status"),
             (9, "queue", None), (17, "dashboard", None), (21, "unittset", None)])
+
+    def test_a_command_in_a_wrapped_code_span_is_read_at_the_line_it_starts_on(self):
+        text = ("Stop `qk\n"                                          # 1
+                "lnad`, then `qk land` and `python3 scripts/qk\n"     # 2, after a span that closed on it
+                "sevre`, or `qk queue\n"                              # 3
+                "status`.\n\n"
+                "3. A list item whose lines are indented far:\n\n"   # 6
+                "      `qk apple\n"                                   # 8
+                "      simulator-tests`, then `qk run LANE --\n"      # 9
+                "      'a|b'`, then `qk admit`.\n\n"                 # 10
+                "> Quoted: `qk\n"                                     # 12
+                "> doctor` and `scripts/qk\n"                         # 13
+                "> timing`.\n")
+        self.assertEqual(docs.commands_typed(text), [
+            (1, "lnad", None), (2, "land", None), (2, "sevre", None), (3, "queue", "status"),
+            (8, "apple", "simulator-tests"), (9, "run", None), (10, "admit", None), (12, "doctor", None),
+            (13, "timing", None)])
+
+    def test_a_command_is_not_read_from_backticks_of_two_blocks(self):
+        for text in ("a ` tick\n\nqk lnad `\n", "- item ` one\n- qk lnad ` two\n", "# head ` x\nqk lnad ` z\n",
+                     "text `\n    - qk lnad `\n", "| a ` |\n| qk lnad ` |\n",
+                     "a | b\n--|--\n` x | y\nqk lnad ` | z\n", "> a ` quote\n> - qk lnad `\n",
+                     "text `\n> qk lnad `\n", "> ```\n> qk lnad\n> ```\n"):
+            self.assertEqual(docs.commands_typed(text), [], text)
+
+    def test_a_wrong_command_in_a_wrapped_span_is_reported_and_a_right_one_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            readme = root / "README.md"
+            known = {"commands": {"land", "queue", "phone"}, "groups": {"phone": ["tests"]}}
+            right = "Run `qk\nland`, `qk queue\nstatus` and `qk phone\ntests`.\n"
+            readme.write_text(right)
+            self.assertEqual(docs.check(root, [readme], **known), [])
+            readme.write_text(right + "\n- Or `python3 scripts/qk\n  lnad`, then `qk phone\n      tset`.\n")
+            self.assertEqual(docs.check(root, [readme], **known), [
+                f"{readme}:6: names no qk command: qk lnad", f"{readme}:7: names no qk command: qk phone tset"])
 
     def test_a_word_that_is_no_subcommand_is_reported_with_its_line(self):
         with tempfile.TemporaryDirectory() as directory:
