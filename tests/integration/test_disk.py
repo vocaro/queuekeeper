@@ -15,7 +15,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, config as configuration, disk, farm_copies, merge_queue, offload_host
+from queuekeeper import cli, config as configuration, disk, events, farm_copies, merge_queue, offload_host
 import host_isolation
 
 LATER = time.time() + 10 * 86400  # every fixture looks idle from here
@@ -372,7 +372,7 @@ class QueueWorkerTests(Fixture):
             with self.subTest(name=name):
                 self.assertEqual(self.workers_of(self.host())[str(path)].status, disk.CANDIDATE)
                 week = self.workers_of(self.host(now=time.time() + 6 * 86400, cutoff=0.0))[str(path)]
-                self.assertEqual(week.status, disk.KEPT)
+                self.assertEqual(week.status, disk.KEPT if name == "Project" else disk.CANDIDATE)
                 for other in (beside if reason == own else own, "the owner's own checkout"):
                     git(self.main, "worktree", "unlock", str(path))
                     git(self.main, "worktree", "lock", "--reason", other, str(path))
@@ -392,11 +392,136 @@ class QueueWorkerTests(Fixture):
 
     def test_pressure_does_not_shorten_worker_age_or_override_unknown_ownership(self):
         host = self.host(now=time.time() + 6 * 86400, cutoff=3600)
-        self.assertTrue(all(item.status == disk.KEPT for item in self.workers_of(host).values()))
+        self.assertEqual(self.workers_of(host)[str(self.checkout)].status, disk.KEPT)
         git(self.main, "worktree", "unlock", str(self.checkout))
         item = self.workers_of(self.host())[str(self.checkout)]
         self.assertEqual(item.status, disk.KEPT)
         self.assertIn("ownership", item.reason)
+
+    def test_a_spare_checkout_waits_only_the_ordinary_idle_window_which_pressure_shortens(self):
+        def status(hours, **values):
+            items = self.workers_of(self.host(now=time.time() + hours * 3600, **values))
+            self.assertEqual(items[str(self.checkout)].status, disk.KEPT)  # the queue's own keeps its seven days
+            return items[str(self.beside)].status
+        self.assertEqual(status(23), disk.KEPT)
+        self.assertEqual(status(25), disk.CANDIDATE)
+        self.assertEqual(status(2), disk.KEPT)
+        self.assertEqual(status(2, cutoff=0.0), disk.CANDIDATE)
+        self.assertEqual(status(0.5, cutoff=0.0), disk.KEPT)
+
+    def test_a_spare_checkout_with_a_recent_failures_results_keeps_its_seven_days(self):
+        (self.main / ".git/info/exclude").write_text(".build/\n")
+        results = self.beside / ".build/queuekeeper/gate/results"
+        results.mkdir(parents=True)
+        def record(state, named, settled=time.time()):
+            self.entry("qk1", [], state, settled=settled, why=f"1 test failed; see {named}.\nThen rebase")
+            return self.workers_of(self.host(now=time.time() + 2 * 86400, cutoff=0.0))[str(self.beside)]
+        kept = record("failed", results)
+        self.assertEqual((kept.status, kept.command), (disk.KEPT, None))
+        self.assertIn("holds the results of qk1", kept.reason)
+        self.assertEqual(record("landed", results).status, disk.CANDIDATE)
+        self.assertEqual(record("failed", results.parent / "gone").status, disk.CANDIDATE)
+        self.assertEqual(record("failed", self.checkout / "README").status, disk.CANDIDATE)
+        self.assertEqual(record("failed", results, time.time() - 6 * 86400).status, disk.CANDIDATE)
+
+    def entry(self, identifier, commits, state, **fields):
+        entries = self.main / ".git/queuekeeper-queue/entries"
+        entries.mkdir(parents=True, exist_ok=True)
+        (entries / f"{identifier}.json").write_text(json.dumps(
+            {"id": identifier, "commits": commits, "tip": commits[-1] if commits else None, "state": state, **fields}))
+
+    def gated(self, head, *identifiers, kind="gate.began"):
+        directory = self.main / ".git/queuekeeper-queue"
+        directory.mkdir(exist_ok=True)
+        self.assertIsNotNone(events.emit(directory, kind, head=head, entries=list(identifiers)))
+
+    def stacked(self):
+        """The queue's copies in the spare checkout of a batch's commit and of a stacked entry's two on top, each with
+        another hash and patch than its original; the originals, and the copies."""
+        branch = self.worktree("branch", branch="branch")
+        originals = [commit(branch, name, "work\n") for name in ("one", "two", "three")]
+        copies = []
+        for each in originals:
+            git(self.beside, "cherry-pick", "--no-commit", each)
+            (self.beside / "README").write_text(f"resolved {each}\n")  # as when it settled a conflict
+            git(self.beside, "add", "README")
+            git(self.beside, "commit", "-q", "-C", each)
+            copies.append(git(self.beside, "rev-parse", "HEAD"))
+        self.assertFalse(set(originals) & set(copies))
+        self.entry("qk1", originals[:1], "landed")
+        self.entry("qk2", originals[1:], "failed")
+        self.gated(copies[0], "qk1", kind="round.began")
+        self.gated(copies[2], "qk2")
+        return originals, copies
+
+    def spare(self):
+        return self.workers_of(self.host())[str(self.beside)]
+
+    def assertUntraced(self, words):
+        item = self.spare()
+        self.assertEqual((item.status, item.command), (disk.KEPT, None), item.reason)
+        self.assertIn("not proven landed on origin/main, and " + words, item.reason)
+
+    def test_a_spare_checkout_whose_commits_all_came_from_settled_entries_is_removed(self):
+        originals, _ = self.stacked()
+        for state in ("landed", "failed", "conflict", "removed"):
+            self.entry("qk2", originals[1:], state)
+            item = self.spare()
+            self.assertEqual(item.status, disk.CANDIDATE, item.reason)
+            self.assertIn("came from a settled entry of its queue", item.reason)
+            self.assertNotIn("HEAD landed", item.reason)
+        with contextlib.redirect_stdout(StringIO()):
+            disk.delete([item], lambda category: list(self.workers_of(self.host()).values()), self.ledger)
+        self.assertFalse(self.beside.exists())
+        self.assertTrue(self.checkout.exists())
+
+    def test_a_spare_checkout_whose_entries_wait_is_kept(self):
+        originals, _ = self.stacked()
+        for state in ("queued", "testing", "passed"):
+            self.entry("qk2", originals[1:], state)
+            item = self.spare()
+            self.assertEqual((item.status, item.command), (disk.KEPT, None))
+            self.assertIn("entries still wait", item.reason)
+
+    def test_a_commit_the_queues_records_do_not_trace_keeps_a_spare_checkout(self):
+        originals, copies = self.stacked()
+        self.entry("qk1", [], "landed")
+        self.assertUntraced(f"{copies[0][:12]} is not traced")
+        other = self.worktree("other", branch="other")
+        commit(other, "one", "another\n")
+        git(other, "commit", "-q", "--amend", "--no-edit", "--date", "2001-01-01T00:00:00Z")
+        self.entry("qk1", [git(other, "rev-parse", "HEAD")], "landed")  # another commit with the same subject
+        self.assertUntraced(f"{copies[0][:12]} is not traced")
+        self.entry("qk1", ["0" * 40], "landed")  # an original that Git no longer has
+        self.assertUntraced(f"{copies[0][:12]} is not traced")
+        (self.main / ".git/queuekeeper-queue/entries/qk1.json").unlink()
+        self.assertUntraced("the record of qk1 cannot be read")
+        self.entry("qk1", originals[:1], "landed")
+        self.assertEqual(self.spare().status, disk.CANDIDATE)
+        # A commit someone amended there is no head the queue gated, though it still looks like an entry's.
+        (self.beside / "README").write_text("by hand\n")
+        git(self.beside, "commit", "-q", "--amend", "--no-edit", "-a")
+        self.assertUntraced("its queue's journal names no entry it gated")
+
+    def test_a_pull_requests_merge_is_traced_by_the_head_it_merged(self):
+        branch = self.worktree("branch", branch="branch")
+        tip = commit(branch, "one", "work\n")
+        git(self.beside, "merge", "-q", "--no-ff", "-m", "Merge pull request #1 from branch", tip)
+        self.gated(git(self.beside, "rev-parse", "HEAD"), "qk1")
+        self.entry("qk1", [tip], "landed", pullRequest={"number": 1})
+        self.assertEqual(self.spare().status, disk.CANDIDATE)
+        self.entry("qk1", [tip], "landed")
+        self.assertUntraced(git(self.beside, "rev-parse", "HEAD")[:12])
+
+    def test_the_queues_own_checkout_is_not_traced(self):
+        branch = self.worktree("branch", branch="branch")
+        original = commit(branch, "one", "work\n")
+        git(self.checkout, "checkout", "-q", "--detach", original)
+        self.entry("qk1", [original], "landed")
+        self.gated(original, "qk1")
+        item = self.workers_of(self.host())[str(self.checkout)]
+        self.assertEqual(item.status, disk.KEPT)
+        self.assertIn("not proven landed", item.reason)
 
     def test_queue_lock_and_waiting_entry_keep_workers(self):
         from queuekeeper import merge_queue

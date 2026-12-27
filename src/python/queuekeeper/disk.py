@@ -56,8 +56,8 @@ DATA_VOLUME = "/System/Volumes/Data"
 # The lock reason the merge queue gives a checkout of its old layout that it could not move while a process
 # used it, once it has made the checkout afresh in its place (merge_queue.Worker.place).
 RETIRED = "retired by the merge queue"
-# Minimum inactivity for removing a landed, unused queue checkout, even under disk pressure. One that a renamed project
-# left waits only for the ordinary idle window (worker_checkout).
+# Minimum inactivity for removing a landed, unused queue checkout, even under disk pressure. A spare one, and one that a
+# renamed project left, waits only for the ordinary idle window (worker_checkout).
 WORKER_IDLE = 7 * 86400
 # What git ls-remote prints when the repository a remote names no longer exists, as against a dropped connection
 # or a refused key, which prove nothing (remote_gone).
@@ -705,7 +705,8 @@ def queue_workers(host, usage, sizes):
     A project's whole folder is a candidate when its repository is gone, no process uses the folder and it is idle:
     no checkout under DEVELOPMENT names the project and its own checkout's Git directory is gone, so no queue entry
     can wait in it, or its main checkout's origin says the repository is not found and no entry waits there. A
-    project that is still there keeps its checkouts until they are proven landed, unused and idle for WORKER_IDLE.
+    project that is still there keeps its checkouts until they are proven landed, unused and idle for WORKER_IDLE, or
+    for the ordinary idle window those beside its own (spare_worker).
 
     A project whose main checkout has another name now (renamed_project) needs the same proofs of each checkout, but
     not WORKER_IDLE. The checkout NAME/NAME goes last, and only once those beside it can go: its registration is all
@@ -788,22 +789,83 @@ def worker_role(name, child):
     return roles.get(child.name, "its rounds, as the copy of the toolkit they run")
 
 
+def spare_worker(child):
+    """Whether child is one of the checkouts beside its queue's own, NAME/NAME: used only now and then, for a bisect's
+    newer half, a stacked gate or a docs round, so its builds are worth less than those every gate comes back to."""
+    from . import merge_queue  # which imports this module
+    return child.name in {child.parent.name + suffix for suffix in (
+        merge_queue.BESIDE_SUFFIX, merge_queue.DOCS_SUFFIX, merge_queue.ISOLATION_STACK_SUFFIX)}
+
+
+def failure_evidence_in(main, child, since):
+    """The ID of an entry of main's queue that failed at or after since and whose record names a file still in child,
+    such as its gate's results, or None. An entry whose record cannot be read counts as waiting (waiting_entries)."""
+    from . import merge_queue  # which imports this module
+    within_child = re.compile(re.escape(str(child)) + r'/[^"\\\s]*')
+    for path in sorted((main / ".git/queuekeeper-queue/entries").glob("*.json")):
+        try:
+            text = path.read_text()
+            entry = json.loads(text)
+            if entry.get("state") == merge_queue.FAILED and entry.get("settled", since) >= since \
+                    and any(os.path.exists(name.rstrip(".,:;)")) for name in within_child.findall(text)): return path.stem
+        except (OSError, ValueError, AttributeError, TypeError): continue
+    return None
+
+
+def untraced(host, main, child, head):
+    """Why the commits of head that origin/main lacks are not all proven to come from settled entries of main's queue,
+    or None when they are (vocaro/queuekeeper#695). The caller has found no entry waiting there, so each with a record
+    is settled. The queue puts entries on origin/main in a spare checkout, and one
+    that lands from another checkout or in another order gets another hash, so head never becomes an ancestor of main.
+
+    The proof is the queue's own: its journal says which entries it gated at head, and at a commit below it, as for a
+    stacked gate on the batch before it. Each commit must be one of those entries' own or, as Worker.matched tells a
+    landing's commits, have the author, author date and subject of one, which a cherry-pick keeps. An original commit
+    that Git no longer has proves nothing, and a pull request's merge is told by the head it merged."""
+    from . import events
+    form = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s"
+    def commits(*arguments):
+        listed = git(host.run, child, "log", "--no-show-signature", form, *arguments)
+        if listed.returncode: raise OSError("its commits cannot be read")
+        return {fields[0]: (fields[1].split(), tuple(fields[2:]))
+                for fields in (line.split("\0") for line in listed.stdout.split("\n") if line)}
+    directory = main / ".git/queuekeeper-queue"
+    ahead = commits(f"refs/remotes/origin/main..{head}")
+    gated = {}
+    for event in events.read(directory, kinds=("round.began", "gate.began")):
+        if event.get("head") in ahead: gated.setdefault(event["head"], set()).update(event.get("entries") or ())
+    if not gated.get(head): return f"its queue's journal names no entry it gated at {head[:12]}"
+    own, tips = set(), set()
+    for identifier in sorted(set().union(*gated.values())):
+        try: entry = json.loads((directory / "entries" / f"{identifier}.json").read_text())
+        except (OSError, ValueError): return f"the record of {identifier} cannot be read"
+        own.update(entry.get("commits") or ())
+        if entry.get("pullRequest"): tips.add(entry.get("tip"))
+    known = {identity for _, identity in commits("--no-walk", "--ignore-missing", *sorted(own)).values()} if own else set()
+    for commit, (parents, identity) in ahead.items():
+        merged = len(parents) == 2 and parents[1] in tips
+        if commit not in own and not merged and (len(parents) != 1 or identity not in known):
+            return f"{commit[:12]} is not traced to a settled entry of its queue"
+    return None
+
+
 def worker_project(child):
     """The main checkout whose queue owns this worker folder: that of the folder's name, or the one renamed since."""
     return renamed_project(child.parent) or child.parent.parent.parent / child.parent.name
 
 
 def worker_proof(host, child):
-    """Why an idle worker must be kept, or None when its ownership and landed state are proven."""
+    """(why an idle worker must be kept, None), or (None, what proves its commits need no keeping) when its ownership
+    and that are proven."""
     from . import merge_queue, worktree_ownership
     main = worker_project(child)
     if (canonical(child) != canonical(child.resolve()) or canonical(main) != canonical(main.resolve())
             or (main / ".git").is_symlink() or not (main / ".git").is_dir()):
-        return "the owning project cannot be proven"
+        return "the owning project cannot be proven", None
     name = child.parent.name  # which is not main's when the project was renamed
     gitdir = gitdir_of(child)
     if gitdir is None:
-        return "its Git registration cannot be read"
+        return "its Git registration cannot be read", None
     common = common_of(gitdir)
     registration = worktree_ownership.registration(common, child)
     roles = {name, name + merge_queue.BESIDE_SUFFIX, name + merge_queue.DOCS_SUFFIX,
@@ -812,54 +874,63 @@ def worker_proof(host, child):
         # The worker's own checkout, or one beside it (merge_queue.Beside.prepare).
         expected = merge_queue.CHECKOUT_REASON if child.name == name else merge_queue.BESIDE_REASON
         if common.resolve() != (main / ".git").resolve():
-            return "its registration belongs to another repository"
+            return "its registration belongs to another repository", None
     else:
         expected = merge_queue.TOOLKIT_REASON
         if child.name != (name + "-toolkit" if common.resolve() == (main / ".git").resolve() else common.parent.name):
-            return "its toolkit role cannot be proven"
+            return "its toolkit role cannot be proven", None
     if not registration or registration["admin"].resolve() != gitdir.resolve() or registration["reason"] != expected:
-        return "its queue ownership cannot be proven"
+        return "its queue ownership cannot be proven", None
     if not re.fullmatch(r"[0-9a-f]{40,64}", registration["head"]):
-        return "its HEAD is not a detached commit"
+        return "its HEAD is not a detached commit", None
     directory = main / ".git/queuekeeper-queue"
     try:
         if waiting_entries(main):
-            return "entries still wait in its queue"
+            return "entries still wait in its queue", None
         if (directory / "worker.lock").exists():
             with (directory / "worker.lock").open("r") as lock:
                 try: fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                except OSError: return "its queue worker is running"
+                except OSError: return "its queue worker is running", None
         if any((gitdir / name).exists() for name in (*worktree_ownership.IN_PROGRESS, "index.lock")):
-            return "a Git operation is in progress"
+            return "a Git operation is in progress", None
         status = git(host.run, child, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
         if status.returncode or status.stdout:
-            return "its worktree has changes or its status cannot be read"
+            return "its worktree has changes or its status cannot be read", None
         landed = git(host.run, child, "merge-base", "--is-ancestor", registration["head"], "refs/remotes/origin/main")
         if landed.returncode:
-            return "its HEAD is not proven landed on origin/main"
-    except (OSError, subprocess.SubprocessError):
-        return "its queue or Git state cannot be read"
-    return None
+            unproven = "its HEAD is not proven landed on origin/main"
+            if landed.returncode != 1 or not spare_worker(child): return unproven, None
+            if why := untraced(host, main, child, registration["head"]): return f"{unproven}, and {why}", None
+            return None, "each commit of its HEAD that origin/main lacks came from a settled entry of its queue"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "its queue or Git state cannot be read", None
+    return None, "HEAD landed on origin/main"
 
 
 def worker_checkout(host, usage, sizes, name, child, renamed=None):
     """One checkout of a living project's merge queue, disposable only with proof. renamed is the project's main
     checkout when it is no longer called name (renamed_project). WORKER_IDLE keeps the builds of a queue that may come
     back to them, which that project's queue never does, so its checkout waits only as long as any idle cache or a gone
-    project's folder (Host.min_idle), counted from its repair too, which writes its .git file."""
+    project's folder (Host.min_idle), counted from its repair too, which writes its .git file. A spare checkout
+    (spare_worker) waits no longer either, but keeps for WORKER_IDLE what a failed entry's record names in it."""
     idle = host.now - last_activity(child)
     use = usage.of(child)
     words = f"{name}'s merge queue checkout for {worker_role(name, child)}"
     if renamed: words += f"; {name} is now {renamed.name}, whose queue has a folder of that name and never uses this one"
     if use: return Item("queue-workers", str(child), KEPT, f"{words}; in use: {described(use)}", sizes.of(child), None, idle)
-    if idle < (window(host, host.min_idle) if renamed else WORKER_IDLE):
+    spare = spare_worker(child)
+    if idle < (window(host, host.min_idle) if renamed or spare else WORKER_IDLE):
         return Item("queue-workers", str(child), KEPT, f"{words}; changed {age(idle)} ago", sizes.of(child), None, idle)
-    if why := worker_proof(host, child):
+    if spare and not renamed and (failed := failure_evidence_in(host.development / name, child, host.now - WORKER_IDLE)):
+        return Item("queue-workers", str(child), KEPT, f"{words}; holds the results of {failed}, which failed less than "
+                    f"{age(WORKER_IDLE)} ago", sizes.of(child), None, idle)
+    why, proof = worker_proof(host, child)
+    if why:
         return Item("queue-workers", str(child), KEPT, f"{words}; {why}", sizes.of(child), None, idle)
     command = ["git", "--git-dir", str(common_of(gitdir_of(child))), "worktree", "remove", "--force", "--force", str(child)]
     again = "" if renamed else "; the queue makes the checkout again for a cold build"
-    return Item("queue-workers", str(child), CANDIDATE, f"{words}; unchanged for {age(idle)}, no process; HEAD landed "
-                f"on origin/main{again}", sizes.of(child), command, idle)
+    return Item("queue-workers", str(child), CANDIDATE, f"{words}; unchanged for {age(idle)}, no process; "
+                f"{proof}{again}", sizes.of(child), command, idle)
 
 
 @contextlib.contextmanager
