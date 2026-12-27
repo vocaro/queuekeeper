@@ -1334,7 +1334,8 @@ class RoutingTests(unittest.TestCase):
                            ("admit", "qk admit --foreground -- COMMAND")):
             with self.subTest(name):
                 status, error = ran[name]
-                self.assertEqual(status, 2)
+                # A lane that no Mac could be asked to run has no verdict: its commit did not fail.
+                self.assertEqual(status, resources.BUSY if name == "lane" else 2)
                 self.assertIn("Host is down; to fix it, wake worker", error)
                 self.assertIn("ask the owner for a window on this Mac's foreground", error)
                 self.assertIn(f"`{here}`", error)

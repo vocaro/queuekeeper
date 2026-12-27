@@ -4879,6 +4879,7 @@ class GateHostPoolTests(unittest.TestCase):
         with farm_fixture.only("occupied", "spare", "newly-added"), \
                 patch.object(remote.farm, "destinations") as destinations, \
                 patch.object(remote, "reachable", side_effect=[None, away, None]) as reachable, \
+                patch.object(remote, "capacity_there", return_value={}), \
                 patch.object(remote.offload_host, "capacity") as local_capacity, \
                 patch.object(remote, "execute", side_effect=[remote.Busy("its slots are busy"), 0]) as execute, \
                 contextlib.redirect_stderr(StringIO()):
@@ -4910,6 +4911,7 @@ class GateHostPoolTests(unittest.TestCase):
 
     def test_an_offload_only_gate_stays_off_both_the_workstation_and_the_excluded_mac(self):
         with farm_fixture.only("occupied", "spare"), patch.object(remote, "reachable") as reachable, \
+                patch.object(remote, "capacity_there", return_value={}), \
                 patch.object(remote.offload_host, "capacity") as here, \
                 patch.object(remote, "execute", side_effect=remote.Busy("the spare Mac did not admit it")) as execute, \
                 contextlib.redirect_stderr(StringIO()):
@@ -5554,14 +5556,15 @@ class OfferAgainTests(unittest.TestCase):
         with patch.object(remote, "execute", side_effect=execute), patch.object(remote, "reachable"), \
                 patch.object(remote, "capacity_there", side_effect=reading), \
                 patch("sys.stderr", new_callable=StringIO) as error:
+            lanes = {"lanes": {"screen": {"foreground": True}}}
             with farm_fixture.only("resting", "plain", "fake"):
-                self.assertEqual(remote.foreground_lane(".", {}, "screen", [], None), 0)
+                self.assertEqual(remote.foreground_lane(".", lanes, "screen", [], None), 0)
             self.assertEqual(asked, ["resting", "fake"])
             self.assertIn("screen looks for another Mac: resting is paused", error.getvalue())
             # A Mac that takes no foreground work is none to go to, nor is this Mac.
             with farm_fixture.only("resting", "plain"), \
                     self.assertRaisesRegex(remote.Paused, "resting is paused"):
-                remote.foreground_lane(".", {}, "screen", [], None)
+                remote.foreground_lane(".", lanes, "screen", [], None)
         self.assertEqual(asked, ["resting", "fake", "resting"])
 
     def test_a_farm_only_wait_moves_off_a_paused_mac_and_comes_back_once_every_mac_is_paused(self):

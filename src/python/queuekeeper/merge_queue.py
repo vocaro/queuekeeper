@@ -74,7 +74,7 @@ from . import config as configuration
 from .config import PULL_REQUEST_QUEUE
 from .config import DOCS, IMPLICIT_DOCS, NOT_PREFLIGHT, PREFLIGHT_LIMIT, QUICK_LIMIT, quick, quick_check, \
     PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission, implicit_command, launched, queuekeeper_at, \
-    lane_to_run, load, names_path, needed_labels, parse, preflight, project_checkout, \
+    lane_to_run, load, names_path, needed_labels, needed_toolchains, parse, preflight, project_checkout, \
     project_siblings, qk_said, sibling_revisions, siblings_in, stays, toolkit_command, full_run, affected_by, affected_lanes, gate_lanes, lane_inputs, matches, member_inputs, selected_members, selects_by, skips_by_inputs, unlocked_screen, unread, unread_declared, unread_lanes, unread_named
 
 MAIN = "refs/remotes/origin/main"
@@ -4883,7 +4883,7 @@ def placement_settings(config, name, root):
     return {"localOnly": stays(lanes, name), "foreground": bool(lane.get("foreground")),
             "model": bool(lane.get("model")), "wholeHost": bool(lane.get("wholeHost")),
             "exclusive": lane.get("resource") == "exclusive", "unlockedScreen": unlocked_screen(lanes, name),
-            "labels": list(needed_labels(lanes, name))}
+            "labels": list(needed_labels(lanes, name)), "toolchains": list(needed_toolchains(lanes, name))}
 
 
 def placement_config(root, worktree=False, ref=None):
@@ -4937,6 +4937,7 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
     checked = []
     here = local or not foreground or offload_host.mac_settings()["takes"]["foreground"]
     candidates = hosts + ((None,) if here else ())
+    eligible = remote.Eligibility(root, config, lane=name)
     for host in candidates:
         mac = lane_wait.farm_mac(host) if host else "this Mac"
         row = {"host": mac, **({"ssh": host} if host else {}),
@@ -4956,7 +4957,7 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
         row.update(guaranteedSlots=slots, maximumSlots=reading["slotsMax"], busySlots=reading["busy"],
                    blockers=reading.get("blockers", []), status="waiting" if reason else "eligible", reason=reason)
         if not isinstance(reason, remote.Unfit):
-            failure = remote.toolchain_refusal(host, config, settings["labels"], revision=base, recorded=True)
+            failure = eligible.refusal(host, reading, revision=base, recorded=True)
             if failure:
                 row.update(status="unverified" if "unverified" in failure else "ineligible", reason=failure)
                 continue
@@ -4965,14 +4966,15 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
             row.update(status="unmeasured", reason=f"{kind} admission is separate from heavy-work capacity")
     report = {"lane": name, "commit": base, "source": source, "config": where, "wholeHost": whole_host,
               "exclusive": exclusive, "unlockedScreen": screen, "foreground": foreground, "model": model,
-              "localOnly": local, "labels": settings["labels"],
+              "localOnly": local, "labels": settings["labels"], "toolchains": settings["toolchains"],
               **({"workingTreeDiffers": differs} if differs else {}), "remoteHosts": list(hosts), "hosts": checked,
               "paused": [{"host": mac["name"], "ssh": mac["ssh"], **farm.pause_record(mac)} for mac in paused]}
     if as_json:
         print(json.dumps(report, indent=2))
     else:
         print(f"{name} from {where} (whole host: {whole_host}, exclusive: {exclusive}, unlocked screen: {screen}, "
-              f"labels: {', '.join(settings['labels']) or 'none'})")
+              f"labels: {', '.join(settings['labels']) or 'none'}"
+              + (f", toolchains: {', '.join(settings['toolchains'])}" if settings["toolchains"] else "") + ")")
         if differs: print(f"note: {differs}")
         print(f"the farm's Macs: {', '.join(map(lane_wait.farm_mac, hosts)) or 'none'}"
               + (f"; local only: {local}" if local else ""))
@@ -5629,6 +5631,21 @@ class Worker:
                 said["fallback"] = True
         return resources.pressure(), resources.one_minute_load(), here
 
+    def unjudged_here(self, config):
+        """Why running the failed lane's tests on this Mac would say nothing of them, or None: this Mac may not take the
+        lane (remote.Eligibility). It is for a run that no admission places."""
+        if self.failed_lane not in config.get("lanes", {}): return None
+        try:
+            settings = remote.settings_here()
+            eligible = remote.Eligibility(self.queue.root, config, lane=self.failed_lane)
+            if isinstance(settings, str): return settings if eligible.tools else None
+            return eligible.refusal(None, settings)
+        except (OSError, ValueError) as error: return f"whether this Mac may run it cannot be told ({error})"
+
+    def rerun_environment(self):
+        """The environment of a rerun of the failed lane's tests, which goes only where that lane may."""
+        return {**self.run_environment(), **({remote.JUDGED_LANE: self.failed_lane} if self.failed_lane else {})}
+
     def retry_macs(self, config, runner):
         """([each eligible Mac, None for this one], why them) for the settle wait before a retry. Placement can
         change while the lane waits for admission, so each look reads capacity anew."""
@@ -5650,7 +5667,8 @@ class Worker:
         # A foreground lane goes only to a Mac marked for it, where it waits for the screen, never by capacity.
         if lanes[lane].get("foreground"):
             return [runner.ran_on], f"where {lane} ran on a Mac that foreground lanes may take the screen of"
-        return remote.retry_macs(hosts, lanes, lane, lane in self.unlocked)
+        return remote.retry_macs(hosts, lanes, lane, lane in self.unlocked,
+                                 eligible=remote.Eligibility(self.queue.root, config, lane=lane))
 
     def settle(self, what, host=None, macs=None, removal=None):
         """None once the host has spare capacity by admission's test (resources.pressure), so that the retry of
@@ -8099,7 +8117,7 @@ class Worker:
             moved = self.moved_count(applied, lane, log, base)
             if moved: return moved
             declared = declared_failures(lanes, lane, self.group_failed) if lane else None
-            return self.rerun_declared(declared, applied, base, head, log, round_name) if declared else Evidence()
+            return self.rerun_declared(config, declared, applied, base, head, log, round_name) if declared else Evidence()
         others = [name for name in self.group_failed if name != member]
         if others:
             self.say(f"{lane}'s lane{'' if len(others) == 1 else 's'} {', '.join(others)} did not pass, which no rerun of "
@@ -8329,7 +8347,7 @@ class Worker:
                 self.failure_note(tests=list(tests), reruns=RERUNS, test=test, number=number, attempt=attempt,
                                   rerunLog=str(path), mac=mac, began=time.time(), waitRecord=str(record))
                 try: status_ = processes.run(command_of(test), cwd=self.checkout, log_path=path, timeout=LANE_LIMIT,
-                                             env={**self.run_environment(), lane_wait.VARIABLE: str(record)})
+                                             env={**self.rerun_environment(), lane_wait.VARIABLE: str(record)})
                 except processes.TimedOut as error: status_ = f"unmeasured, {error}"
                 except (OSError, pins.Unpinned) as error: status_ = f"not started, {error}"
                 if status_:
@@ -8392,7 +8410,7 @@ class Worker:
             self.keep_flakes(flakes, applied, {flake["test"]: "the search ran instead" for flake in flakes}
                              if searched else {}, outcome)
 
-    def rerun_declared(self, declared, applied, base, head, log, round_name):
+    def rerun_declared(self, config, declared, applied, base, head, log, round_name):
         """rerun's verdict for a lane that is not qk unittest but whose failedTests name, in the JUnit XML it wrote to
         its results folder, the tests that failed, and how to rerun one alone (vocaro/queuekeeper#109). Each is rerun
         as a qk unittest lane's is, and when every rerun passes, each is a flake, recorded as any, and the batch lands
@@ -8414,6 +8432,10 @@ class Worker:
             return Evidence()
         if len(tests) > RERUN_MOST:
             self.say(f"{lane} failed {len(tests)} tests, more than the {RERUN_MOST} a flake would: bisecting")
+            return Evidence()
+        # A project's own rerun command, or an unadmitted one, starts its tests on this Mac, where no admission places them.
+        if (not reruns or "--unadmitted" in reruns.rerun) and (why := self.unjudged_here(config)):
+            self.say(f"{lane} failed {', '.join(tests)}, which cannot be rerun on {offload_host.mac_name()} ({why}): bisecting")
             return Evidence()
         self.say(f"{lane} failed {len(tests)} test{'' if len(tests) == 1 else 's'} at {head[:12]}: {', '.join(tests)}; "
                  f"rerunning each alone up to {RERUNS} times on that commit before a bisect")
@@ -8782,7 +8804,7 @@ class Worker:
                 "tracing": True, "began": time.time(), "waitRecord": str(record)}))
             try:
                 status_ = processes.run(command, cwd=self.checkout, log_path=log, timeout=2 * TRACE_LIMIT + 300,
-                                        env={**self.run_environment(), lane_wait.VARIABLE: str(record)},
+                                        env={**self.rerun_environment(), lane_wait.VARIABLE: str(record)},
                                         cancel=Removal(self.queue, ids))
             finally: self.queue.note(lambda state: state.pop("failure", None))
             if status_ or not result.is_file():
@@ -8817,7 +8839,7 @@ class Worker:
             for number, test in enumerate(tests, 1):
                 path = self.queue.logs / f"{confirmed['round']}-without-{number}.log"
                 try: status_ = processes.run([*confirmed["command"], test], cwd=self.checkout, log_path=path,
-                                             timeout=LANE_LIMIT, env=self.run_environment())
+                                             timeout=LANE_LIMIT, env=self.rerun_environment())
                 except processes.TimedOut as error: status_ = f"unmeasured, {error}"
                 except (OSError, pins.Unpinned) as error: status_ = f"not started, {error}"
                 if status_:
@@ -9979,6 +10001,10 @@ class Worker:
             except ValueError as error:
                 declined = str(error)
             if declined is None:
+                here = remote.settings_here()
+                declined = here if isinstance(here, str) else \
+                    remote.Eligibility(self.queue.root, config, lane=lane).refusal(None, here)
+            if declined is None:
                 self.local_retry_lane = lane
                 placed = "; its next attempt goes only to this Mac"
         self.say(f"no verdict: {fault}, which queue.noVerdictRuns does not count (still {self.no_verdicts} of at "
@@ -10414,7 +10440,7 @@ class Worker:
             said.add(why)
             return
         # No Mac that could take it has room: an attempt would only wait to be declined (STACK_ROOMLESS).
-        busy = self.stack_room(hosts, excluded, where, config.get("lanes", {}), lanes[-1],
+        busy = self.stack_room(hosts, excluded, where, config.get("lanes", {}), lanes[-1], config=config,
                                vm_placement=isolation.effective_vm_policy(config, getattr(self, "protected", {}))["placement"])
         if busy:
             if STACK_ROOMLESS not in said: self.say(f"the entries behind the batch wait, since {busy}")
@@ -10433,13 +10459,14 @@ class Worker:
             if stacked.begin(): self.pending = stacked
             elif parallel: self.stack_retry_after = time.monotonic() + STACK_ADMISSION_BACKOFF
 
-    def stack_room(self, hosts, excluded, where, lanes, lane, *, vm_placement="either"):
+    def stack_room(self, hosts, excluded, where, lanes, lane, *, vm_placement="either", config=None):
         """None when a Mac a stacked gate may go to (apart: hosts but excluded, and this Mac unless where keeps it
         off) has spare capacity for lane, the stack's final lane among lanes, a configuration's lanes, by the test
         placement reads before it offers a lane (remote.spare, as remote.retry_macs reads it): a slot free, its CPU
         under its heavy busy limit while admitted work runs there, settled since its last admission, and normal memory
         pressure; else why none has. A Mac that cannot be read has none. A single reading of the CPU alone let stacks
-        through to a Mac already running other work, which admission then declined (exit 75)."""
+        through to a Mac already running other work, which admission then declined (exit 75). With config, a Mac whose
+        last toolchain check or exclusions keep the lane off it has none either."""
         if lane not in lanes: return None
         required = getattr(self, "required_isolation", {}).get(lane)
         if isinstance(required, isolation.Requirement):
@@ -10453,6 +10480,7 @@ class Worker:
         needs = bool(settings.get("wholeHost")), settings.get("resource") == "exclusive", unlocked_screen(lanes, lane)
         fits = remote.lane_needs(lanes, lane)
         said = []
+        eligible = remote.Eligibility(self.queue.root, config, lane=lane) if config else None
         off = "--offload-only" in where or "--offload-wait" in where
         for host in [host for host in hosts if host != excluded] + ([] if off else [None]):
             if host is None:
@@ -10460,8 +10488,11 @@ class Worker:
                 reason = (f"this Mac's capacity cannot be read: {reading['error']}" if reading.get("error")
                           else remote.spare(reading, HERE_MAC, *needs, **fits))
             else:
-                try: reason = remote.spare(remote.capacity_there(host), remote.called(host), *needs, **fits)
+                try:
+                    reading = remote.capacity_there(host)
+                    reason = remote.spare(reading, remote.called(host), *needs, **fits)
                 except remote.Unavailable as error: reason = f"{remote.called(host)}'s capacity cannot be read: {error}"
+            if reason is None and eligible is not None: reason = eligible.known(host, reading)
             if reason is None: return None
             said.append(str(reason))
         return f"no Mac that may take them has spare capacity now ({'; '.join(said) or NO_ROOM})"
@@ -11293,7 +11324,7 @@ class Joint:
                 second.say(f"its lanes go {said_where.replace(' them ', ' it ')}")
                 result = second.gate(self.lanes, names[1], where=options)
                 # A Mac that declined ran nothing: the probe gates after, not as one with no verdict.
-                if not (result[0] == resources.BUSY and not second.ran_where): box["result"] = result
+                if not (result[0] in UNRUN and not second.ran_where): box["result"] = result
             except BaseException as error: box["error"] = error
         thread = threading.Thread(target=gate, name="probe beside", daemon=True)
         thread.start()
@@ -11652,7 +11683,7 @@ class Beforehand:
                            f"bisect's landings, beside its own gate: its lanes go {said_where.replace(' them ', ' it ')}")
                 result = runner.gate(lanes, self.name, where=options, cancel=self.cancel)
                 # A Mac that declined ran nothing: the probe gates after, if the entry fails.
-                if not self.cancel.is_set() and not (result[0] == resources.BUSY and not runner.ran_where):
+                if not self.cancel.is_set() and not (result[0] in UNRUN and not runner.ran_where):
                     self.raw = result
             except BaseException as error: self.error = error
             finally: runner.environment = kept

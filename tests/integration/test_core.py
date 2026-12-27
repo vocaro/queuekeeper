@@ -1419,7 +1419,7 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(set(json.loads(done.stdout.splitlines()[-1])),
                          {"slots", "slotsMax", "busy", "load", "cpuBusy", "busyLimit", "wholeHost", "wide", "exclusive", "kept", "keptAll",
                           "queuedExclusive", "sinceAdmission", "settle", "memory", "screen", "limitsFrom", "limitsFile",
-                          "takes", "takesSet", "labels", "settingsFile", "settingsIgnored"})
+                          "takes", "takesSet", "labels", "excludes", "settingsFile", "settingsIgnored"})
 
     def test_a_busy_cpu_memory_pressure_or_an_unsettled_admission_withholds_extra_slots(self):
         self.hold(0, 1)
@@ -3986,7 +3986,8 @@ class MacSettingsTests(unittest.TestCase):
         from queuekeeper import offload_host
         self.assertEqual(offload_host.mac_settings(),
                          {"takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False}, "set": [],
-                          "labels": [], "file": str(self.file), "ignored": []})
+                          "labels": [], "excludes": {"projects": {}, "toolchains": {}, "lanes": {}},
+                          "file": str(self.file), "ignored": []})
         # The file is beside the limits file, and is another file: an older toolkit refuses a limits key it does not know.
         self.assertEqual(self.file.parent, resources.limits_path().parent)
         self.assertNotEqual(self.file, resources.limits_path())

@@ -1756,6 +1756,13 @@ events, and goes on to later entries. Newly arrived entries have their own retry
   lane means Queuekeeper could not start: the worker starts its own checkout with `--version`, with
   and without the batch, within `START_LIMIT` (60 s). If only the batch breaks it, the batch is
   bisected; otherwise the queue holds for a session.
+- **Lanes that need a declared toolchain.** `config.toolchains_apart` moves each label that names one into the lane's
+  internal `toolchains`. `remote.Eligibility` then decides, for a lane or command, whether a Mac may take it: the owner's
+  exclusions in that Mac's settings, then a fresh check of the tools. The queue's settle wait and its stacked gates read
+  the last check instead (`known`). A gate that no Mac may take exits 78, which counts toward `queue.noVerdictRuns`. A
+  rerun of a failed test, and the trace on `main`, carry the lane (`remote.JUDGED_LANE`) and run only where the lane may;
+  a rerun that no admission places runs here only when this Mac may take the lane (`Worker.unjudged_here`). Otherwise the
+  failure is bisected.
 - **A system process's crash.** `cli.system_crashed` asks `plugins.SYSTEM_CRASHES` whether a failed
   lane failed only because a device's system process crashed. A reader names the device as `device`,
   its identifier, and `deviceKind`, such as `simulator`. `plugins.with_device` reads those, or the

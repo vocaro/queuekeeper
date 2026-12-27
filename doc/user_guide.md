@@ -4774,11 +4774,10 @@ The owner prepares each added Mac once:
    ([Keychains on another Mac](#keychains-on-another-mac)).
 9. **Plugin folders.** Clone each folder the project's plugins load from beside it
    ([Plugin folders beside a project](#plugin-folders-beside-a-project)).
-10. **Project toolchains.** If lanes need tools that only some Macs have, give those lanes a
-    [label](#what-a-mac-takes) naming the toolchain. After setting up the tools, run each of those
-    lanes on the new Mac with `qk remote run LANE --host NAME`. Once each lane has passed there,
-    the owner decides whether to add the label to that Mac's `mac-settings.json`. Keep the merge
-    queue open during setup. The label keeps the lanes off the Mac until it is ready. A toolchain
+10. **Project toolchains.** Install the [toolchains](#declared-toolchains) that projects declare. The
+    Mac needs no label for them, and gets the work of their lanes once the tools pass the check. Run each such
+    lane there once with `qk remote run LANE --host NAME`. If one fails on this Mac alone, repair the Mac or
+    [exclude the lane](#what-a-mac-takes). A toolchain
     that every command of the project needs, including those no lane selects, such as a render run
     by hand, goes in the top-level `"labels"` of `queuekeeper.json` instead
     ([What a Mac takes](#what-a-mac-takes)).
@@ -4819,9 +4818,9 @@ also checks for the project's plugin folders and names the `git clone` to run.
 
 #### Declared toolchains
 
-A project's `toolchains` may name host tools by placement label. Setup prepares host tools; a
-`provision` lane prepares the checkout. Use labels to give qualified Macs work instead of pinning a
-lane to one Mac with `here`.
+A project's `toolchains` name sets of host tools, and a lane that needs one names it in its `labels`. The
+lane then runs on any Mac whose tools pass a check made just before the run. No Mac's settings have to name
+the toolchain. Setup prepares host tools; a `provision` lane prepares the checkout.
 
 ```json
 {
@@ -4872,8 +4871,15 @@ committed revision, which the output identifies. Add `--json` for the structured
 without formulae verifies each named toolchain independently with its own search directories.
 It reports each tool and its resolved
 path, version when requested and verdict. It exits 1 if any check fails, and keeps the latest
-advisory result per project and toolchain on the receiving Mac. The owner still assigns labels;
-verification changes no label or installed tool. Explicit formula setup continues to work.
+advisory result per project and toolchain on the receiving Mac. It changes no installed tool. Explicit formula setup continues to work.
+
+If no Mac passes the check, nothing runs, and the lane exits 78 with each Mac's reason. The merge queue counts
+that as a run without a verdict. `qk doctor` warns of a toolchain that no Mac passes, and of a tool whose version
+differs between the Macs that pass, since a lane's result may then depend on the Mac.
+
+Passing the check does not prove that a lane works on a Mac, since a check cannot see everything a lane needs, such as a
+font. If a lane fails only on one Mac, whose name the failure gives, repair that Mac or keep the lane off it with
+`qk farm exclude NAME --lane PROJECT/LANE --reason WHY` ([What a Mac takes](#what-a-mac-takes)).
 
 Review an installation plan before preparing a host:
 
@@ -5187,7 +5193,8 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
 ```json
 {
   "takes": {"wholeHost": false, "foreground": true},
-  "labels": ["unity-license", "apple-m5-max"]
+  "labels": ["unity-license", "apple-m5-max"],
+  "excludes": {"projects": {"example": "Kept free for class"}}
 }
 ```
 
@@ -5195,7 +5202,9 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
   takes whole-host gates, exclusive work and model runs, and no foreground work. A workstation
   that says `"wholeHost": false` runs no project's gate.
 - **Labels** are lowercase words joined by hyphens, such as a license or a chip. A lane lists
-  what it needs in `"labels"` and runs only on a Mac that has every one; a group needs its lanes'
+  what it needs in `"labels"` and runs only on a Mac that has every one. A label that names one of the
+  project's [declared toolchains](#declared-toolchains) is the exception: a check of the tools meets it, and the
+  Mac's settings are not read for it. A group needs its lanes'
   labels as well as its own. A lane whose results hold only on one chip, such as one that compares
   rendered images byte for byte, needs a label naming it, such as `apple-m5-max`.
   An automatically dispatched lane checks its labels again on the receiving Mac. A nested
@@ -5209,11 +5218,14 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
   before. Where the admission line explains placement it says the labels come from the project:
   ``placed for the project's labels: `quarto` ``.
 
-  For a project toolchain, put the label on every lane that needs the tools. Explicit
-  `qk remote run LANE --host NAME` runs let you qualify the Mac before it carries the label.
-  For example, a project can require `project-toolchain` on each lane that needs its toolchain;
-  its gate then inherits that requirement from its members. After qualifying another Mac, add
-  the label there so that it can run those lanes too.
+  Put a declared toolchain's name on every lane that needs the tools; a gate inherits it from its members.
+  Keep labels in a Mac's settings for what no check can prove, such as a license.
+- **Excluding.** `qk farm exclude NAME --project PROJECT --reason WHY` keeps a project's work off a Mac, and
+  `--toolchain LABEL` the work that needs a declared toolchain, whatever the checks say. `--lane PROJECT/LANE` keeps
+  off one lane and each group that runs it. It writes `excludes` in
+  that Mac's settings; `--off` in place of `--reason` removes it, and `here` names this Mac. A run that passes the
+  Mac by says the reason, and so does `qk queue placement LANE`. `qk remote run` and `qk remote admit`, which name the
+  Mac, still run there. A lane that needs isolation ignores exclusions: its Mac's registered environments decide.
 - **Foreground.** A Mac marked `"foreground": true` lends its screen to foreground lanes without
   a window agreed beforehand. `qk farm foreground NAME` writes the mark, `--off` removes it, and
   `qk farm foreground here` marks this Mac. While no reachable Mac takes it, a foreground lane is

@@ -214,13 +214,14 @@ class SentQk(Folder):
 
 class PlacedByLanes(Folder):
     """A runner started by hand takes the placement of the lanes that select its tests (vocaro/queuekeeper#464)."""
-    def placed(self, lanes, *words, selects=None, labels=None):
+    def placed(self, lanes, *words, selects=None, labels=None, toolchains=None):
         """(the argv admit got, what was said) for the runner's words in a project with lanes and one test file."""
         (self.root / "tools/tests").mkdir(parents=True)
         (self.root / "tools/tests/test_book.py").write_text(INSIDE)
         config = {"schemaVersion": 1, "name": "Example", "lanes": lanes}
         if selects is not None: config["testLanes"] = {"selects": selects}
         if labels is not None: config["labels"] = labels
+        if toolchains is not None: config["toolchains"] = toolchains
         (self.root / "queuekeeper.json").write_text(json.dumps(config))
         said, got = io.StringIO(), []
         with patch.object(cli.lane_coverage, "tracked_files", return_value=["tools/tests/test_book.py"]), \
@@ -242,6 +243,13 @@ class PlacedByLanes(Folder):
         self.assertEqual(argv[:6], ["admit", "--label", "quarto", "--label", "tex", "--"])
         self.assertIn("the `code` lane", said)
         self.assertIn("`quarto`, `tex`", said)
+
+    def test_a_lane_that_needs_a_declared_toolchain_gives_it_to_the_admission(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "labels": ["quarto", "unity-license"]}}
+        tools = {"quarto": {"tools": {"quarto": {"verify": {"command": ["quarto", "--version"]}}}}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests", toolchains=tools)
+        self.assertEqual(argv[:6], ["admit", "--label", "unity-license", "--label", "quarto", "--"])
+        self.assertIn("needs a Mac labeled `unity-license` and that passes the check of `quarto`", said)
 
     def test_lanes_that_disagree_give_the_strictest_placement_and_the_line_names_the_others(self):
         lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "here": "Quarto"},
