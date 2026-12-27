@@ -5206,7 +5206,7 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   as for a lane. Where the lanes disagree, the strictest placement wins (here if any says so, and every
   label) and the line names the lanes that ask for less. No selecting lane, a lane whose selection is
   not read, or a runner option that narrows the selection beyond what is read, leaves the placement as
-  it was. A command that no lane selects still needs `qk admit --here` or `--label`.
+  it was. A command that no lane selects needs `qk admit --label` when only some Macs can run it.
 - **Redirected standard input.** `qk admit` keeps commands fed by a pipe, a here-document or an
   input file on this Mac and passes that input to the command. So it does for a socket that has
   input or is still open, since its sender may yet write to it: some programs, agents' shells among
@@ -5347,12 +5347,13 @@ A value set explicitly by the lane's command remains part of that command.
   patch is kept in `.build/queuekeeper/remote/unapplied/` and the command exits 73. Build
   products stay on the other Mac ([Keeping work on this Mac](#keeping-work-on-this-mac)).
 - After a failed `qk admit` run on another Mac (including a bare `qk unittest` placed there), one
-  line says where it ran and gives `qk admit --here -- COMMAND` to run it on this Mac. When its
+  line says where it ran and where its log is. The failure counts as one on this Mac would. When its
   output says an executable was not found (`FileNotFoundError: [Errno 2] No such file or directory: 'quarto'`,
   `command not found: quarto`, `quarto: command not found` or `env: quarto: No such file or directory`,
   naming one executable) and this Mac has that executable on its PATH, the other Mac is the one that
   lacks it: the run gives no verdict (`no verdict: MAC lacks `quarto``) and a command you started
-  runs again on this Mac. A queue worker's gate instead exits 78, as for a misconfigured Mac. Any
+  runs again on this Mac. A line then says how to let that Mac run it next time: which declared
+  toolchain has the tool and its `--label`, or that none declares it yet. A queue worker's gate instead exits 78, as for a misconfigured Mac. Any
   other failure, and a missing executable this Mac lacks too, stands as the command's own failure.
 - Simulator lanes run headless from that Mac's own simulator pool; only logs and receipts come
   back. Run the lane with `--here` to get a result bundle or device log here.

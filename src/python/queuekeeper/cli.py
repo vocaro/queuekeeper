@@ -1417,6 +1417,7 @@ def admit(root, args, config=None, *, device_window=None, json_result=None):
     if not tool: return status
     mac = placed["offered"].sent["ran"].get("mac") or "another Mac"
     print(f"queuekeeper: no verdict: {mac} lacks `{tool}`, which this Mac has", file=sys.stderr, flush=True)
+    print(f"queuekeeper: {remote.missing_tool_advice(config, tool, mac)}", file=sys.stderr, flush=True)
     if os.environ.get(remote.QUEUE_GATE): return remote.MISCONFIGURED
     print(f"queuekeeper: running the command again on {this_mac()}", file=sys.stderr, flush=True)
     return admit(root, argparse.Namespace(**{**vars(args), "here": True}), config, device_window=device_window,
@@ -1482,7 +1483,7 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
             # The receiver sets QUEUEKEEPER_ROOT to the toolkit dispatched with the project.
             # Only the generated launcher changes. Runner arguments still go through the path checks.
             offered_command = ["/bin/sh", "-c", 'exec python3 "$QUEUEKEEPER_ROOT/bin/qk" "$@"', "qk", *command[2:]]
-        offered = remote.first_command(root, config, offered_command, kind, labels=labels, shown=command)
+        offered = remote.first_command(root, config, offered_command, kind, labels=labels)
         placed["offered"] = offered
         if not isinstance(offered.status, str):
             if missing is not None and offered.status == remote.MISCONFIGURED and offered.hosts \
@@ -2193,7 +2194,8 @@ def command_parser(plugged):
                       "model run holds at a time: on-device generation, on this Mac or in a simulator, another local "
                       "generative model on the GPU, or Core ML whose compute units include the GPU")
     admission.add_argument("--label", action="append", metavar="NAME",
-                         help="require a label on the Mac that runs the command; repeat for each required label")
+                         help="require a label on the Mac that runs the command, such as a toolchain "
+                         "declared in queuekeeper.json, whose tools are checked first; repeat for each required label")
     placed = admission.add_mutually_exclusive_group()
     placed.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
         "another Mac: for a command whose products this session uses here afterwards, such as build output, derived "

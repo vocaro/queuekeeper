@@ -482,7 +482,7 @@ class RemoteAdmitTests(RemoteCase):
         host_isolation.executable(tools / name, "#!/bin/sh\n")
         return patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
 
-    HINT = "`qk admit --here -- "
+    HINT = "this failed on fake, and counts as a failure here would; its log is "
 
     def test_a_tool_another_mac_lacks_and_this_mac_has_is_no_verdict_and_runs_again_here(self):
         # #464: a command that failed on another Mac for a missing `quarto`, which this Mac has, says so, and runs here.
@@ -496,8 +496,11 @@ class RemoteAdmitTests(RemoteCase):
                 lines = self.ran.read_text().splitlines()
                 self.assertEqual(Path(lines[0]), self.checkout(0).resolve())
                 self.assertEqual(Path(lines[-1]), self.project.resolve())
-                self.assertIn(f"this ran on fake; {self.HINT}", error)
+                self.assertNotIn(self.HINT, error)
+                self.assertNotIn("--here", error)
                 self.assertIn("no verdict: fake lacks `quarto`", error)
+                self.assertIn("declare `quarto` in a toolchain under `toolchains`", error)
+                self.assertIn("`qk remote setup --toolchain LABEL --host fake`", error)
                 self.assertIn("running the command again on this Mac", error)
 
     def test_a_tool_no_mac_has_leaves_the_failure_with_the_hint(self):
@@ -505,22 +508,37 @@ class RemoteAdmitTests(RemoteCase):
         status, output, error = self.admit_in(self.project, "--", *self.says(text))
         self.assertEqual(status, 1, output + error)
         self.assertEqual(len(self.ran.read_text().splitlines()), 1)
-        self.assertIn(f"this ran on fake; {self.HINT}", error)
+        self.assertIn(self.HINT, error)
         self.assertNotIn("no verdict", error)
+        self.assertNotIn("toolchain", error)
 
-    def test_an_ordinary_failure_leaves_the_failure_with_the_hint(self):
+    def test_a_declared_tool_another_mac_lacks_names_its_toolchain_and_label(self):
+        verify = {"command": ["/opt/quarto/bin/quarto", "--version"]}
+        for toolchain, declared in ({"quarto-2": {"verify": verify}}, True), ({"quarto": {"verify": {"path": "/q"}}}, True), \
+                ({"q": {"verify": {"python": "quarto", "imports": ["json"]}}}, True), ({"pandoc": {"verify": {"path": "/p"}}}, False):
+            with self.subTest(toolchain=toolchain):
+                said = remote.missing_tool_advice({"toolchains": {"book-tools": {"tools": toolchain}}}, "quarto", "studio")
+                self.assertEqual("`qk admit --label book-tools -- COMMAND`" in said, declared)
+                self.assertEqual("declare `quarto`" in said, not declared)
+                self.assertIn("--host studio", said)
+                self.assertNotIn("--here", said)
+
+    def test_an_ordinary_failure_says_where_it_ran_and_not_to_run_it_here(self):
         with self.with_tool("quarto"):
             status, output, error = self.admit_in(self.project, "--", *self.says("FAIL: test_it (tests.Example)"))
         self.assertEqual(status, 1, output + error)
         self.assertEqual(len(self.ran.read_text().splitlines()), 1)
-        self.assertIn(f"this ran on fake; {self.HINT}", error)
+        self.assertIn(self.HINT, error)
+        log = Path(error.split(self.HINT, 1)[1].splitlines()[0])
+        self.assertIn("FAIL: test_it", log.read_text())
+        self.assertNotIn("--here", error)
         self.assertNotIn("no verdict", error)
 
     def test_a_run_that_passed_has_no_hint_even_when_it_says_a_tool_was_not_found(self):
         with self.with_tool("quarto"):
             status, output, error = self.admit_in(self.project, "--", *self.says("zsh: command not found: quarto", 0))
         self.assertEqual(status, 0, output + error)
-        self.assertNotIn("this ran on", error)
+        self.assertNotIn(self.HINT, error)
         self.assertNotIn("no verdict", error)
 
     def test_a_queue_gates_command_that_lacks_a_tool_is_misconfigured_and_does_not_run_here(self):
@@ -543,7 +561,7 @@ class RemoteAdmitTests(RemoteCase):
         self.assertFalse((self.project / ".build/queuekeeper/admit").exists())
         # Its build products stayed there, which one line says, naming --here.
         self.assertIn(f"build products and other files Git ignores stayed in {self.checkout(0)}", error)
-        self.assertIn("`qk admit --here` runs it on this Mac", error)
+        self.assertIn("only a command whose products you need on this Mac takes `--here`", error)
         # --here keeps it on this Mac, and says nothing of another Mac.
         status, output, error = self.admit_in(self.project, "--here", "--", *probe)
         self.assertEqual(status, 0, output + error)

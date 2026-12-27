@@ -1894,8 +1894,9 @@ def brought_back(root, sent, status, products=True):
     where = ran.get("mac") or "another Mac"
     if products:
         print(f"queuekeeper: the command ran on {where}, so its build products and other files Git ignores "
-              f"stayed in {ran.get('checkout') or 'its checkout there'}; `qk admit --here` runs it on this Mac and "
-              "keeps them here", file=sys.stderr, flush=True)
+              f"stayed in {ran.get('checkout') or 'its checkout there'}"
+              + ("; only a command whose products you need on this Mac takes `--here`" if status == 0 else ""),
+              file=sys.stderr, flush=True)
     changes = ran.get("changes")
     # The command did not run there, as when another Mac declined it, or its provision lane failed.
     if changes is None: return status
@@ -4278,7 +4279,20 @@ def lacked_there(sent):
         return None
 
 
-def first_command(root, config, command, kind, *, labels=(), shown=None):
+def missing_tool_advice(config, tool, mac):
+    """How to let mac run what needs tool, which it lacks, rather than keep that work on this Mac."""
+    for label, entry in (config or {}).get("toolchains", {}).items():
+        for name, settings in entry["tools"].items():
+            verify = settings["verify"]
+            if tool in (name, verify.get("python"), Path((verify.get("command") or [""])[0]).name):
+                return (f"the toolchain `{label}` declares `{tool}`: use `qk admit --label {label} -- COMMAND`, which "
+                        f"only a Mac that has it takes, and `qk remote setup --plan --toolchain {label} --host {mac}` "
+                        f"to see what {mac} needs")
+    return (f"to use {mac} for this, declare `{tool}` in a toolchain under `toolchains` in queuekeeper.json, install it "
+            f"with `qk remote setup --toolchain LABEL --host {mac}`, and use `qk admit --label LABEL -- COMMAND`")
+
+
+def first_command(root, config, command, kind, *, labels=()):
     """Offer `qk admit`'s command to another Mac to start now, once, as first() offers a lane,
     to run in the directory of its checkout that matches the current one here; return the Offer. Another
     Mac cannot run it as it runs here when its directory is outside the checkout or one Git
@@ -4288,11 +4302,11 @@ def first_command(root, config, command, kind, *, labels=(), shown=None):
     alone (local_paths) or a file Git ignores (ignored_inputs), or when this Mac's environment sets TEST_RUNNER_ variables or DEVELOPER_DIR
     (local_environment); a device goes
     to another Mac only under a reservation `qk remote admit --device` carries. kind is
-    --exclusive or --model, if either, and --time-limit when the command has a limit of its own. shown is the
-    command as the caller wrote it, which a failed run's line gives to run again here (command, by default).
+    --exclusive or --model, if either, and --time-limit when the command has a limit of its own.
 
-    A command that failed there says where it ran and how to run it here, once. When its output says an
-    executable was not found that this Mac has (missing_tool), the Offer's lacks names it, for a caller that
+    A command that failed there says where it ran and where its log is, once: its failure counts as one here does,
+    and running it again here is seldom the remedy (vocaro/queuekeeper#706). When its output says an
+    executable was not found that this Mac has (missing_tool), the Offer's lacks names it instead, for a caller that
     reports no verdict and runs the command again on this Mac (vocaro/queuekeeper#464)."""
     top, directory, words = Path(root).resolve(), Path.cwd().resolve(), " ".join(command)
     try:
@@ -4325,10 +4339,12 @@ def first_command(root, config, command, kind, *, labels=(), shown=None):
                          subdirectory=None if relative in (None, ".") else relative, sent=sent, changes=True, **options)
         applied = brought_back(root, sent, status)
         if status != 0 and sent.get("ran"):
-            print(f"queuekeeper: this ran on {sent['ran'].get('mac') or 'another Mac'}; `qk admit --here -- "
-                  f"{shlex.join(shown if shown is not None else command)}` runs it on this Mac",
-                  file=sys.stderr, flush=True)
             offered.lacks = lacked_there(sent)
+            if offered.lacks is None:
+                kept = sent["ran"].get("results")
+                print(f"queuekeeper: this failed on {sent['ran'].get('mac') or 'another Mac'}, and counts as a failure "
+                      "here would" + (f"; its log is {Path(kept) / 'output.log'}" if kept else ""),
+                      file=sys.stderr, flush=True)
         return applied
     offered = Offer("the command", "`qk admit --here`", send, refused, exclusive="--exclusive" in kind,
                     model="--model" in kind, labels=labels)
