@@ -3678,6 +3678,15 @@ Each Mac admits by its own limits:
   with no such history, such as `qk admit -- COMMAND`, or beside a holder whose end can't be said,
   waits behind the lane. A backfilled run that holds its slot past its usual time can delay the lane
   by as much: `qk admissions log` counts such overruns.
+- **Passing queued exclusive work.** Exclusive work that waits for the Mac to empty holds later
+  requests back, but not while it waits for something old. A later one-slot request may start ahead of
+  it while work admitted before the exclusive request asked still runs and has held its slot for 10
+  minutes or more. The usual limits still apply, and the request waits as before behind a whole-host
+  or wide lane queued ahead of it. The exclusive work keeps its place and still runs alone. It may
+  start later, by as much as the longest run that passed it, so give long work a `--time-limit` that
+  fits it. Once the last run from before the exclusive request has ended, nothing more passes. The
+  request that passed has `passedExclusive` in its `admitted` line in the Mac's admission log,
+  `admissions.jsonl`: each exclusive request it passed and the running work that allowed it.
 - **Nothing is preempted.** Work admitted while the Mac was quiet may grow heavy later.
 
 The busy share is the CPU's time outside idle over about the last 15 seconds. `busyLimit` is 90%
@@ -3754,7 +3763,8 @@ its `wait.blockers` counts these refusals as `environmentRecord`, apart from slo
 holds.
 
 Arrival order holds across kinds: an older one-slot request runs before a later whole-host or
-exclusive one. A lane offered to other Macs keeps its place here meanwhile. A lane run's label in
+exclusive one. One-slot work may start ahead of older whole-host or exclusive work only as
+[backfill or by passing](#a-macs-limits). A lane offered to other Macs keeps its place here meanwhile. A lane run's label in
 these messages is its project and lane, such as `ExampleLibrary gate`; a `qk admit` request's is its
 command line.
 

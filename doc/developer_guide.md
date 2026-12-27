@@ -3448,9 +3448,15 @@ model lock is still needed.
 
 - **Arrival order holds across kinds.** An older one-slot request runs before a later whole-host
   or exclusive one; one-slot requests share slots with each other.
-- **An older exclusive request** holds every later request back while the slots drain. The refusal
-  names the running work it waits for (`Admission._waited_for`), with the estimates backfill uses.
-  They are only for the message and change no order.
+- **An older exclusive request** holds every later request back while the slots drain, with one
+  exception: a later one-slot request may pass it while work admitted before it asked still runs and
+  has held its slot for `EXCLUSIVE_PASS_SECONDS`, 10 minutes (`Admission._pass`, rule 8, D10). The
+  exclusive request's arrival is its record's `queuedAt`, which never changes while it waits; `asked`
+  moves. The guard records admissions in whole seconds, so one in the second of the arrival counts
+  as after it. The request that passes is then judged as if no exclusive request were queued, so a
+  limit that refuses it is the one its message and `blockers` name. The refusal of a request that may
+  not pass names the running work the exclusive request waits for (`Admission._waited_for`), with the
+  estimates backfill uses. They are only for the message and change no order.
 - **An older whole-host request** keeps every slot from later work, and takes none until all are
   free; later one-slot work may backfill one when it is expected to end first (rule 6). An older wide
   request keeps the guaranteed slots only.
@@ -3762,6 +3768,7 @@ admission.
 | `environmentRecords` | the `withdrawn` line of a request whose latest refusal was for one | Each record from `environments.json`: `record` (`baselineSetup`, `attempt` or `journal`), `name`, `profile`, `slots`, `model`, `supervisor` (`running`, `gone` or `unknown`) and, once it is gone, the `recovery` command; for an unreadable `journal`, `why`. Only `error` when they could not be named |
 | `gateId` | whole-host and wide requests | The queue place's identity across slices and offers. A timed-out slice marked `retained` leaves the place for another attempt. A `gate-expired` line ends a final local timeout without counting a second request. |
 | `backfill` | a backfilled request's `admitted`, `ended` | `expectedSeconds` (its lane's p90 here), `marginSeconds`, `slotsFreeAt` (when every held slot was expected free), `beside` (the waiting lane), its `gateId` and `otherHolders` (admission identities at the decision). On `ended`, `overrunSeconds` measures time past `expectedSeconds`. |
+| `passedExclusive` | the `admitted` line of a request that passed queued exclusive work | A list, one item for each exclusive request passed: its `request` id (its own `admitted` line's `identity`, unless it waited in several slices), `pid`, `label` and `askedAt` (when it first asked), and the `holder` that allowed it, the longest running from before it: `identity` (as in that work's own lines), `label` and `admitted` |
 | `outcome` | `ended`, `withdrawn` | `released`, `not-started`, `stopped`, `timed-out`, `uncertain`; or `timed-out`, `stopped`, `failed` |
 | recovery fields | `recovered`, `reclaimed` | Census counts, `automatic` or `byHand` with `why`; what was signaled, survived and replaced, and `by` |
 
@@ -4033,7 +4040,15 @@ each uses.
 7. An older one-slot request holds back a later whole-host or exclusive one. *Arrival order holds
    across kinds* (D2).
 8. Exclusive work takes every slot and the model, one request at a time, and starts once the CPU
-   reads quiet or after 300 s. *A timing is void beside other work or its trailing reading.*
+   reads quiet or after 300 s. *A timing is void beside other work or its trailing reading.* While it
+   waits, it holds back every later request, with one exception, **passing**: a later one-slot request
+   may start ahead of it while some work admitted before the exclusive request asked still runs and
+   has held its slot for at least 10 minutes. The request must pass every request that holds it back:
+   behind a whole-host or wide lane too, or a place held for another Mac's lane, it waits as before.
+   Slots, the CPU limit, memory, the settle time and the model bound it as always, and a time that
+   can't be read lets nothing pass. *One old run of unknown length otherwise idles the rest of the Mac.
+   The work from before the exclusive request only runs out, so passing ends and the exclusive request
+   still starts* (D10, vocaro/queuekeeper#579).
 9. Only a timed part is exclusive; a gate suite never is, and a self-voiding check doesn't belong in
    a shared gate. *An exclusive gate would hold a whole Mac for the length of a suite.*
 10. One model or GPU run per Mac, with one slot. *The hardware runs one; holding the host would
@@ -4108,7 +4123,8 @@ each uses.
 30. `--front` and `--no-gate` are for emergencies, with the reason recorded.
 
 Rules 27, 28 and 30 are the only exceptions to rule 2, and none gives a class of work priority in
-admission.
+admission. Backfill (rule 6) and passing (rule 8) let one-slot work use slots that a waiting request
+can't use yet; the waiting request keeps its place.
 
 ### Choices behind the rules
 
@@ -4164,6 +4180,51 @@ The rules above cite these by their labels.
   their 95th-percentile peaks, and at least the average reported with it (bursts can put a mean above a
   p95), rounded up, or the memory share where memory is larger. Nothing here may
   change a lane, admission or width: an owner reads the line and edits `queuekeeper.json`.
+- **D10, one-slot work may pass queued exclusive work while an old holder runs** (the owner's
+  decision of 2026-12-26, [#579](https://github.com/vocaro/queuekeeper/issues/579); the rule is in rule 8).
+  - **The problem.** On 2026-12-13 an exclusive request needed all seven slots of the workstation
+    while one untimed job held one. For over an hour later one-slot requests were refused beside 3 to
+    6 idle slots, with the CPU 40 to 59% busy, for exclusive work that then ran for 13.7 seconds. In
+    one Mac's log of December 13 to 23, 318 of 5,159 one-slot requests waited behind a queued exclusive
+    request, for an estimated 70 of 465 hours of one-slot waiting (median 8.8 minutes, p90 31,
+    maximum 71); five episodes made up 73% of it.
+  - **Why only a holder from before the exclusive request.** Those holders are a fixed set that only
+    shrinks: nothing admitted later joins it, neither work that passed nor any other. When the last one
+    ends, nothing new passes, what passed drains, and the exclusive request starts. That holds as long
+    as admitted work finishes, which strict order assumes too. If any long-running holder counted, work
+    that passed would in time let more work pass, without end.
+  - **Why 10 minutes.** The threshold tells a holder that has already run long from work that may be
+    about to end: while every holder is younger, the Mac is left to drain as before. That is how the
+    rule reads, not a reason the proposal gave: it gave none for the value, and the replays tried no
+    other threshold, so nothing here says that 10 minutes is the best one.
+  - **The cost accepted.** The exclusive request can start later by as much as the longest run that
+    passed, which only that run's time limit bounds: 2 hours by default, more if it asks for more. Work
+    that passed and never ended would hold it for good, where strict order would not have admitted that
+    work ahead of it. In a replay of the log above, passing saved 36 of 414 hours of one-slot waiting
+    and delayed 5 of 124 exclusive requests by more than 30 seconds (median 7.7 minutes, maximum 23).
+    Take the 36 hours as a high estimate: the replay held CPU use at 40%, so it rarely refused work that
+    passed, and arrivals did not react.
+  - **Why it still waits behind a whole-host lane.** The proposal's replay had no waiting gate, so the
+    owner had that case measured first. In a replay of the workstation's three days to December 27 (85
+    gates, 38 exclusive requests, 15 settings) there was no sign that gates start later: gate waiting
+    changed by a median of -0.59 hours, of about 32, which is no more than the replay's own noise, and
+    one gate started more than 5 minutes later, by 8.8, in one setting. That replay kept passing work
+    behind a whole-host lane queued ahead. Without that rule one gate started later in 2 of the 15
+    settings, by 8.8 and 6.6 minutes; the difference is small, but the rule keeps a gate's place
+    whole. The limits: three busy days on one Mac, a model and not the admission code, no backfill,
+    memory limit, lane widths or second Mac's queue in it, and arrivals that do not react.
+  - **What was not chosen.** Backfill by estimate (rule 6) does nothing when a holder's end is unknown,
+    as in the reported case, and saved 3.6 of the 414 hours. Passing only for the first 10 minutes, then
+    draining, saved 11.6 and delayed 7 exclusive requests. An allowance, a count of runs or of
+    slot-minutes, does not bound how long the work that passes runs.
+  - **What it leaves.** Its condition held for 7% of the one-slot waiting behind exclusive requests in
+    those three days (11.2 of 171.3 hours). In the rest, the exclusive request itself waited behind older
+    one-slot requests queued ahead of it, or for work admitted after it asked, and still holds later
+    work back.
+  - **Where it applies.** Admission alone decides it. Placement still counts no room on a Mac with
+    queued exclusive work (`queuedExclusive`), so a lane goes first to another Mac with room, and
+    can pass only once no Mac has any and it asks that Mac's own admission. `passedExclusive` in
+    [the admission log](#the-admission-log) records each pass, to measure the policy by.
 - **D7, no Mac is special.** Setup is the one exception: it writes 70% for its own Mac, and an
   added Mac defaults to 90%. This Mac is a placement candidate like any other, with one test of
   room, either half of a queue's pair on any Mac, the foreground only where a Mac's settings allow

@@ -122,7 +122,9 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     it has. The work needs a guaranteed slot free there, every guaranteed slot for a
     whole-host lane and every slot up to the maximum for exclusive work, no whole-host lane or exclusive work
     running there, and no exclusive work queued ahead there (queuedExclusive), behind which admission holds every
-    later request. A Mac whose CPU reads at or above its own HEAVY_BUSY_LIMIT while
+    later request but one-slot work that may pass it (resources.Admission._pass, vocaro/queuekeeper#579): the
+    reading does not say when that is, so such a Mac has none for one-slot work either, and the work passes only
+    once it waits in that Mac's own queue. A Mac whose CPU reads at or above its own HEAVY_BUSY_LIMIT while
     admitted work runs there, read as a busy slot, has none: its limit bounds every admission but its first, as
     admission rules (resources.Admission._over_limit; the owner's decision, 2026-11-17, vocaro/queuekeeper#211).
     From 2026-11-07 until then a free guaranteed slot was spare capacity however busy the CPU. A Mac with nothing
