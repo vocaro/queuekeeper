@@ -172,7 +172,8 @@ def last_hold_transition(records):
 def deliver(directory, now=None):
     """Tell of events since the last delivery. Move the cursor before sending each batch.
 
-    Only an explicit refusal of the current owner hold can earn a separate retry on the next check.
+    Only an explicit refusal of the current hold, for the owner or for a broken main (rules.HOLDS), can earn a
+    separate retry on the next check.
     """
     now = time.time() if now is None else now
     found = settings()
@@ -186,10 +187,10 @@ def deliver(directory, now=None):
         write_cursor(directory, fresh[-1], retry)
         on, repository = rules.chosen(found), repository_of(directory)
         notices = [notice for notice in (rules.notice(event, on, repository) for event in fresh) if notice]
-        # Keep the current owner hold distinct when a burst would otherwise fold it into the summary.
+        # Keep such a hold distinct when a burst would otherwise fold it into the summary.
         if len(notices) > MOST:
             for index in range(MOST - 1, len(notices)):
-                if notices[index]["rule"] == "held-owner" and notices[index]["event"] == transition:
+                if notices[index]["rule"] in rules.HOLDS and notices[index]["event"] == transition:
                     notices.insert(MOST - 2, notices.pop(index))
                     break
         notices = gathered(notices)
@@ -197,7 +198,7 @@ def deliver(directory, now=None):
         for notice in notices:
             sent, refused, uncertain = send(notice, found)
             told += bool(sent)
-            if refused and notice["rule"] == "held-owner" and notice["event"] == transition:
+            if refused and notice["rule"] in rules.HOLDS and notice["event"] == transition:
                 write_cursor(directory, fresh[-1], {"event": transition, "channels": list(refused)})
             for words in (*refused.values(), *uncertain.values()): log(words)
         if notices and not channels.on(found): log(f"{len(notices)} notice(s) of {repository} went nowhere: no channel is on")
@@ -205,7 +206,7 @@ def deliver(directory, now=None):
 
 
 def retry_owner_hold(directory, now):
-    """Retry only explicit refusals of the same owner hold, once under the event delivery lock."""
+    """Retry only explicit refusals of the same hold (rules.HOLDS), once under the event delivery lock."""
     if not (read_cursor(directory) or {}).get(HOLD_RETRY): return
     with (Path(directory) / LOCK).open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -217,7 +218,7 @@ def retry_owner_hold(directory, now):
         on = rules.chosen(found)
         notice = None
         if (isinstance(event, dict) and isinstance(names, list)
-                and rules.rule_of(event, on) == "held-owner"
+                and rules.rule_of(event, on) in rules.HOLDS
                 and last_hold_transition(pending(directory, cursor, now)) is None):
             current = views.hold(None, directory=directory)
             # A hold that cannot be read is not known to be gone: the retry is kept for the next look.

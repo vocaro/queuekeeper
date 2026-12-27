@@ -7,6 +7,7 @@ URGENT, NORMAL = "urgent", "normal"
 RULES = {
     "held-owner": (True, "the queue stopped for a cause only its owner can fix"),
     "held-session": (False, "the queue stopped for a cause an agent fixes"),
+    "main-broken": (True, "the queue stopped as origin/main itself fails a test, so nothing lands until it is fixed"),
     "came-back": (True, "an entry failed its gate, or conflicts with main"),
     "stuck": (True, "a gate is held up, the queue's doctor finds the queue stuck, or `qk doctor` reports an error, such as a declared device no Mac reaches"),
     "flaky": (True, "a failed test passed alone"),
@@ -14,6 +15,7 @@ RULES = {
     "landed": (False, "an entry landed"),
     "resumed": (False, "a hold was cleared"),
 }
+HOLDS = ("held-owner", "main-broken")  # the holds whose refused notice is sent again (deliver.retry_owner_hold)
 BODY_LIMIT = 300
 CHECK_FAILED = "doctor unavailable"
 DOCTOR_ERROR = "Doctor reports an error"
@@ -29,7 +31,9 @@ def chosen(settings):
 def candidates(event):
     """The rules that would tell of event, the most particular first: the first of them that is on does."""
     kind = event.get("kind")
-    if kind == "queue.held": return ["held-owner" if event.get("for") == "owner" else "held-session"]
+    if kind == "queue.held":
+        if event.get("cause") == "main-broken": return ["main-broken", "held-session"]
+        return ["held-owner" if event.get("for") == "owner" else "held-session"]
     if kind in ("entry.failed", "entry.conflict"): return ["came-back"]
     if kind == "test.flaky": return ["flaky"]
     if kind == "gate.stuck": return ["stuck"]
@@ -72,6 +76,7 @@ def notice(event, on, repository):
     subject = event.get("subject") or event.get("entry") or "an entry"
     why = event.get("why") or "no reason was recorded"
     if rule == "held-owner": title, body, level = "Queue held for you", why, URGENT
+    elif rule == "main-broken": title, body, level = "Queue held: main fails a test", why, URGENT
     elif rule == "held-session": title, body, level = "Queue held for an agent", why, NORMAL
     elif rule == "came-back":
         title = "Entry has a conflict" if event["kind"] == "entry.conflict" else "Entry came back"
@@ -80,7 +85,7 @@ def notice(event, on, repository):
     elif rule == "flaky":
         title, level = "Flaky test", NORMAL
         body = (f"{event.get('test') or 'A test'} failed its gate and passed alone"
-                + (", so its batch landed" if event.get("landed") else ", and its batch was bisected"))
+                + (", so its batch landed" if event.get("landed") else ", and its batch did not land by that gate"))
     elif rule == "ungated":
         said = event["ungated"].get("why") if isinstance(event.get("ungated"), dict) else None
         title, body, level = "Landed without the gate", subject + (f": {said}" if said else ""), NORMAL

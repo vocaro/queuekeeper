@@ -61,11 +61,11 @@ class Settings:
 
 class Rules(unittest.TestCase):
     def test_the_defaults_tell_of_what_needs_the_owner_and_not_of_every_landing(self):
-        self.assertEqual(DEFAULT, {"held-owner", "came-back", "stuck", "flaky", "ungated"})
+        self.assertEqual(DEFAULT, {"held-owner", "main-broken", "came-back", "stuck", "flaky", "ungated"})
 
     def test_the_settings_turn_one_rule_on_or_off_and_ignore_what_is_no_switch(self):
         self.assertEqual(rules.chosen({"rules": {"landed": True, "flaky": False, "ungated": "no", "unknown": True}}),
-                         {"held-owner", "came-back", "stuck", "ungated", "landed"})
+                         {"held-owner", "main-broken", "came-back", "stuck", "ungated", "landed"})
         self.assertEqual(rules.chosen({"rules": []}), DEFAULT)
 
     def test_each_kind_goes_to_its_rule_and_the_rest_to_none(self):
@@ -73,6 +73,7 @@ class Rules(unittest.TestCase):
                 ({"kind": "queue.held", "for": "owner"}, ["held-owner"]),
                 ({"kind": "queue.held", "for": "session"}, ["held-session"]),
                 ({"kind": "queue.held"}, ["held-session"]),
+                ({"kind": "queue.held", "for": "session", "cause": "main-broken"}, ["main-broken", "held-session"]),
                 ({"kind": "entry.failed"}, ["came-back"]), ({"kind": "entry.conflict"}, ["came-back"]),
                 ({"kind": "test.flaky"}, ["flaky"]), ({"kind": "gate.stuck"}, ["stuck"]),
                 ({"kind": "entry.landed", "ungated": {"why": "w"}}, ["ungated", "landed"]),
@@ -95,6 +96,8 @@ class Rules(unittest.TestCase):
                 ({"kind": "queue.held", "for": "owner", "why": "for the owner: a refused key"}, "Queue held for you",
                  "for the owner: a refused key", rules.URGENT),
                 ({"kind": "queue.held", "for": "session", "why": "w"}, "Queue held for an agent", "w", rules.NORMAL),
+                ({"kind": "queue.held", "for": "session", "cause": "main-broken", "why": "w"},
+                 "Queue held: main fails a test", "w", rules.URGENT),
                 ({"kind": "entry.failed", "subject": "Add a", "why": "its gate failed"}, "Entry came back",
                  "Add a: its gate failed", rules.URGENT),
                 ({"kind": "entry.conflict", "entry": "e1", "why": "conflicts in a.txt"}, "Entry has a conflict",
@@ -102,7 +105,7 @@ class Rules(unittest.TestCase):
                 ({"kind": "test.flaky", "test": "test_x", "landed": True}, "Flaky test",
                  "test_x failed its gate and passed alone, so its batch landed", rules.NORMAL),
                 ({"kind": "test.flaky", "test": "test_x", "landed": False}, "Flaky test",
-                 "test_x failed its gate and passed alone, and its batch was bisected", rules.NORMAL),
+                 "test_x failed its gate and passed alone, and its batch did not land by that gate", rules.NORMAL),
                 ({"kind": "gate.stuck", "lane": "gate", "why": "stuck: the gate has waited 15m01s"}, "Gate is stuck",
                  "gate is stuck: the gate has waited 15m01s", rules.URGENT),
                 ({"kind": "queue.resumed"}, "Queue resumed", "Its hold was cleared", rules.NORMAL)):
@@ -442,8 +445,12 @@ class SuppliedHold(Settings, unittest.TestCase):
         return [name for name, _ in self.sent]
 
     def test_only_the_refused_channel_is_retried_once_for_the_same_active_hold(self):
-        self.refused()
-        self.assertEqual(self.retried(), ["broken"])
+        owner = self.held
+        for held in (owner, {**owner, "for": "session", "cause": "main-broken"}):
+            with self.subTest(held=held):
+                self.held = held
+                self.refused()
+                self.assertEqual(self.retried(), ["broken"])
         self.assertEqual(sorted(path.name for path in self.directory.iterdir()), sorted([deliver.CURSOR, deliver.LOCK]))
 
     def test_a_replaced_or_cleared_hold_is_not_retried(self):
@@ -980,7 +987,7 @@ class Command(Settings, unittest.TestCase):
         self.assertEqual(self.command("enable", "banner")[0], 0)
         self.assertEqual(self.stated()["rules"], {"landed": True, "flaky": False})
         self.assertEqual(self.stated()["channels"]["banner"], {"enabled": True})
-        self.assertEqual(rules.chosen(deliver.settings()), {"held-owner", "came-back", "stuck", "ungated", "landed"})
+        self.assertEqual(rules.chosen(deliver.settings()), {"held-owner", "main-broken", "came-back", "stuck", "ungated", "landed"})
         status, _, errors = self.command("enable", "nope")
         self.assertEqual(status, 2)
         self.assertIn("notify has no rule or channel named nope", errors)

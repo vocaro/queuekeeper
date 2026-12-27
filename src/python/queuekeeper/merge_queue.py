@@ -2039,12 +2039,15 @@ def login_warning(checkout, login=None):
 def flake_words(flake):
     """One line for a flake: in the worker's log, the landed tip's trailer and the tracker."""
     failed = f"; failed rerun {flake['failedRerun']}" if flake.get("failedRerun") else ""
-    return (f"{flake['test']} failed the gate at {flake['commit'][:12]} and {alone_words(flake)} there; "
+    there = "" if flake.get("onMain") else " there"
+    return (f"{flake['test']} failed the gate at {flake['commit'][:12]} and {alone_words(flake)}{there}; "
             f"gate log {flake['gateLog']}; reruns {', '.join(flake['rerunLogs'])}{failed}")
 
 
 def alone_words(flake):
-    """How a flake's reruns alone went: all passed, or it passed and then failed (failedRerun, the log of that run)."""
+    """How a flake's reruns alone went: all passed, or it passed and then failed (failedRerun, the log of that run), or
+    it did both on origin/main, without any entry (onMain)."""
+    if flake.get("onMain"): return "both failed and passed alone on origin/main"
     return (f"passed alone {len(flake['rerunLogs'])} times"
             + (" before failing alone" if flake.get("failedRerun") else ""))
 
@@ -2085,9 +2088,11 @@ def hardening(checkout, flake, gh=None):
         fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", "\n".join(quoted))), default=0))
         failure = "The gate's log gave this failure:\n\n" + "\n".join([fence, *quoted, fence]) + "\n\n"
     else: failure = "The gate's log could not be read for its failure, or named no `FAIL:` or `ERROR:` block for it.\n\n"
-    body = (f"The merge queue's gate failed `{flake['test']}` at {flake['commit'][:12]}, and it then passed alone "
-            f"{len(flake['rerunLogs'])} of {len(flake['rerunLogs']) + bool(flake.get('failedRerun'))} times on that "
-            "commit, so it is flaky. "
+    body = (f"The merge queue's gate failed `{flake['test']}` at {flake['commit'][:12]}, and it then "
+            + (alone_words(flake) if flake.get("onMain") else
+               f"passed alone {len(flake['rerunLogs'])} of {len(flake['rerunLogs']) + bool(flake.get('failedRerun'))} "
+               "times on that commit")
+            + ", so it is flaky. "
             f"{flake['outcome']}\n\n{failure}- Gate log: `{flake['gateLog']}`\n"
             + "".join(f"- Rerun: `{path}`\n" for path in flake["rerunLogs"])
             + (f"- Failed rerun: `{flake['failedRerun']}`\n" if flake.get("failedRerun") else "")
@@ -2633,11 +2638,14 @@ class Queue:
         try: return self.hold_file.read_text().strip()
         except OSError: return None
 
-    def hold(self, why):
+    def hold(self, why, cause=None):
+        """Stop the queue for why. cause, a word a notification rule can tell the hold by, goes in its event when
+        given."""
         self.hold_file.write_text(why + "\n")
         recovery.write_hold(self.hold_file, why)
         print(f"queue: held: {why}", flush=True)
-        self.emit("queue.held", why=why, **{"for": OWNER if why.startswith("for the owner") else SESSION})
+        told = {"cause": cause} if cause else {}
+        self.emit("queue.held", why=why, **told, **{"for": OWNER if why.startswith("for the owner") else SESSION})
 
     def closure(self):
         """The closure record on disk (close), whether or not its deadline has passed, with until, the time it lapses,
@@ -3962,7 +3970,9 @@ def failure_words(failure, at=None, timed=False):
     how long it has run. A gate that failed is never said to have not started (vocaro/queuekeeper#41)."""
     tests = failure.get("tests")
     if failure.get("tracing") and isinstance(tests, list):
-        said = f"finding the entry that breaks {', '.join(tests)}, by running only that on parts of the batch"
+        said = (f"checking whether origin/main fails {', '.join(tests)} too, by running only that there"
+                if len(failure.get("entries") or []) == 1 else
+                f"finding the entry that breaks {', '.join(tests)}, by running only that on parts of the batch")
         if timed and isinstance(failure.get("began"), (int, float)): said += f", running {ago(failure['began'], at)}"
         return said + (f"; waiting: {failure['waiting']}" if failure.get("waiting") else "")
     if not isinstance(tests, list): return "the worker reads its failure to tell a flake from a real one"
@@ -8125,7 +8135,8 @@ class Worker:
         command = launched(command, self.checkout, self.toolkit_root())
         ran = self.rerun_each(tests, lambda test: [*command, test], applied, head, log, round_name,
                               no_verdict_codes=UNITTEST_RERUN_NO_VERDICT)
-        if ran.stopped: return Evidence(repeated=ran.repeated)
+        # A lone entry's confirmed failure goes on, to be tried on origin/main (trace).
+        if ran.stopped and not any(ran.real.values()): return Evidence(repeated=ran.repeated)
         flakes, real, mixed = [*ran.flakes, *ran.mixed], ran.real, ran.mixed
         # What a probe of the search for entries that fail together reads, whatever the outcome (#260).
         seen = {"repeated": ran.repeated, "passed_alone": not real}
@@ -8147,7 +8158,7 @@ class Worker:
             return Evidence(failure_evidence.CONFIRMED, confirmed={
                 "tests": confirmed, "top": top, "command": command, "base": base, "head": head, "round": round_name,
                 "flakes": rest, "owners": owners, "allConfirmed": len(confirmed) == len(tests),
-                "passesOnMain": False}, **seen)
+                "passesOnMain": False, "gateLog": str(log)}, **seen)
         if added or changed:
             flakes = [flake for flake in flakes if flake["test"] not in added and flake["test"] not in changed]
             if not flakes:
@@ -8229,11 +8240,12 @@ class Worker:
                  + ("gating the batch again" if again else "it did so before on this commit, so bisecting"))
         return outcome
 
-    def gate_flaky_again(self, applied, flakes, mixed):
+    def gate_flaky_again(self, applied, flakes, mixed, where="on this commit", then="bisect"):
         """Record flakes, among them mixed, the tests that both passed and failed alone on one commit, and gate the
         batch again instead of bisecting for a failure no entry need have brought (vocaro/queuekeeper#692). It cannot
         land, as an entry may have made such a test flaky. Returns the outcome: REGATE, or BISECT once an entry of the
-        batch was already tested again for one of mixed, which its record says, as each gate picks its commits anew."""
+        batch was already tested again for one of mixed, which its record says, as each gate picks its commits anew.
+        where says what the runs that disagree were on, and then what the caller does at BISECT."""
         tests = {flake["test"] for flake in mixed}
         before = [entry["id"] for entry in applied
                   if any(flake.get("failedRerun") and flake.get("test") in tests
@@ -8242,12 +8254,52 @@ class Worker:
         again = outcome == failure_evidence.REGATE
         named = ", ".join(sorted(tests))
         self.keep_flakes(flakes, applied, {flake["test"]: "a flaky test failed alone" for flake in flakes},
-                         f"{named} both passed and failed alone on one commit, so the batch "
-                         + ("gated again." if again else "was bisected, as it had already gated again for that."))
-        self.say(f"{named} both passed and failed alone on this commit, so no commit is blamed: "
+                         f"{named} both passed and failed alone {where}, so "
+                         + ("the batch gated again." if again else
+                            f"{'the queue was held' if then == 'hold' else 'the batch was bisected'}, as it had already "
+                            "gated again for that."))
+        self.say(f"{named} both passed and failed alone {where}, so no commit is blamed: "
                  + ("gating the batch again" if again else
-                    f"{', '.join(before)} already gated again for that, so bisecting"))
+                    f"{', '.join(before)} already gated again for that, so {then}ing"))
         return outcome
+
+    def failed_on_main(self, applied, found):
+        """What becomes of applied when the runs alone on origin/main (trace) say that main itself fails the tests
+        found confirms, so that no entry is to blame and none goes back (vocaro/queuekeeper#692): why the queue holds;
+        "" to gate what is left again; or None when main settles nothing. A test that main both fails and passes is
+        flaky: it gates the batch again once, and holds after that, as a bisect would look for an entry in vain."""
+        confirmed = found.confirmed or {}
+        if confirmed.get("left"): return ""
+        main = confirmed.get("onMain")
+        if not main: return None
+        base, mac = confirmed["base"][:12], offload_host.mac_name()
+        gate = f"after failing the gate{self.ran_where}"
+        logs = [log for runs in main["runs"].values() for _, log in runs]
+        fix = "Queue a fix with `qk land --front`, which gates first once the queue is resumed"
+        named = ", ".join(main["runs"])
+        if main["broken"]:
+            return (f"{named} {'fails' if len(main['runs']) == 1 else 'fail'} on origin/main at {base} without any "
+                    f"entry, {failure_trace.MAIN_RUNS} of {failure_trace.MAIN_RUNS} times alone on {mac}, {gate}. No "
+                    f"entry is sent back. {fix}; see {', '.join(logs)}")
+        mixed = [{"test": test, "commit": confirmed["head"], "gateLog": confirmed["gateLog"], "onMain": True,
+                  "rerunLogs": [log for verdict, log in runs if verdict == failure_trace.PASSED],
+                  "failedRerun": next(log for verdict, log in runs if verdict == failure_trace.FAILED), "mac": mac}
+                 for test, runs in main["runs"].items()]
+        flakes = [*confirmed.get("flakes", []), *mixed]
+        outcome = self.gate_flaky_again(applied, flakes, mixed, "on origin/main", "hold")
+        if outcome == failure_evidence.REGATE: return ""
+        return (f"{named} both failed and passed alone on origin/main at {base} without any entry, on {mac}, {gate}, "
+                f"and an entry had already gated again for that. No entry is sent back. {fix}; see {', '.join(logs)}")
+
+    def main_settles(self, applied, held, bisect=None):
+        """Queue applied again, as failed_on_main said, and hold the queue when held says why. bisect is the worker
+        whose bisect a hold ends, when this is its newer half."""
+        self.queue.mark(applied, QUEUED)
+        if not held: return
+        bisect = bisect or self
+        if not bisect.alone: bisect.limit, bisect.suspects = None, 0
+        # The other half of a bisect may have held for the same failure in this round.
+        if not self.queue.held(): self.queue.hold(worded(SESSION, held), cause="main-broken")
 
     def rerun_each(self, tests, command_of, applied, head, log, round_name, *, no_verdict_codes=()):
         """What rerunning each of tests alone on head, up to RERUNS times, saw (Alone), stopping at the first run that
@@ -8535,7 +8587,11 @@ class Worker:
             blamed, unblamed = self.blame_refusal(applied, *found.refusal)
             return ((*blamed, {}) if blamed else None), unblamed
         if found.outcome == failure_evidence.NAMED: return (*found.named, {}), None
-        if found.outcome != failure_evidence.CONFIRMED or len(applied) < 2: return None, None
+        if found.outcome != failure_evidence.CONFIRMED: return None, None
+        if len(applied) < 2:
+            # Nothing to search: only whether origin/main fails the test too (failed_on_main).
+            self.trace(applied, found.confirmed)
+            return None, None
         return self.blame_confirmed(applied, found.confirmed), None
 
     def blame_confirmed(self, applied, confirmed):
@@ -8611,24 +8667,32 @@ class Worker:
         bisect. A whole gate for each step of a bisect costs most of an hour on a busy farm for a test of seconds. All
         the runs take one admission, on this Mac, as each would otherwise wait for its own. The entry found fails the
         test on main without the others, which is what a bisect ends with too. Several entries that each bring a
-        failure go back one gate at a time. It notes in confirmed whether every confirmed test passed on main (passesOnMain), which needs
-        no whole gate to tell again (main_toolkit_failure)."""
-        tests = list(confirmed["tests"])
-        named = ", ".join(tests)
+        failure go back one gate at a time. It notes in confirmed whether every confirmed test passed on main
+        (passesOnMain), which needs no whole gate to tell again (main_toolkit_failure); the tests that main fails, or
+        fails only sometimes, when no entry is found (onMain, failed_on_main); and an entry that left meanwhile (left).
+        For a lone entry, main is all it tries, and it returns None."""
+        lone, tests = len(applied) == 1, list(confirmed["tests"])
+        # origin/main has no test that the entry adds, so it cannot fail there. A first landing has no main.
+        if lone and confirmed["base"]: tests = [test for test in tests
+                          if not added_test(self.checkout, confirmed["top"], test, confirmed["base"])]
+        if not tests or confirmed["base"] is None: return None
+        doing = "tried on origin/main" if lone else "traced to an entry"
+        named, then = ", ".join(tests), "its own gate decides" if lone else "bisecting"
         base, head = confirmed["base"], confirmed["head"]
         try:
             try: commits = self.trace_commits(applied, base, head)
             finally: self.reset(head)
             if isinstance(commits, str):
-                self.say(f"{named} cannot be traced to an entry, as {commits}: bisecting")
+                self.say(f"{named} cannot be {doing}, as {commits}: {then}")
                 return None
             prefixes, alone = commits
             answers = self.run_trace(applied, confirmed, tests, prefixes, alone)
         except processes.Canceled:
-            self.say(f"an entry left the queue while {named} was traced to its entry")
+            self.say(f"an entry left the queue while {named} was traced to its entry: gating what is left")
+            confirmed["left"] = True
             return None
         except (OSError, ValueError, pins.Unpinned, processes.TimedOut, subprocess.SubprocessError) as error:
-            self.say(f"{named} could not be traced to an entry ({error}): bisecting")
+            self.say(f"{named} could not be {doing} ({error}): {then}")
             return None
         finally: self.reset(head)
         if answers is None: return None
@@ -8639,11 +8703,12 @@ class Worker:
             outcome = answer["outcome"]
             if outcome == failure_trace.FOUND: culprits.setdefault(answer["entry"], []).append(test)
             elif outcome == failure_trace.ON_MAIN: doubts.append(f"{test} fails on origin/main too, without any entry")
+            elif outcome == failure_trace.FLAKY: doubts.append(f"{test} both fails and passes on origin/main")
             elif outcome == failure_trace.TOGETHER:
                 doubts.append(f"{test} fails from {applied[answer['entry']]['id']} on, which passes it alone")
             else: doubts.append(f"some run of {test} gave no clear answer")
         owners = set(confirmed.get("owners", {}).values())
-        for index in sorted(culprits):
+        for index in sorted(culprits) if not lone else ():
             entry = applied[index]
             if owners - {entry["id"]}:
                 doubts.append(f"{entry['id']} fails {', '.join(culprits[index])}, but a test that passed alone is "
@@ -8658,7 +8723,15 @@ class Worker:
                            + ("" if any(answers[test]["main"] is None for test in culprits[index]) else
                               ", and passed on origin/main"),
                            *([f"the batch also fails {'; '.join(others)}, which the next gate meets"] if others else [])]
-        self.say(f"running only the failed tests found no one entry to blame ({'; '.join(doubts)}): bisecting")
+        # One test that main fails keeps every entry from passing, whatever fails beside it. A flaky one does not.
+        broken = [test for test, answer in answers.items() if answer["outcome"] == failure_trace.ON_MAIN]
+        flaky = [test for test, answer in answers.items() if answer["outcome"] == failure_trace.FLAKY]
+        if broken or (flaky and len(flaky) == len(answers)):
+            confirmed["onMain"] = {"broken": bool(broken), "runs": {test: answers[test]["mainRuns"]
+                                                                    for test in broken or flaky}}
+            then = "no entry is to blame"
+        self.say(f"origin/main passes {named}: {then}" if lone and not doubts else
+                 f"running only the failed tests found no one entry to blame ({'; '.join(doubts)}): {then}")
         return None
 
     def trace_commits(self, applied, base, head):
@@ -8688,8 +8761,10 @@ class Worker:
         name, record = confirmed["round"], lane_wait.path_of(self.checkout, "trace")
         log = self.queue.logs / f"{name}-trace.log"
         ids = [entry["id"] for entry in applied]
-        self.say(f"finding the entry that breaks {', '.join(tests)}, by running only "
-                 f"{'it' if len(tests) == 1 else 'them'} on origin/main and parts of the batch's {len(applied)}")
+        lone, them = len(applied) == 1, "it" if len(tests) == 1 else "them"
+        self.say(f"checking whether origin/main fails {', '.join(tests)} too, by running only {them} there" if lone else
+                 f"finding the entry that breaks {', '.join(tests)}, by running only {them} on origin/main and parts of "
+                 f"the batch's {len(applied)}")
         with tempfile.TemporaryDirectory(prefix="qk-trace-") as directory:
             request, result = Path(directory) / "request.json", Path(directory) / "result.json"
             added = [test for test in tests if added_test(self.checkout, confirmed["top"], test, confirmed["base"])]
@@ -8714,7 +8789,9 @@ class Worker:
                 lines = [line for line in log.read_text(errors="replace").splitlines() if line.strip()
                          ] if log.is_file() else []
                 last = f", {lines[-1].strip()[:300]}" if lines else ""
-                self.say(f"{', '.join(tests)} could not be traced to an entry (exit {status_}{last}): bisecting; see {log}")
+                self.say(f"{', '.join(tests)} could not be "
+                         f"{'tried on origin/main' if lone else 'traced to an entry'} (exit {status_}{last}): "
+                         f"{'its own gate decides' if lone else 'bisecting'}; see {log}")
                 return None
             return json.loads(result.read_text())
 
@@ -10049,9 +10126,13 @@ class Worker:
                 queue.mark(applied, QUEUED)
                 return QUEUED
             answer = None
-            if not flakes and found.outcome == failure_evidence.CONFIRMED and len(applied) > 1:
+            if not flakes and found.outcome == failure_evidence.CONFIRMED:
                 # Its few runs of the failed tests alone may spare main's whole gate, and tell whether main passes them.
                 answer = runner.blame(applied, found)
+                held = None if answer[0] else runner.failed_on_main(applied, found)
+                if held is not None:
+                    self.main_settles(applied, held)
+                    return QUEUED
             if not flakes and not self.limit and not (answer and (answer[0] or found.confirmed["passesOnMain"])):
                 held = runner.main_toolkit_failure(applied, base, log, round_name)
                 if held:
@@ -11466,6 +11547,11 @@ class Beside(Worker):
                 return
             if not flakes:
                 blamed, unblamed = self.blame(self.newer, self.found)
+                held = None if blamed else self.failed_on_main(self.newer, self.found)
+                if held is not None:
+                    self.main_settles(self.newer, held, bisect=self.worker)
+                    self.outcome = QUEUED
+                    return
                 if unblamed and self.repeats(log, unblamed, older):
                     self.outcome = QUEUED
                     return
