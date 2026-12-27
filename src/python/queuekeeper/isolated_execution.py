@@ -19,7 +19,9 @@ import tempfile
 import time
 
 from . import config, isolation_receipts, isolation, offload_host as host, pins, processes, providers, remote, resources
+from .waiting import stretched
 
+PREPARE, PREPARE_MOST = 300, 1200  # seconds: a busy Mac boots a VM slowly, but may not hold its slots for ever
 MAX_TREE = 256 * 1024 * 1024
 MAX_EXPORT = 16 * 1024 * 1024
 EXPORTS = isolation_receipts.EXPORTS
@@ -531,7 +533,7 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                 admission_seconds = time.monotonic() - admission_started
                 attempt = claim.attempt
                 try:
-                    attempt.prepare(300, workload=workload.identity())
+                    attempt.prepare(min(stretched(PREPARE), PREPARE_MOST), workload=workload.identity())
                     attempt.run(limit)
                     ended = attempt.dispose(300, abandoned=processes.requested() is not None)
                 except Exception as error:

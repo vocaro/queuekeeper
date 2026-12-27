@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
+from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, waiting
 from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service, tart_probe
 
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
@@ -40,6 +40,11 @@ def remaining(deadline):
     seconds = deadline - time.monotonic()
     if seconds <= 0: raise TimeoutError('Tart attempt phase timed out')
     return seconds
+
+
+def patience(seconds, deadline):
+    """How long to wait for one guest answer: longer on a busy Mac, which slows its VMs, but never past the deadline."""
+    return min(waiting.stretched(seconds), remaining(deadline))
 
 
 class TartAttempts:
@@ -376,7 +381,7 @@ class TartAttempts:
     def verify_guest(self, attempt, record, deadline):
         recipe = record['recipe']
         def read(*args, timeout=10):
-            result = self.guest(attempt, record, args, timeout=min(timeout, remaining(deadline)), canceled=processes.requested)
+            result = self.guest(attempt, record, args, timeout=patience(timeout, deadline), canceled=processes.requested)
             if result.returncode:
                 if 'baseline-probe' in args[1:]: raise ValueError(tart_runner.refusal(result.stderr))
                 raise ValueError('approved Tart guest runner or tool unavailable')
@@ -396,7 +401,7 @@ class TartAttempts:
             tart_runner.check_executable(read, recipe['runnerPath'])
         if 'desktopService' in recipe:
             def endpoint(args, *, data, timeout, interactive, restoring):
-                return self.guest(attempt, record, args, data=data, timeout=min(timeout, remaining(deadline)),
+                return self.guest(attempt, record, args, data=data, timeout=patience(timeout, deadline),
                                   interactive=True, canceled=processes.requested)
             desktop_status = tart_desktop_service.verify_guest(recipe, endpoint)
             record['desktopStartingConditions'] = desktop_status['startingConditions']
@@ -451,7 +456,7 @@ class TartAttempts:
             self.children[attempt['id']] = child
             record['launch'].update(pending=False, pid=child.pid, start=host.kernel_start(child.pid, precise=True))
             self.save(attempt, record)
-            boot_deadline = min(deadline, time.monotonic() + BOOT_LIMIT)
+            boot_deadline = min(deadline, time.monotonic() + waiting.stretched(BOOT_LIMIT))
             challenge = os.urandom(16).hex()
             try:
                 with self.measure(attempt, 'bootControlReady', sample=True):
@@ -490,7 +495,7 @@ class TartAttempts:
     def console(self, attempt, record, deadline, canceled):
         desktop = self.desktop(attempt, record, deadline, canceled)
         if 'desktopService' in record['recipe']:
-            tart_desktop_service.open_target(record['recipe'], desktop.guest, seconds=min(120, remaining(deadline)))
+            tart_desktop_service.open_target(record['recipe'], desktop.guest, seconds=patience(120, deadline))
         record['desktopLease'] = desktop.binding['lease']
         self.save(attempt, record)
         try:
