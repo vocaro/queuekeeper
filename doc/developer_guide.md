@@ -3287,7 +3287,12 @@ the Apple plugin on the sending Mac come from the same revision:
   receipts say `build host` or `second Mac` in `ranOn` and still count.
 - **A command's edits** come back as `changes.patch`, applied with `git apply --binary` to the
   working tree only while it is still the tree sent; otherwise kept as
-  `.build/queuekeeper/remote/unapplied/DISPATCH.patch` with exit 73. A lane brings back no patch.
+  `.build/queuekeeper/remote/unapplied/DISPATCH.patch` with exit 73. `remote.patch_files` first applies
+  it to a temporary index of the commit sent, to learn what it changes: the message names those files,
+  and the patch is kept instead when they are not the ones in the result's `changes`, or when two of its
+  names are one file on this Mac's volume. Afterwards `remote.not_in_status` names what `git status` misses, such
+  as a new file that Git ignores here or one marked as assumed unchanged. `git apply` can fail after it wrote some of
+  the files; `apply_changes` then names those. A lane brings back no patch.
 - `qk remote run --serial GROUP` runs a group's lanes one at a time there as a serial reference;
   its receipt is no pass of the group.
 

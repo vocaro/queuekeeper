@@ -5406,8 +5406,11 @@ A value set explicitly by the lane's command remains part of that command.
   `lanes/` beneath it.
 - The exit status of the work there.
 - For `qk admit` and `qk remote admit`, what the command changed in files Git does not ignore, as
-  a patch applied to your working tree while it is still the tree that was sent. Otherwise the
-  patch is kept in `.build/queuekeeper/remote/unapplied/` and the command exits 73. Build
+  a patch applied to your working tree while it is still the tree that was sent. The files named
+  are read from the patch. Those that `git status` does not show here, such as a new file that Git
+  ignores on this Mac, are applied and named on a line of their own. A patch is not applied when it
+  changes other files than that Mac said, or holds two names that are one file on this Mac. One not applied
+  is kept in `.build/queuekeeper/remote/unapplied/` and the command exits 73. Build
   products stay on the other Mac ([Keeping work on this Mac](#keeping-work-on-this-mac)).
 - After a failed `qk admit` run on another Mac (including a bare `qk unittest` placed there), one
   line says where it ran and where its log is. The failure counts as one on this Mac would. When its
