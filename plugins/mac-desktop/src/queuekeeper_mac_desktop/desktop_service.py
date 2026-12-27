@@ -777,10 +777,13 @@ OPENING = ("service", "sign-in", "system-window", "app", "window", "front", "not
 
 def unrelated(path, parent, parent_path):
     """Whether a process is this service's own relay, which each request starts, or one macOS starts when it likes.
-    An app from the system volume is neither: a test can leave one open."""
+    An app from the system volume is neither: a test can leave one open. The extensions inside such an app are
+    macOS's to start, as it does for Calendar, Messages and Safari shortly after a sign-in."""
     if path == RELAY and parent_path == RPC_AGENT:
         return True
-    return parent == "1" and path.startswith(("/System/Library/", "/usr/libexec/"))
+    return parent == "1" and (path.startswith(("/System/Library/", "/usr/libexec/"))
+                              or path.startswith(("/System/Applications/", "/System/Volumes/Preboot/Cryptexes/"))
+                              and ".appex/Contents/MacOS/" in path)
 
 
 class NativeAdapter:

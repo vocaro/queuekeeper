@@ -1,11 +1,13 @@
 """Guest desktop policy with a synthetic login runner only."""
+import json
 import subprocess
+import time
 import unittest
 from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import environment_doctor, isolated_execution as execution, isolated_wire as wire, isolation, remote
-from queuekeeper_mac_desktop import guest_desktop as gui, tart_attempt
+from queuekeeper_mac_desktop import desktop_service, guest_desktop as gui, tart_attempt
 from test_support.environments import HERE, PEER, lane, reading
 from test_support.guest_desktop import Login, profile
 
@@ -19,6 +21,21 @@ class GuestDesktop(unittest.TestCase):
                                         'open-scratch', 'select', 'work', 'restore'])
         self.assertNotEqual(books.book['id'], picker.book['id'])
         self.assertEqual(app.calls, ['reserve', 'inspect', 'work', 'restore'])
+
+    def test_a_refusal_after_the_launch_answered_says_why(self):
+        key = "ab" * 32
+        for refusal, wanted in ((desktop_service.seal(key, {"error": "work-not-quiescent"}), "still running when it ended"),
+                                (desktop_service.seal(key, {"exitCode": 0}), "more than one answer")):
+            guest = Login("ui")
+            session = gui.Desktop(guest.recipe, "guest-only", guest.endpoint, time.monotonic() + host_isolation.stretched(60))
+            def answered(args, **options):
+                request = json.loads(options["data"])
+                first = desktop_service.seal(key, dict(challenge=request["challenge"], attempt=request["attempt"], uid=501))
+                return subprocess.CompletedProcess(args, 0, wire.pack(first) + b"\n" + wire.pack(refusal) + b"\n", b"")
+            with self.subTest(wanted=wanted), patch.object(session, "work", return_value={}), \
+                    patch.object(session, "guest", side_effect=answered), patch.object(gui, "signed_request", lambda _, value: value), \
+                    patch.dict(guest.recipe, desktopService={"key": key}), self.assertRaisesRegex(ValueError, wanted):
+                session.probe_launcher()
 
     def test_unsafe_library_never_receives_input(self):
         empty = dict(source='Books', signedIn=False, iCloudSync=False, items=[])
