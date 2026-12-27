@@ -1149,10 +1149,10 @@ class DeadlineTests(unittest.TestCase):
 
     def test_the_report_and_the_warning_name_an_overrun_and_a_hold_over_the_maximum(self):
         past = (datetime.now(timezone.utc) - timedelta(seconds=5400)).isoformat()
-        self.assertIn("1 h 30 min", cli.plugins.FOREGROUND.overrun_sentence(past))
-        self.assertIsNone(cli.plugins.FOREGROUND.overrun_sentence(
-            (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()))
-        self.assertIsNone(cli.plugins.FOREGROUND.overrun_sentence(None))
+        self.assertAlmostEqual(foreground.overrun(past), 5400, delta=60)
+        self.assertEqual(foreground.duration(5400), "1 h 30 min")
+        self.assertIsNone(foreground.overrun((datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()))
+        self.assertIsNone(foreground.overrun(None))
         self.assertIsNone(foreground.long_hold(foreground.MAX_HOLD))
         self.assertIsNone(foreground.long_hold(None))
         self.assertIsNone(foreground.long_hold(foreground.MAX_HOLD + 1, "a reason"))
@@ -1208,35 +1208,6 @@ class ReadinessTests(unittest.TestCase):
     def observed(self, **changes):
         return {"user": "user", "consoleUser": "user", "frontApp": '"Safari" ASN', "accessibilityTrusted": True,
                 "systemEventsAccessibility": True, "screenCaptureAllowed": True, **changes}
-
-    def test_remote_foreground_has_the_other_mac_read_and_judge_its_screen_with_the_toolkits_probe(self):
-        held = {"state": "reserved", "ownerChatID": "queuekeeper 7", "purpose": "P", "expectedReleaseBy": "later"}
-        settings = {"automationMode": "DOES NOT REQUIRE", "voiceOverSkipsWelcome": "1", "dictationOffer": "0"}
-        for entry, expected in ((None, False), ({"state": "released"}, False), ({"error": "unreadable"}, False), (held, True)):
-            asked = []
-            def ask(host, request, program=None):
-                asked.append((request, program))
-                if program is None: return {"mac": "Second", "entry": entry, "condition": "released"}
-                with patch.object(readiness, "observations", return_value=self.observed(consoleUser="other")), \
-                        patch.object(readiness, "settings", return_value=settings), \
-                        patch.object(readiness, "crash_dialogs", return_value={"value": None, "record": None,
-                                                                               "alerts": [], "windows": []}), \
-                        patch.object(readiness, "screen_capture_approvals", return_value=[]):
-                    return readiness.report(**request["foreground"])
-            with self.subTest(entry), patch.object(remote, "ask", ask), \
-                    contextlib.redirect_stdout(StringIO()) as output:
-                self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
-                self.assertEqual(asked, [({"foreground": True}, None),
-                                         ({"foreground": {"held": expected}}, Path(readiness.__file__))])
-                self.assertIn("- other is logged in on the screen, not user: log in as user", output.getvalue())
-
-    def test_remote_foreground_without_the_probe_says_nothing_was_judged_rather_than_ready(self):
-        answer = {"mac": "Second", "entry": None, "condition": "released"}
-        with patch.object(remote.providers, "readiness_program", return_value=None), \
-                patch.object(remote, "ask", return_value=answer), contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
-        self.assertIn(remote.UNJUDGED, output.getvalue())
-        self.assertNotIn("Ready for foreground", output.getvalue())
 
     def test_a_core_from_before_the_probe_still_judges_for_this_plugin(self):
         with patch.object(offload_host, "foreground_problems", create=True, return_value=[["problem", "fix"]]):
@@ -1294,67 +1265,6 @@ class ReadinessTests(unittest.TestCase):
                          [("old", "running"), ("unverified", "unknown"), ("later", "running")])
         self.assertEqual(path.read_bytes(), before)
 
-    def test_eng_remote_foreground_reports_the_owner_fixes_and_the_holder(self):
-        answers = [{**READY, "mac": "Second", "problems": [["the screen is locked", "unlock it"]],
-                    "entry": None},
-                   {**READY, "mac": "Second", "entry": {"state": "reserved", "ownerChatID": "queuekeeper 7 on Second",
-                                                                "purpose": "P lane", "expectedReleaseBy": "later",
-                                                                "activeRun": True, "hostProcessIdentifier": 7,
-                                                                "hostProcessStart": "Tue Nov 17 08:00:00 2026"}}]
-        for answer, status, words in zip(answers, [remote.MISCONFIGURED, 0],
-                                         ["no run holds it\n- the screen is locked: unlock it",
-                                          "queuekeeper 7 on Second holds it for P lane, expected release later\n"
-                                          "Configured for foreground work started over SSH. New runs wait"]):
-            with self.subTest(status), patch.object(remote, "ask", return_value=answer), \
-                 contextlib.redirect_stdout(StringIO()) as output:
-                self.assertEqual(remote.foreground_report("worker"), status)
-            self.assertIn(words, output.getvalue())
-
-    def test_remote_foreground_reports_waiting_order(self):
-        response = {**READY, "mac": "Second", "condition": "released", "entry": None,
-                    "waiters": [{"owner": "old", "purpose": "ad hoc", "joinedAt": "first", "process": "running"},
-                                {"owner": "new", "purpose": "lane", "joinedAt": "second", "process": "unknown"}]}
-        with patch.object(remote, "ask", return_value=response), contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(remote.foreground_report("worker"), 0)
-        self.assertIn("foreground place 1: old for ad hoc, joined first", output.getvalue())
-        self.assertIn("foreground place 2: new for lane, joined second; process unverified", output.getvalue())
-
-    def test_remote_foreground_refuses_when_healthy_ssh_and_screen_have_a_lease_needing_recovery(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device-handoff.json"
-        held = {"state": "reserved", "ownerChatID": "queuekeeper 7 on Second", "purpose": "P lane",
-                "expectedReleaseBy": "later", "revision": 19, "activeRun": True,
-                "hostProcessIdentifier": 7, "hostProcessStart": "Tue Nov 17 08:00:00 2026"}
-        cases = (
-            (None, {}, "released", 0, "Ready for foreground work started over SSH."),
-            (held, {7: held["hostProcessStart"]}, "active", 0, "New runs wait for the holder"),
-            ({**held, "uncertain": True, "voiceOverRestoration": {"verified": False,
-             "reason": "[Errno 32] Broken pipe"}}, {}, "uncertain", 2,
-             "mac-foreground is uncertain"),
-            ({**held, "state": "restoration-unverified"}, {}, "uncertain", 2, "mac-foreground is uncertain"),
-            (held, {}, "orphan", 2, "mac-foreground is orphan"),
-            (held, None, "unknown", 2, "the recorded run's process could not be verified"),
-        )
-        for entry, processes, condition, status, words in cases:
-            with self.subTest(condition=condition, entry=entry):
-                record = json.dumps({"vocaroDeviceHandoff": 1, "devices": {} if entry is None else {"mac-foreground": entry}})
-                path.write_text(record)
-                with patch.object(offload_host, "record_path", return_value=path), \
-                     patch.object(offload_host, "mac_name", return_value="Second"), \
-                     patch.object(offload_host, "census", return_value=processes) as census, \
-                     patch.object(remote, "ask", side_effect=lambda _host, request, program=None:
-                                  READY if program else offload_host.answer(request)), \
-                     contextlib.redirect_stdout(StringIO()) as output:
-                    self.assertEqual(remote.foreground_report("worker"), status)
-                said = output.getvalue()
-                self.assertIn(words, said)
-                self.assertEqual(path.read_text(), record)
-                if condition in ("orphan", "uncertain"):
-                    self.assertIn("the next foreground run there recovers it by itself", said)
-                    self.assertIn("only if it cannot, after checking what the run left", said)
-                    self.assertIn("devices recover --host worker mac-foreground --by SESSION --revision 19", said)
-                    self.assertNotIn("Ready for foreground", said)
-                if condition == "uncertain":
-                    census.assert_not_called()
 
 
 class RoutingTests(unittest.TestCase):

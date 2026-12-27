@@ -688,8 +688,8 @@ The core asks what the options mean, and never reads one by name:
 Each method raises `ValueError` for a combination it refuses. `usage` replaces how the command's usage line shows the
 options. Every option begins with `--` and is optional; a plugin adds no positional argument.
 
-**Operations.** `plugins.add_operation("remote", "NAME", HELP, ADD_ARGUMENTS, EXECUTE)` adds `qk remote
-NAME`. `EXECUTE(root, args, config)` returns the exit status. A command of a plugin's own uses `COMMANDS`,
+**Operations.** `plugins.add_operation("remote", "foreground", HELP, ADD_ARGUMENTS, EXECUTE)` adds `qk remote
+foreground`. `EXECUTE(root, args, config)` returns the exit status. A command of a plugin's own uses `COMMANDS`,
 `PARSED_COMMANDS` or `add_group` instead, and a reading of a Mac uses `HOST_READS`.
 
 **Conflicts stop the command.** Two plugins that add one option or operation to a command are refused with both names,
@@ -4673,8 +4673,8 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   `readiness.py` to the same Mac, saying whether a run holds its foreground, so both halves are the sending Mac's
   revision and the other Mac needs no toolkit. The return check of `qk farm restart` runs it as a process there. The toolkit names the file
   (`providers.readiness_program`), never a project's plugins or configuration, so a project that loads no plugin is
-  judged the same. An installation without the Mac desktop plugin has no rules: `qk remote foreground` then says
-  readiness was not checked and exits 78, and the return check refuses; neither reports ready. A Mac desktop plugin
+  judged the same. An installation without the Mac desktop plugin has no rules and no `qk remote foreground`, and
+  the return check refuses. A Mac desktop plugin
   with a core from before this file uses that core's `offload_host.foreground_problems`. A newer core has no such
   function, so upgrade installed core and plugin wheels together. `tests/architecture/test_desktop_readiness.py`
   keeps the desktop settings out of the core and the probe on the standard library.

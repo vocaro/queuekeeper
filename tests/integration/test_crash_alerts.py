@@ -18,7 +18,7 @@ from test_support import farm as farm_fixture
 from host_isolation import stretched
 from queuekeeper import cli, lane_results, offload_host, remote
 from queuekeeper_mobile import devices
-from queuekeeper_mac_desktop import crash_alerts, foreground, readiness
+from queuekeeper_mac_desktop import crash_alerts, foreground, foreground_report, readiness
 from queuekeeper_apple.voiceover import state as voiceover_state
 
 SECOND = "Workstation-MacBook-Pro"
@@ -760,7 +760,7 @@ class ReportTests(unittest.TestCase):
                     patch.object(readiness, "screen_capture_approvals", return_value=[]):
                 return json.loads(json.dumps(readiness.report(**request["foreground"])))
         with patch.object(remote, "ask", ask), contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(remote.foreground_report("worker"), 0)
+            self.assertEqual(foreground_report.report("worker"), 0)
         return output.getvalue()
 
     def test_a_local_network_consent_prompt_blocks_foreground_work_even_when_ssh_is_ready(self):

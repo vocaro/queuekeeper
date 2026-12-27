@@ -8,7 +8,7 @@ import sys
 
 from queuekeeper import command_list, plugins, lane_results, offload_host, resources
 from queuekeeper.resources import BUSY
-from . import capture_approvals, crash_alerts, finder_windows, foreground, keychain, notification_center, reservations
+from . import crash_alerts, finder_windows, foreground, keychain, notification_center, reservations
 
 
 def this_mac():
@@ -73,11 +73,6 @@ class Foreground(plugins.Foreground):
     def foreground_admitted(self, expected=None):
         foreground.admitted(foreground.EXPECTED if expected is None else expected)
 
-    def overrun_sentence(self, due):
-        """What a holder past its expected release, due, has run over, or None."""
-        late = foreground.overrun(due)
-        return None if late is None else f"it has run {foreground.duration(late)} past its expected release"
-
     def guarded_alerts(self, stack, purpose, receipt, apps=()):
         """Foreground work's crash_alerts.Run, with crash-report dialogs off and the screen's crash-report alerts
         cleared until the stack closes; or UNMEASURED, with nothing run, when an alert queuekeeper cannot clear is
@@ -108,12 +103,6 @@ class Foreground(plugins.Foreground):
             receipt["notificationCenter"] = {"left": str(error)}
             receipt["outcome"] = "unmeasured"
             return lane_results.UNMEASURED
-
-    def capture_lines(self, found):
-        return capture_approvals.report(found)
-
-    def capture_runner_problem(self, found, runner):
-        return capture_approvals.runner_problem(found, runner)
 
 
 def notifications_arguments(parser):

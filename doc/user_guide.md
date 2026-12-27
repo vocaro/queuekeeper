@@ -6499,6 +6499,9 @@ Xcode version and every event the page reported.
 
 ### Foreground runs
 
+The Mac desktop plugin, which the Apple and Android plugins load, adds the foreground options and
+`qk remote foreground`. A project that loads none of them does not have them.
+
 A lane that needs a Mac's screen, keyboard, pointer, focus or speech, such as Mac VoiceOver or Mac
 XCUITest, is marked `"foreground": true` with a heavy or exclusive resource. `qk run LANE` sends it to
 another Mac whose settings take foreground work (`qk farm foreground NAME`), never to this one, and stops

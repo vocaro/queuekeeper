@@ -11,10 +11,11 @@ import unittest
 import host_isolation
 from queuekeeper.checkout import source_paths
 
-USES = ("queuekeeper_apple", "queuekeeper_mobile")
+USES = ("queuekeeper_apple", "queuekeeper_mac_desktop", "queuekeeper_mobile")
 COMMAND = "import sys; from queuekeeper import cli; sys.exit(cli.main(sys.argv[1:]))"
 # (the command, a parameter of it, the plugin that adds it)
-MOVED = ((("run",), "--erase", "queuekeeper_apple"), (("run",), "--repeat", "queuekeeper_mobile"), (("remote", "setup"), "--runtimes", "queuekeeper_apple"))
+MOVED = ((("run",), "--erase", "queuekeeper_apple"), (("run",), "--repeat", "queuekeeper_mobile"), (("remote", "setup"), "--runtimes", "queuekeeper_apple"),
+         (("admit",), "--foreground", "queuekeeper_mac_desktop"), (("remote", "admit"), "--app", "queuekeeper_mac_desktop"))
 
 
 class ParameterTests(unittest.TestCase):
@@ -48,6 +49,12 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
                 self.assertIn(f"{name} is an option of qk {' '.join(command)} that the {owner} plugin adds", refused.stderr)
                 self.assertIn(f"list {owner}", refused.stderr)
+
+    def test_an_operation_is_there_only_with_its_plugin(self):
+        self.assertIn("--capture-runner", self.qk(["queuekeeper_mac_desktop"], "remote", "foreground", "--help").stdout)
+        refused = self.qk([], "remote", "foreground")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("qk remote foreground is an operation that the queuekeeper_mac_desktop plugin adds", refused.stderr)
 
     def test_a_plugin_that_fails_to_load_stops_the_command_and_leaves_help_without_its_options(self):
         broken = self.plugin("broken_paint", "raise RuntimeError('no paint')\n")
