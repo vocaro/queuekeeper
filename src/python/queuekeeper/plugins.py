@@ -697,7 +697,8 @@ OPERATIONS = {}
 # The commands no plugin can add an option to: each reads its own arguments, not the core's parser, and the queue's
 # worker starts before the commits that say whether isolation is needed are known.
 CLOSED_COMMANDS = frozenset({("admissions",), ("agents",), ("checkpoint-hold",), ("farm",), ("features",), ("help",), ("hook",),
-                             ("launcher-patch",), ("pr",), ("progress",), ("queue", "run"), ("timing",), ("unittest",)})
+                             ("launcher-patch",), ("plugins",), ("pr",), ("progress",), ("queue", "run"), ("timing",),
+                             ("unittest",)})
 
 
 def owner_of(options):
