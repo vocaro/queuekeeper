@@ -47,6 +47,8 @@ through `tail` or `head`, and trim when reading it; `qk progress` says how far a
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
 Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
 this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each
+lane that then runs fewer tests, or the queue sends the branch back; a gate that runs those lanes needs none of its own.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
 bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
