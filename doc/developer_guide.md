@@ -1621,8 +1621,8 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   `--batch-size` and `--timeout`, without `--fail-fast`, up to `RERUNS` (3) times. Which options a
   rerun keeps comes from `qk unittest`'s own parser, `parallel.unittest_parser`, by each option's
   role in `parallel.UNITTEST_ROLES`, which `qk doctor`'s lane coverage reads too; a new option needs
-  a role there, and `core.test_parallel.Options` fails until it has one. A failed rerun confirms
-  the failure. An unmeasured rerun or one that could not start leaves it unresolved.
+  a role there, and `core.test_parallel.Options` fails until it has one. A first rerun that fails
+  confirms the failure. An unmeasured rerun or one that could not start leaves it unresolved.
   While reruns wait and run, the worker writes
   `.build/queuekeeper/.waits/rerun.json` in its checkout, which `qk queue status` reads for each
   rerun's test, count, log and admission wait; the record goes once the verdict is in.
@@ -1634,6 +1634,13 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   cancels the other members' runs and gives each a receipt whose outcome is `parallel.CUT_SHORT`,
   which `Worker.read_group` puts in `group_cut` rather than among the failed members, so that the
   failed member's tests are still rerun and blamed.
+- **A test that passes alone and then fails alone** is flaky, not a confirmed failure
+  (vocaro/queuekeeper#692). Its record in `flakes` has `failedRerun`, the log of the run that failed.
+  An entry may have made it flaky, so it lands nothing: the batch gates again
+  (`Worker.gate_flaky_again`), whatever its commits change. That happens once for a test and an entry:
+  if the entry's record already has such a flake of that test, the batch bisects. The record counts it
+  rather than `regated`, since each gate picks the batch into new commits. A test that the batch adds
+  or one entry changes sends that entry back instead, as below.
 - **The lanes after a flake still run.** A gate stops at its first failed lane, so failed tests that
   all pass alone say nothing of the lanes after it (`unrun`). `Worker.weigh_gate`, which every caller that
   may land a batch uses in place of `Worker.rerun`, then has `finish_gate` run those lanes, and only
@@ -1675,14 +1682,14 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
 - **Tracing.** When that names no one entry, `Worker.trace` finds it by running only the confirmed
   tests (vocaro/queuekeeper#692). It commits each prefix of the batch, and each entry alone, on the
   base. Then `failure_trace`, under one `qk admit --here`, runs each test on the base, halves the
-  prefixes to the entry where the test begins to fail, and runs that entry alone twice. An entry that
-  fails alone, with the base passing, is sent back and the rest gate again at once. An entry that does
-  not apply alone, such as a stacked one, is judged by the prefixes just before it and with it. When
-  several entries each break a test, one goes back at a time. The batch bisects by whole gates if no
-  rerun confirms a failure, every confirmed test had passed alone before it failed, a test fails on
-  the base too, entries fail only together, a run gives no clear answer, an entry changes the sibling
-  revisions the tree loads, another entry adds or changes a failed test that passed alone, or the
-  trace gets no admission within `TRACE_LIMIT` (30 min) or runs longer than that.
+  prefixes to the entry where the test begins to fail, and runs that entry alone twice. An entry
+  that fails alone, with the base passing, is sent back and the rest gate again at once. An entry
+  that does not apply alone, such as a stacked one, is judged by the prefixes just before it and
+  with it. When several entries each break a test, one goes back at a time. The batch bisects by
+  whole gates if no rerun confirms a failure, a test fails on the base too, entries fail only
+  together, a run gives no clear answer, an entry changes the sibling revisions the tree loads,
+  another entry adds or changes a failed test that passed alone, or the trace gets no admission
+  within `TRACE_LIMIT` (30 min) or runs longer than that.
   A send-back's diagnostics also list changed repository-relative paths named in failed
   `qk unittest` output. Tests that scan source files can include those paths in their assertion
   messages. If the tests' modules, direct imports and failure output identify no changed path,
@@ -5266,7 +5273,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 | `gate.system-crash` | A gate lane failed only because a device's system process crashed | `lane`, `commit`, `process`, `device`, `deviceKind`, `simulator` (for a simulator), `report`, `mac`, `entries`, `again` (a second at that commit, which holds) |
 | `batch.passed` | A batch's lanes passed, before its push | `head`, `base`, `entries`, and for an ordinary round `roundSeconds`, `workload` and `mac` |
 | `batch.pushed` | A batch was pushed to `main`, or a push without an answer was found there (`reconciled`) | `head`, `base`, `entries`, `ungated`, `reconciled` |
-| `test.flaky` | A failed test passed alone | `test`, `commit`, `issue`, `landed`, `entries` |
+| `test.flaky` | A failed test passed alone at least once | `test`, `commit`, `issue`, `landed`, `entries` |
 | `round.together` | A search for the entries that fail together ended | `probes`, `atOnce`, `seconds` |
 | `queue.held` | The queue stopped | `why`, `for` (`owner` or `session`) |
 | `queue.resumed` | A hold was cleared | `was` |

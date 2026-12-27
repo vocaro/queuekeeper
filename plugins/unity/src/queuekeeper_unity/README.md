@@ -95,9 +95,10 @@ alone before a bisect, as it does a `qk unittest` lane's (the user guide's
 2. Each is rerun alone, up to three times, with the lane's own command and `--filter TEST`, which
    passes Unity's `-testFilter` the name escaped and anchored. A filtered run whose results do not
    hold that test exits 3 and counts as a failed rerun.
-3. A test that fails again alone is a real failure, and the batch is bisected. A test that passes
-   every rerun is a flake, recorded as a Python one is: on the entries, in a `Flaky-test:`
-   trailer and on the tracker.
+3. A test that fails its first rerun is a real failure, and the batch is bisected. A test that passes
+   every rerun is a flake, recorded as a Python one is: on the entries, in a `Flaky-test:` trailer
+   and on the tracker. One that passes a rerun and then fails one is recorded as a flake too, but the
+   batch gates again, once, rather than land by it.
 4. The batch lands on its flakes only if it changes none of the paths the lane's tests depend on,
    which the lane lists in `failedTests`:
 

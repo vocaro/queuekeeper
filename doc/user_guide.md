@@ -1170,6 +1170,8 @@ The worker tries the cheap explanations before the expensive one:
    later lanes fails, the batch is judged by that failure. The flake is recorded in the queue's
    status, in a `Flaky-test:` trailer on the landed commit, and on the issue tracker. A test the
    batch itself adds is never treated as a flake: the entry that adds it is sent back.
+   A test that passes alone and then fails alone is recorded as flaky too, but the batch does not
+   land by it: it gates again, and bisects only if the same test does that again.
    Filing uses `gh` on the Mac where the worker runs. When `gh auth status` fails there (for example
    over SSH, where the login keychain is locked), the worker gives `gh` the github.com token that
    `git credential fill` yields, as `GH_TOKEN` in `gh`'s own environment only; the token is never logged
@@ -2956,7 +2958,7 @@ or failed) that failed, and the share of commits at which one result file, the s
 both failed and passed the test across attempts: the same code giving both outcomes. A device that
 fails where another passes is not counted, since that can be a real difference between them. Last, it
 counts the flakes the merge queue proved for the test in any lane, each a test that failed a gate and
-passed alone on every rerun, with their commits: the `Flaky-test:` trailers on `origin/main` and the
+then passed alone, with their commits: the `Flaky-test:` trailers on `origin/main` and the
 queue's `test.flaky` events, which also hold the flakes of batches that did not land, for as long as
 the [event journal](#the-event-journal) keeps them.
 

@@ -159,8 +159,8 @@ def entry_result(queue, entry):
             "submitted": entry.get("submitted"), "settled": entry.get("settled"),
             "failure": failure, "conflictWith": partners, "tests": counts, "logTruncated": truncated,
             "timing": timing[:SHOWN],
-            "flakes": [{**flake, "reruns": {"status": "passed", "count": len(flake["rerunLogs"])
-                                           if "rerunLogs" in flake else None}}
+            "flakes": [{**flake, "reruns": {"status": "mixed" if flake.get("failedRerun") else "passed",
+                                           "count": len(flake["rerunLogs"]) if "rerunLogs" in flake else None}}
                        for flake in entry.get("flakes", [])],
             "systemCrashes": entry.get("systemCrashes", []),
             "artifacts": artifacts, "gates": gates,

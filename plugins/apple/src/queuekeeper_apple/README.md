@@ -95,9 +95,10 @@ guide's [When a batch fails](../../../../doc/user_guide.md#when-a-batch-fails)):
    `--repeat 1 --erase --exact --only TEST`: on a freshly erased simulator of each of the lane's
    device types, a run passes or fails only when its own result bundle shows that one test alone
    with that outcome. Any other rerun is unmeasured and gives no verdict, and the batch bisects.
-3. A test that fails again alone is a real failure, and the batch is bisected. A test that passes
+3. A test that fails its first rerun is a real failure, and the batch is bisected. A test that passes
    every rerun is a flake, recorded as a Python one is: on the entries, in a `Flaky-test:` trailer
-   and on the tracker.
+   and on the tracker. One that passes a rerun and then fails one is recorded as a flake too, but the
+   batch gates again, once, rather than land by it.
 4. The batch lands on its flakes only if it changes none of the paths the lane's tests depend on,
    which the lane lists in `failedTests`. The queue reads a Python test's imports to know what it
    depends on, but it cannot read a Swift target's inputs, so this list is the only proof: give it

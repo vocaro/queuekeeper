@@ -2038,8 +2038,15 @@ def login_warning(checkout, login=None):
 
 def flake_words(flake):
     """One line for a flake: in the worker's log, the landed tip's trailer and the tracker."""
-    return (f"{flake['test']} failed the gate at {flake['commit'][:12]} and passed alone {len(flake['rerunLogs'])} "
-            f"times there; gate log {flake['gateLog']}; reruns {', '.join(flake['rerunLogs'])}")
+    failed = f"; failed rerun {flake['failedRerun']}" if flake.get("failedRerun") else ""
+    return (f"{flake['test']} failed the gate at {flake['commit'][:12]} and {alone_words(flake)} there; "
+            f"gate log {flake['gateLog']}; reruns {', '.join(flake['rerunLogs'])}{failed}")
+
+
+def alone_words(flake):
+    """How a flake's reruns alone went: all passed, or it passed and then failed (failedRerun, the log of that run)."""
+    return (f"passed alone {len(flake['rerunLogs'])} times"
+            + (" before failing alone" if flake.get("failedRerun") else ""))
 
 
 def flake_failure(log, test):
@@ -2079,9 +2086,11 @@ def hardening(checkout, flake, gh=None):
         failure = "The gate's log gave this failure:\n\n" + "\n".join([fence, *quoted, fence]) + "\n\n"
     else: failure = "The gate's log could not be read for its failure, or named no `FAIL:` or `ERROR:` block for it.\n\n"
     body = (f"The merge queue's gate failed `{flake['test']}` at {flake['commit'][:12]}, and it then passed alone "
-            f"{len(flake['rerunLogs'])} of {len(flake['rerunLogs'])} times on that commit, so it is flaky. "
+            f"{len(flake['rerunLogs'])} of {len(flake['rerunLogs']) + bool(flake.get('failedRerun'))} times on that "
+            "commit, so it is flaky. "
             f"{flake['outcome']}\n\n{failure}- Gate log: `{flake['gateLog']}`\n"
             + "".join(f"- Rerun: `{path}`\n" for path in flake["rerunLogs"])
+            + (f"- Failed rerun: `{flake['failedRerun']}`\n" if flake.get("failedRerun") else "")
             + f"- Mac: {flake.get('mac') or 'this Mac'}\n\n"
             "Recorded by the merge queue.\n")
     listed = gh("issue", "list", "--state", "open", "--search", f"\"{name}\" in:title,body,comments", "--json",
@@ -3869,8 +3878,8 @@ def describe(entry):
             if entry.get(name): line += f"\n         {asked_for(name)} ({OPTIONS[name]}){because(entry)}"
     for kept in entry.get("kept", []): line += f"\n         {kept}"
     for flake in entry.get("flakes", []):
-        line += (f"\n         flaky: {flake['test']} failed the gate at {flake['commit'][:12]} and passed alone "
-                 f"{len(flake['rerunLogs'])} times"
+        line += (f"\n         flaky: {flake['test']} failed the gate at {flake['commit'][:12]} and "
+                 f"{alone_words(flake)}"
                  + (f"; {flake['issue']}" if flake.get("issue") else f"; not on the tracker: {flake.get('trackerError')}"))
     for crash in entry.get("systemCrashes", []):
         crash = plugins.with_device(crash) or crash
@@ -5477,7 +5486,7 @@ class Alone(NamedTuple):
     real: dict          # {test: the log of its failed rerun, or None if it gave no verdict}
     repeated: bool      # whether a test failed again
     stopped: bool = False  # a lone entry's rerun did not pass, so the rest never ran
-    mixed: tuple = ()   # those of real that had passed alone first
+    mixed: tuple = ()   # flake records of those that passed alone and then failed alone (failedRerun)
 
 
 class Worker:
@@ -7939,8 +7948,9 @@ class Worker:
         """What one look at a failed gate found (failure_evidence.Evidence): LAND with the flakes the batch lands with,
         or what to do instead, BISECT to bisect it as before (owner's decision of 2026-11-07, historical issue 231).
         When the failed lane is qk unittest and its log names the failed tests, the worker waits for this Mac, where
-        they run, to settle as for a retry, and reruns each alone on head up to RERUNS times. A rerun that fails makes
-        the failure real. When every rerun passes, each test is a flake,
+        they run, to settle as for a retry, and reruns each alone on head up to RERUNS times. A first rerun that fails
+        makes the failure real. One that fails after another passed makes the test a flake that lands nothing: the
+        batch gates again (gate_flaky_again, vocaro/queuekeeper#692). When every rerun passes, each test is a flake,
         recorded in the entries and on the tracker (hardening), and the batch lands only when none of its commits
         changes a file the test's module is or imports (imported_files); otherwise it bisects. In a batch of several
         entries, a rerun that fails goes on to rerun the other failed tests, so that blame can weigh them all. A test
@@ -8116,7 +8126,7 @@ class Worker:
         ran = self.rerun_each(tests, lambda test: [*command, test], applied, head, log, round_name,
                               no_verdict_codes=UNITTEST_RERUN_NO_VERDICT)
         if ran.stopped: return Evidence(repeated=ran.repeated)
-        flakes, real = ran.flakes, ran.real
+        flakes, real, mixed = [*ran.flakes, *ran.mixed], ran.real, ran.mixed
         # What a probe of the search for entries that fail together reads, whatever the outcome (#260).
         seen = {"repeated": ran.repeated, "passed_alone": not real}
         top = self.suite_top(command)
@@ -8137,12 +8147,13 @@ class Worker:
             return Evidence(failure_evidence.CONFIRMED, confirmed={
                 "tests": confirmed, "top": top, "command": command, "base": base, "head": head, "round": round_name,
                 "flakes": rest, "owners": owners, "allConfirmed": len(confirmed) == len(tests),
-                "mixed": ran.mixed, "passesOnMain": False}, **seen)
+                "passesOnMain": False}, **seen)
         if added or changed:
             flakes = [flake for flake in flakes if flake["test"] not in added and flake["test"] not in changed]
             if not flakes:
-                named = self.adder(applied, added, changed)
+                named = self.adder(applied, added, changed, [flake["test"] for flake in mixed])
                 return Evidence(failure_evidence.NAMED, named=named, **seen) if named else Evidence(**seen)
+        elif mixed: return Evidence(self.gate_flaky_again(applied, flakes, mixed), **seen)
         paths = {path for path in text(self.checkout, "log", "--format=", "--name-only", "--no-renames",
                                          f"{base}..{head}").splitlines() if path}
         touching = {}
@@ -8218,9 +8229,30 @@ class Worker:
                  + ("gating the batch again" if again else "it did so before on this commit, so bisecting"))
         return outcome
 
+    def gate_flaky_again(self, applied, flakes, mixed):
+        """Record flakes, among them mixed, the tests that both passed and failed alone on one commit, and gate the
+        batch again instead of bisecting for a failure no entry need have brought (vocaro/queuekeeper#692). It cannot
+        land, as an entry may have made such a test flaky. Returns the outcome: REGATE, or BISECT once an entry of the
+        batch was already tested again for one of mixed, which its record says, as each gate picks its commits anew."""
+        tests = {flake["test"] for flake in mixed}
+        before = [entry["id"] for entry in applied
+                  if any(flake.get("failedRerun") and flake.get("test") in tests
+                         for flake in (self.queue.read(entry["id"]) or entry).get("flakes", []))]
+        outcome = failure_evidence.once(bool(before))
+        again = outcome == failure_evidence.REGATE
+        named = ", ".join(sorted(tests))
+        self.keep_flakes(flakes, applied, {flake["test"]: "a flaky test failed alone" for flake in flakes},
+                         f"{named} both passed and failed alone on one commit, so the batch "
+                         + ("gated again." if again else "was bisected, as it had already gated again for that."))
+        self.say(f"{named} both passed and failed alone on this commit, so no commit is blamed: "
+                 + ("gating the batch again" if again else
+                    f"{', '.join(before)} already gated again for that, so bisecting"))
+        return outcome
+
     def rerun_each(self, tests, command_of, applied, head, log, round_name, *, no_verdict_codes=()):
         """What rerunning each of tests alone on head, up to RERUNS times, saw (Alone), stopping at the first run that
-        does not pass. For a lone entry, stop as soon as one rerun does not pass. Each rerun writes its admission wait
+        does not pass. A test that fails after it passed alone is flaky and no real failure. For a lone entry, stop as
+        soon as a failure is real or a rerun gives no verdict. Each rerun writes its admission wait
         to a record named in the round's failure record (rerun_waits)."""
         if self.head() != head: self.reset(head)
         flakes, real, repeated, mixed = [], {}, False, []
@@ -8249,12 +8281,16 @@ class Worker:
                 except processes.TimedOut as error: status_ = f"unmeasured, {error}"
                 except (OSError, pins.Unpinned) as error: status_ = f"not started, {error}"
                 if status_:
-                    if isinstance(status_, int) and status_ not in no_verdict_codes:
+                    if isinstance(status_, int) and status_ not in no_verdict_codes and attempt > 1:
+                        self.say(f"{test} failed alone on rerun {attempt} (exit {status_}) after passing alone on the "
+                                 f"same commit, so it is flaky; see {path}")
+                        mixed.append({"test": test, "commit": head, "gateLog": str(log), "rerunLogs": logs[:-1],
+                                      "failedRerun": str(path), "mac": mac})
+                    elif isinstance(status_, int) and status_ not in no_verdict_codes:
                         self.say(f"{test} failed again alone, on rerun {attempt} (exit {status_}), so the failure is "
                                  f"real; see {path}")
                         real[test] = path
                         repeated = True
-                        if attempt > 1: mixed.append(test)
                     else:
                         detail = f"exit {status_}" if isinstance(status_, int) else status_
                         self.say(f"{test} gave no verdict alone, on rerun {attempt} ({detail}); see {path}")
@@ -8263,6 +8299,7 @@ class Worker:
             if test in real:
                 if len(applied) == 1: return Alone(flakes, real, repeated, stopped=True)
                 continue
+            if mixed and mixed[-1]["test"] == test: continue
             flakes.append({"test": test, "commit": head, "gateLog": str(log), "rerunLogs": logs,
                            "mac": offload_host.mac_name()})
         return Alone(flakes, real, repeated, mixed=tuple(mixed))
@@ -8339,13 +8376,14 @@ class Worker:
                               log, round_name, no_verdict_codes=UNITTEST_RERUN_NO_VERDICT
                               if reruns and getattr(reruns, "no_verdict", False) else ())
         if ran.stopped: return Evidence(repeated=ran.repeated)
-        flakes, real = ran.flakes, ran.real
+        flakes, real = [*ran.flakes, *ran.mixed], ran.real
         seen = {"repeated": ran.repeated, "passed_alone": not real}
         if real:
             if flakes:
                 self.say(f"{', '.join(flake['test'] for flake in flakes)} passed alone beside the real failure, so "
                          "no commit is blamed")
             return Evidence(**seen)
+        if ran.mixed: return Evidence(self.gate_flaky_again(applied, flakes, ran.mixed), **seen)
         paths = settings.get("paths") or []
         changed = [path for path in text(self.checkout, "log", "--format=", "--name-only", "--no-renames",
                                          f"{base}..{head}").splitlines() if path]
@@ -8437,10 +8475,13 @@ class Worker:
             found[test] = candidates[0]["id"]
         return found
 
-    def adder(self, applied, added, changed):
+    def adder(self, applied, added, changed, mixed=()):
         """(the one entry of applied that adds every test of added, {test: (its module's file, its class and method)},
         and changes the body of every test of changed, {test: entry}, why), to send back while the rest gate again at
-        once; or None to bisect (vocaro/queuekeeper#129, owners)."""
+        once; or None to bisect (vocaro/queuekeeper#129, owners). mixed names those that passed alone and then failed."""
+        def alone(tests):
+            return "passed alone before failing alone" if set(tests) & set(mixed) else f"passed alone {RERUNS} times"
+
         found = self.owners(applied, added, changed)
         if found is None: return None
         if len(set(found.values())) != 1:
@@ -8452,15 +8493,15 @@ class Worker:
         whys, done = [], []
         if added:
             tests, plural = ", ".join(added), len(added) > 1
-            whys.append(f"{tests}, {'tests' if plural else 'a test'} this entry adds, failed the gate and then passed "
-                        f"alone {RERUNS} times on that commit. origin/main has no such test, so "
+            whys.append(f"{tests}, {'tests' if plural else 'a test'} this entry adds, failed the gate and then "
+                        f"{alone(added)} on that commit. origin/main has no such test, so "
                         f"{'they have' if plural else 'it has'} no history to call {'them' if plural else 'it'} flaky "
                         "by")
             done.append(f"adds {tests}")
         if changed:
             tests, plural = ", ".join(changed), len(changed) > 1
             whys.append(f"{tests}, {'tests' if plural else 'a test'} whose body this entry alone of the batch changes, "
-                        f"failed the gate and then passed alone {RERUNS} times on that commit, so "
+                        f"failed the gate and then {alone(changed)} on that commit, so "
                         f"{'they go' if plural else 'it goes'} back with this entry rather than be called flaky")
             done.append(f"changes {tests}")
         whole = len(added) + len(changed) > 1
@@ -8570,14 +8611,9 @@ class Worker:
         bisect. A whole gate for each step of a bisect costs most of an hour on a busy farm for a test of seconds. All
         the runs take one admission, on this Mac, as each would otherwise wait for its own. The entry found fails the
         test on main without the others, which is what a bisect ends with too. Several entries that each bring a
-        failure go back one gate at a time. A test that passed alone before it failed is not traced, since one run says
-        too little of it. It notes in confirmed whether every confirmed test passed on main (passesOnMain), which needs
+        failure go back one gate at a time. It notes in confirmed whether every confirmed test passed on main (passesOnMain), which needs
         no whole gate to tell again (main_toolkit_failure)."""
-        tests = [test for test in confirmed["tests"] if test not in confirmed.get("mixed", ())]
-        if not tests:
-            self.say(f"{', '.join(confirmed['tests'])} passed alone before failing alone, so single runs cannot trace "
-                     "it to an entry: bisecting")
-            return None
+        tests = list(confirmed["tests"])
         named = ", ".join(tests)
         base, head = confirmed["base"], confirmed["head"]
         try:

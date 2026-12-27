@@ -117,6 +117,51 @@ class Attempts(unittest.TestCase):
         self.assertEqual(self.attempt(failed_log(ONE)), ("bisect", None))
         self.assertIn("but the batch reaches", self.said[-1])
 
+    def flaky(self, *tests):
+        """Have each of tests pass its first rerun of an attempt and fail its second."""
+        runs = {}
+
+        def ran(command, **options):
+            runs[command[-1]] = runs.get(command[-1], 0) + 1
+            return int(command[-1] in tests and runs[command[-1]] % 2 == 0)
+        self.enterContext(mock.patch.object(mq.processes, "run", ran))
+
+    def test_a_test_that_passes_and_fails_alone_gates_again_once_even_where_the_batch_reaches_it(self):
+        self.flaky(ONE)
+        self.changes, self.imports = ["lib.py"], {"lib.py"}
+        for entries in (1, 2):
+            with self.subTest(entries=entries):
+                self.queue.read.return_value = None
+                self.assertEqual(self.attempt(failed_log(ONE), entries), ("regate", None))
+                self.assertEqual((self.worker_repeated(), self.worker_passed_alone()), (False, True))
+                [flake] = self.queue.record.call_args.kwargs["flakes"]
+                self.assertEqual((flake["test"], len(flake["rerunLogs"])), (ONE, 1))
+                self.assertIn("-rerun-1-2.log", flake["failedRerun"])
+                # The next gate's commits are new ones, so the entry's own record says that it gated again.
+                self.queue.read.return_value = {"id": "e0", "flakes": [flake]}
+                self.assertEqual(self.attempt(failed_log(ONE), entries, head="new"), ("bisect", None))
+
+    def test_another_flake_on_an_entrys_record_does_not_stop_it_from_gating_again(self):
+        self.flaky(ONE)
+        self.queue.read.return_value = {"id": "e0", "flakes": [{"test": TWO, "failedRerun": "/r"}, {"test": ONE}]}
+        self.assertEqual(self.attempt(failed_log(ONE)), ("regate", None))
+
+    def test_a_flaky_test_beside_a_confirmed_failure_is_a_flake_and_not_blamed(self):
+        self.flaky(TWO)
+        ran = mq.processes.run
+        with mock.patch.object(mq.processes, "run", lambda command, **options:
+                               1 if command[-1] == ONE else ran(command, **options)):
+            name, confirmed = self.attempt(failed_log(ONE, TWO), entries=2)
+        self.assertEqual((name, list(confirmed["tests"]), [flake["test"] for flake in confirmed["flakes"]]),
+                         ("confirmed", [ONE], [TWO]))
+
+    def test_a_flaky_test_that_an_entry_adds_sends_it_back(self):
+        self.flaky(ONE)
+        self.added = {ONE: ("tests/test_a.py", ["A", "test_one"])}
+        name, (entry, why) = self.attempt(failed_log(ONE), entries=2)
+        self.assertEqual((name, entry["id"]), ("named", "e0"))
+        self.assertIn("failed the gate and then passed alone before failing alone on that commit", why)
+
     def test_an_added_test_names_its_entry_unless_an_old_one_flaked_beside_it(self):
         self.added = {ONE: ("tests/test_a.py", ["A", "test_one"])}
         with mock.patch.object(mq.Worker, "adder", lambda worker, *arguments: ("entry", "why")):
