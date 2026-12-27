@@ -71,7 +71,7 @@ class Lease(devices.BoundedRun):
 
 
 # What a refusal adds for forty hex digits, which may be a commit the checkout's Git lacks rather than an older
-# device's UDID (#91). --git-commit exempts only the hash as an argument of its own (remote.commit_arguments).
+# device's UDID (#91). --git-commit exempts only the hash as an argument of its own (command_options.commit_arguments).
 FOREIGN_COMMIT = (" If it is instead a commit of another repository, which this checkout's Git lacks, declare it "
                   "with `qk remote admit --git-commit REPOSITORY=SHA` and pass the hash as a separate argument: "
                   "the option never exempts a hash inside a shell string such as bash -c's.")

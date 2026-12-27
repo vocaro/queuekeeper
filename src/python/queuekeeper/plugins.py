@@ -162,9 +162,6 @@ class Devices:
     admitted command's, and the reservations a dispatch to another Mac carries. This one, the core's own, knows no
     devices. One plugin puts its own in DEVICES, with `provide`."""
 
-    # The words a command's help uses for where the session holding a device is named.
-    device_owner = "the agent session"
-
     def observations(self):
         """Device information contributed to visibility, empty without a device provider. Its declared lists each
         device the owner declared, as {"name", "state", "absent", "since", "text"}: state is reached, settling,
@@ -232,7 +229,7 @@ class Devices:
 
     def lease(self, keys, owner, words, root=None, *, budget=None, commits=()):
         """The reservations held here that a run on another Mac carries, or None when it uses no device."""
-        if keys: raise ValueError("--device names a physical device, which no plugin switched on here reserves")
+        if keys: raise ValueError("the run names a physical device, which no plugin switched on here reserves")
         return None
 
     def carrying(self, held, root, host, work, name, send):

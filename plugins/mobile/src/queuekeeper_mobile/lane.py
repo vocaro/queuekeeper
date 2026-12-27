@@ -11,8 +11,6 @@ from . import device_pass, devices, leases
 
 
 class Devices(leases.Devices):
-    device_owner = f"{devices.OWNER}, else the agent session"
-
     def lane_devices(self, lane):
         from .settings import lane_devices
         return lane_devices(lane)

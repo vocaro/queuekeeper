@@ -2055,7 +2055,7 @@ def check_isolation(root, args):
             placement["hosts"] = [host for host in hosts if host != exclude]
     required = isolation.requirements(project, [args.lane], policy,
                     additions=[isolation.addition(word) for word in args.isolation],
-                    device=getattr(args, "device", None), screen=getattr(args, "unlocked_screen", False))
+                    screen=getattr(args, "unlocked_screen", False))
     if isolated_execution.guest_selected(root, args.lane, required): return
     if os.environ.get(isolated_execution.GUEST):
         if required or args.action != "run" or args.offload_only or args.offload_wait:
@@ -2230,7 +2230,7 @@ def command_parser(plugged):
         "LANE says whether the whole lane passed there at a commit")
     operations = distant.add_subparsers(dest="operation", required=True)
     remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]] [--serial] [--expect N] "
-        "[--device KEY] [--device-owner SESSION] [--checkout-slot N] [--checkout-wait SECONDS] "
+        f"{parameters.usage(('remote', 'run')) if plugged else ''}[--checkout-slot N] [--checkout-wait SECONDS] "
         "lane [-- ARGUMENTS ...]",
         help="run a configured lane on another Mac at HEAD, or at a snapshot commit of uncommitted work")
     remote_admit = operations.add_parser("admit", help="run a heavy command on another Mac, in its checkout's "
@@ -2253,12 +2253,6 @@ def command_parser(plugged):
         choice.add_argument("--host", help="the farm's Mac to reach, by its name in `qk farm list`, or an SSH "
                             "destination (default: the first Mac of the farm that takes work now)")
     for choice in (remote_run, remote_admit):
-        choice.add_argument("--device", action="append", metavar="KEY", help="a physical device the run uses, "
-                            "reserved in this Mac's device record and held, with no run active, by the session "
-                            "(repeatable); the dispatch records the run in its entry and "
-                            "stops it before the reservation ends")
-        choice.add_argument("--device-owner", metavar="SESSION", help="the session holding --device (default: "
-                            f"{plugins.DEVICES.device_owner})")
         choice.add_argument("--checkout-slot", metavar="N", help="run in this one of another Mac's checkouts of the "
                             f"project, 0 to {remote.CHECKOUTS - 1}, waiting for it under the checkout's lock, however "
                             "many others are free, to repeat a check in a named checkout; by default the free checkout nearest the commit")
@@ -2284,9 +2278,6 @@ def command_parser(plugged):
         help="seconds to wait for admission on the other Mac (default 5400)")
     remote_admit.add_argument("--time-limit", type=float, metavar="SECONDS", help="seconds the command may run "
         f"there once admitted, as qk admit's (default {processes.DEFAULT_LIMIT})")
-    remote_admit.add_argument("--git-commit", action="append", metavar="REPOSITORY=SHA", help="verify a full "
-        "foreign commit hash in a local repository, so its exact positional argument names no hardware device "
-        "(repeatable); device options and known device identifiers still require reservations")
     remote_admit.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments, after --")
     remote_passed = operations.add_parser("passed", help="exit 0 when the whole lane passed on another Mac at "
         "exactly this commit; a snapshot's run never counts")

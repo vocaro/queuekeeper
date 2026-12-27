@@ -3413,26 +3413,6 @@ def not_run_if_busy(name, send, where="another Mac"):
         return BUSY
 
 
-def commit_arguments(declarations):
-    """Verify --git-commit REPOSITORY=SHA locally, before dispatch. Only commits qualify; no repository
-    path or exemption needs to reach another Mac, whose admitted command keeps the original argv."""
-    commits = set()
-    for declaration in declarations:
-        repository, separator, commit = declaration.rpartition("=")
-        if not separator or not repository or not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
-            raise ValueError("--git-commit needs REPOSITORY=SHA with a full 40-digit commit hash")
-        try:
-            result = subprocess.run(["git", "--no-replace-objects", "-C", repository, "cat-file", "-t", commit],
-                                    env=environment(),
-                                    capture_output=True, text=True, timeout=OBJECT_TIMEOUT)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError(f"--git-commit could not verify {commit} in {repository}: {error}") from error
-        if result.returncode or result.stdout.strip() != "commit":
-            raise ValueError(f"--git-commit {commit} is not a commit in {repository}")
-        commits.add(commit.upper())
-    return commits
-
-
 def command_labels(args):
     """The explicit host labels of an admitted one-off command."""
     labels = tuple(dict.fromkeys(getattr(args, "label", None) or ()))
@@ -3478,11 +3458,11 @@ def main(root, config, args):
             return toolchain_install.install(root, host, named, revision, json_output=json_output)
         return setup(host, args.formulae, args.imports or [], args.check, root=root)
     asked = plugins.asked(args)
-    if args.operation in ("run", "admit") and args.device:
+    if args.operation in ("run", "admit") and asked.devices:
         # Devices the owner declared go to a Mac that reaches them by a declared way: the one asked for, when it does,
         # or else the farm's Mac that takes work now and reaches them by the ways he declared first
         # (vocaro/queuekeeper#211). Their reservations stay this Mac's and go with the run.
-        reached = plugins.DEVICES.placement(args.device, args.lane if args.operation == "run" else "the command",
+        reached = plugins.DEVICES.placement(list(asked.devices), args.lane if args.operation == "run" else "the command",
                                             away=True, on=called(host) if args.host else None,
                                             among=None if args.host else [called(each) for each in farm.destinations()])
         if reached is not None:
@@ -3502,7 +3482,7 @@ def main(root, config, args):
         work = ["run", "--here", *(["--serial"] if args.serial else []),
                 *(["--expect", str(args.expect)] if args.expect else []), args.lane, *(["--", *extra] if extra else [])]
         budget = lane.get("timeout") if "parallel" not in lane else None
-        held = plugins.DEVICES.lease(args.device or [], args.device_owner, extra, root=root, budget=budget)
+        held = plugins.DEVICES.lease(list(asked.devices), asked.device_owner, extra, root=root, budget=budget)
         # A leased run sent again, after a notification reached it, offers the same commits (carrying).
         sent = {}
         send = lambda: execute(root, config, host, work, lane=args.lane, arguments=extra, expect=args.expect,
@@ -3539,9 +3519,8 @@ def main(root, config, args):
     kind += command_label_arguments(labels)
     if args.timeout is not None:
         kind += ["--timeout", str(args.timeout)]
-    commits = commit_arguments(getattr(args, "git_commit", None) or [])
-    held = plugins.DEVICES.lease(args.device or [], args.device_owner, command, root=root,
-                                     budget=args.time_limit, commits=commits)
+    held = plugins.DEVICES.lease(list(asked.devices), asked.device_owner, command, root=root,
+                                 budget=args.time_limit, commits=asked.commits)
     work = ["admit", *kind, "--", *command]
     sent = {}
     # What the command changed in the checkout there comes back and is applied here, and the checkout there is
@@ -4035,10 +4014,6 @@ def __getattr__(name):
         raise AttributeError(f"queuekeeper.remote.{name} moved to {MOVED_TO_PLUGINS[name]}; use the core and its "
                              "plugins from the same Queuekeeper revision")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-# Seconds Git may take to say what kind of object a hash names.
-OBJECT_TIMEOUT = 10
 
 
 # Bytes of a file send_file reads and sends at once.
