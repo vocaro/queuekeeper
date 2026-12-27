@@ -857,7 +857,9 @@ class FlakyReruns(Fixture):
         log = said.getvalue()
         self.assertIn(f"{self.TEST} failed again alone, on rerun 2 (exit 1), so the failure is real", log)
         # Neither commit changes the test's module, a file it imports or a path its failure names: no blame.
-        self.assertIn(f"{self.TEST} reaches no entry of the batch's 2, so no commit is blamed: bisecting", log)
+        self.assertIn(f"{self.TEST} reaches no entry of the batch's 2, so its imports and output blame no commit", log)
+        self.assertIn(f"{self.TEST} passed alone before failing alone, so single runs cannot trace it to an entry: "
+                      "bisecting", log)
         self.assertIn("2 commits fail together: next the oldest 1", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"])
         self.assertEqual(self.runs_of_the_test(), 3 + 2)
@@ -912,7 +914,7 @@ class FlakyReruns(Fixture):
         # The gate, the rerun that confirmed the failure, the run without the blamed entry, and the other's gate.
         self.assertEqual(self.runs_of_the_test(), 4)
 
-    def test_a_failure_another_entry_brings_through_a_file_the_test_reads_bisects_instead_of_blaming(self):
+    def test_a_failure_another_entry_brings_through_a_file_the_test_reads_is_traced_to_that_entry(self):
         # On 2026-11-16 a test read queuekeeper.json, which one entry changed, while the other entry changed a module
         # it imports; blame named the second alone and sent it back for the first's failure (vocaro/queuekeeper#183).
         module = (self.repo / "tests/test_flaky.py").read_text().replace(
@@ -931,25 +933,87 @@ class FlakyReruns(Fixture):
         reads = "test_flaky.Flaky.test_reads"
         self.assertIn(f"{reads} failed again alone, on rerun 1 (exit 1), so the failure is real", log)
         self.assertIn(f"{ids[1]} is blamed, but {reads} failed without it too, on the batch's other entries "
-                      f"({ids[0]}), so the blame is not confirmed: bisecting", log)
+                      f"({ids[0]}), so the blame is not confirmed", log)
         self.assertNotIn(f"blaming {ids[1]}", log)
-        self.assertIn("2 commits fail together: next the oldest 1", log)
-        # The bisect sends back the entry that brings the file, and the one blame named lands.
+        self.assertIn(f"blaming {ids[0]} (Add data/setting.txt): {reads}, which failed alone, failed on origin/main "
+                      "with this entry alone, and passed on origin/main", log)
+        self.assertNotIn("fail together", log)
+        # The entry that brings the file goes back, and the one its imports named lands.
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["failed", "landed"])
 
-    def test_a_failure_that_names_paths_of_two_commits_bisects(self):
+    def tree_test(self, condition):
+        """Give main a test that reads the whole tree rather than what it imports, as a repository-wide rule does, and
+        fails when condition, an expression on names, the files of the tree's rules folder, is true."""
+        (self.repo / "tests/test_tree.py").write_text(
+            "import pathlib, unittest\n\n\nclass Tree(unittest.TestCase):\n    def test_rule(self):\n"
+            "        names = {path.name for path in pathlib.Path(__file__).resolve().parents[1].glob('rules/*')}\n"
+            f"        self.assertFalse({condition}, 'a rule is broken')\n")
+        run(self.repo, "git", "add", "tests/test_tree.py")
+        run(self.repo, "git", "commit", "-qm", "Add a rule of the whole tree")
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        return "test_tree.Tree.test_rule"
+
+    def test_a_whole_tree_test_that_one_entry_breaks_is_traced_to_it_with_one_admission_and_no_half_gated(self):
+        # On 2026-12-26 such a test, which took 2 seconds, had a batch of 6 bisected by whole gates for hours.
+        test = self.tree_test("'d' in names")
+        for name in "abcde": self.commit(f"rules/{name}", name)
+        ids = self.add(*"abcde")
+        admitted, real = [], mq.processes.run
+
+        def ran(command, **options):
+            if "admit" in command: admitted.append(command)
+            return real(command, **options)
+
+        with patch.object(mq.processes, "run", ran), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(self.work(), 0)
+        log = said.getvalue()
+        self.assertIn(f"{test} reaches no entry of the batch's 5", log)
+        self.assertIn(f"blaming {ids[3]} (Add rules/d): {test}, which failed alone, failed on origin/main with this entry "
+                      "alone, and passed on origin/main; sending it back and gating the other 4 at once", log)
+        self.assertNotIn("fail together", log)
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids],
+                         ["landed", "landed", "landed", "failed", "landed"])
+        self.assertEqual(len(admitted), 1)
+        # The steady test of the suite runs once a gate: the batch's, and the other four's.
+        self.assertEqual(self.runs_of_the_test(), 2)
+        [failure] = events.read(mq.Queue(self.repo).directory, kinds=["entry.failed"])
+        self.assertEqual(failure["failureKind"], "test")
+
+    def test_entries_that_break_a_test_only_together_still_bisect(self):
+        test = self.tree_test("{'a', 'b'} <= names")
+        self.commit("rules/a", "a"); self.commit("rules/b", "b")
+        ids = self.add("a", "b")
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        log = said.getvalue()
+        self.assertIn(f"found no one entry to blame ({test} fails from {ids[1]} on, which passes it alone): bisecting", log)
+        self.assertIn("2 commits fail together", log)
+        self.assertNotIn("blaming", log)
+
+    def test_a_trace_that_gets_no_admission_bisects(self):
+        self.tree_test("'a' in names")
+        self.commit("rules/a", "a"); self.commit("rules/b", "b")
+        ids = self.add("a", "b")
+        real = mq.processes.run
+        with patch.object(mq.processes, "run", lambda command, **options: mq.resources.BUSY if "admit" in command
+                          else real(command, **options)), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(self.work(), 0)
+        log = said.getvalue()
+        self.assertIn(f"could not be traced to an entry (exit {mq.resources.BUSY}): bisecting; see ", log)
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["failed", "landed"])
+
+    def test_a_failure_that_two_commits_each_bring_sends_them_back_one_after_the_other(self):
         self.commit("docs/a.md", "a", "The wrongword\n")
         self.commit("docs/b.md", "b", "The wrongword\n")
         ids = self.add("a", "b")
         with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
         log = said.getvalue()
         self.assertIn(f"{self.WORDS} reaches 2 entries of the batch's 2 ({ids[0]}: its failure names docs/a.md; "
-                      f"{ids[1]}: its failure names docs/b.md), so no commit is blamed: bisecting", log)
-        self.assertIn("2 commits fail together: next the oldest 1", log)
-        self.assertNotIn("blaming", log)
+                      f"{ids[1]}: its failure names docs/b.md), so its imports and output blame no commit", log)
+        self.assertIn(f"blaming {ids[0]} (Add docs/a.md)", log)
+        self.assertNotIn("fail together", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["failed", "failed"])
 
-    def test_failed_tests_that_reach_different_commits_bisect(self):
+    def test_failed_tests_that_reach_different_commits_send_one_back_and_gate_the_other_again(self):
         self.plan.write_text("FF")
         self.commit("docs/a.md", "a", "The wrongword\n")
         self.commit("src/python/fixturelib/helper.py", "b", "from . import deeper\nVALUE = 1  # changed\n")
@@ -957,11 +1021,11 @@ class FlakyReruns(Fixture):
         with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
         log = said.getvalue()
         self.assertIn("the failed tests reach different entries (", log)
-        self.assertIn("2 commits fail together: next the oldest 1", log)
-        self.assertNotIn("blaming", log)
+        self.assertIn(f"blaming {ids[0]} (Add docs/a.md): {self.WORDS}, which failed alone", log)
+        self.assertNotIn("fail together", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["failed", "landed"])
 
-    def test_a_test_whose_module_cannot_be_found_bisects(self):
+    def test_a_test_whose_module_cannot_be_found_is_traced_to_its_entry(self):
         self.commit("docs/a.md", "a", "The wrongword\n")
         self.commit("b", "b")
         ids = self.add("a", "b")
@@ -969,8 +1033,9 @@ class FlakyReruns(Fixture):
                 contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(self.work(), 0)
         log = said.getvalue()
-        self.assertIn(f"the worker cannot find the module of {self.WORDS}, so no commit is blamed: bisecting", log)
-        self.assertIn("2 commits fail together", log)
+        self.assertIn(f"the worker cannot find the module of {self.WORDS}, so its imports blame no commit", log)
+        self.assertIn(f"blaming {ids[0]} (Add docs/a.md)", log)
+        self.assertNotIn("fail together", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["failed", "landed"])
 
     @contextlib.contextmanager
@@ -1062,14 +1127,16 @@ class FlakyReruns(Fixture):
         with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
         log = said.getvalue()
         self.assertIn(f"{self.TEST} passed alone beside the real failure", log)
-        self.assertIn(f"{self.WORDS} reaches no entry of the batch's 2, so no commit is blamed: bisecting", log)
+        self.assertIn(f"{self.WORDS} reaches no entry of the batch's 2, so its imports and output blame no commit", log)
+        self.assertIn(f"found no one entry to blame ({self.WORDS} fails on origin/main too, without any entry): "
+                      "bisecting", log)
         self.assertIn("2 commits fail together", log)
         self.assertNotIn("blaming", log)
         self.assertNotIn("flaky:", log)
         self.assertEqual(self.tracked, [])
         self.assertTrue(all("flakes" not in self.state(identifier) for identifier in ids))
 
-    def test_a_flake_beside_real_failures_that_point_at_two_entries_still_bisects(self):
+    def test_a_flake_beside_a_real_failure_that_two_entries_bring_is_filed_once(self):
         self.plan.write_text("F")
         self.commit("docs/a.md", "a", "The wrongword\n")
         self.commit("docs/b.md", "b", "The wrongword\n")
@@ -1078,9 +1145,9 @@ class FlakyReruns(Fixture):
         log = said.getvalue()
         self.assertIn(f"{self.TEST} passed alone beside the real failure", log)
         self.assertIn(f"{self.WORDS} reaches 2 entries of the batch's 2", log)
-        self.assertIn("2 commits fail together", log)
-        self.assertNotIn("blaming", log)
-        self.assertEqual(self.tracked, [])
+        self.assertIn(f"blaming {ids[0]} (Add docs/a.md)", log)
+        self.assertNotIn("fail together", log)
+        self.assertEqual([flake["test"] for flake in self.tracked], [self.TEST])
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["failed", "failed"])
 
     def changing(self, note, module=None):

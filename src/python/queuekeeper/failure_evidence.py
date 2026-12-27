@@ -107,7 +107,7 @@ def reached_entry(test, reached, entries):
         return identifier, why, None
     return None, None, (f"{test} reaches {'no entry' if not reached else f'{len(reached)} entries'} of the batch's "
                         f"{entries}" + (f" ({'; '.join(f'{key}: {why}' for key, why in reached.items())})"
-                                        if reached else "") + ", so no commit is blamed: bisecting")
+                                        if reached else "") + ", so its imports and output blame no commit")
 
 
 def one_culprit(found, whys, owners):
@@ -115,11 +115,11 @@ def one_culprit(found, whys, owners):
     reach, each named in whys; owners, {test: entry ID} of the tests that passed alone which an entry adds or
     changes."""
     if len(found) != 1:
-        return None, f"the failed tests reach different entries ({'; '.join(whys)}), so no commit is blamed: bisecting"
+        return None, f"the failed tests reach different entries ({'; '.join(whys)}), so their imports and output blame no commit"
     [identifier] = found
     others = {test: owner for test, owner in owners.items() if owner != identifier}
     if others:
         return None, (f"the confirmed failures reach {identifier}, but {', '.join(others)}, which passed alone, "
                       f"{'is' if len(others) == 1 else 'are'} {', '.join(sorted(set(others.values())))}'s, which the "
-                      "batch adds or changes, so no commit is blamed: bisecting")
+                      "batch adds or changes, so their imports and output blame no commit")
     return identifier, None

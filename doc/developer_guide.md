@@ -57,6 +57,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/hosted_batches.py`, `hosted_validation.py` | Publication through GitHub for `hosted` and `combined` validation: temporary batch pull requests, their merge and settlement, and the check evidence they need ([hosted batches](#hosted-pull-request-batches)) |
 | `src/python/queuekeeper/queue_order.py` | The order waiting entries are taken in: the worker's choice, the trial at submission, `qk queue status`, the landing estimates and the views all read it here |
 | `src/python/queuekeeper/failure_evidence.py` | What one look at a failed gate found, and the decisions the queue makes from those facts alone |
+| `src/python/queuekeeper/failure_trace.py` | The search for the entry that brings a failure, by running only the failed test on parts of the batch |
 | `src/python/queuekeeper/agent_cli.py`, `agent_results.py`, `agent_logs.py`, `recovery.py` | Structured results, resumable log reads and recovery advice |
 | `src/python/queuekeeper/agent_setup.py`, `agent_hooks.py` | `qk agents`, which tells a project's agents how their work reaches main, through the queue or a pull request, and the Claude Code hooks it installs (`qk hook`) |
 | `src/python/queuekeeper/pull_requests.py` | `qk pr check`, which runs lanes on a GitHub pull request merged with its base and posts each result as a `queuekeeper/LANE` commit status through `gh` |
@@ -1589,7 +1590,8 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   entry or several change is judged as any flake. When such tests alone explain the failure, the
   one entry that adds or changes them is sent back and the rest gate again at once; any doubt
   bisects (vocaro/queuekeeper#129).
-- **A toolkit revision change.** Before bisecting a batch whose failed tests all name files no entry
+- **A toolkit revision change.** Before bisecting, unless a trace (below) found the entry or saw
+  every failed test pass on main, a batch whose failed tests all name files no entry
   changes, a recorded passing queue gate of the same lane and exact main at a different Queuekeeper
   revision triggers a run of the failed lane on main. When the same tests fail there with the new
   revision, the queue holds, giving both revisions and the logs, so a session can fix main or the
@@ -1601,10 +1603,19 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   test can read a file neither its imports nor its output name. Failed tests that passed alone
   beside the real failures do not stop the blame: once it stands, they are filed as flakes, and the
   rest of the batch gates again at once (vocaro/queuekeeper#88). One that another entry adds or
-  changes bisects instead. The next gate also runs the tests whose reruns gave no verdict
-  (vocaro/queuekeeper#294). The batch bisects if no rerun confirms a failure, a confirmed failure
-  points at several entries or none, confirmed failures point at different entries, or a rerun
-  of a confirmed failure without the suspected entry fails or gives no verdict.
+  changes stops it. The next gate also runs the tests whose reruns gave no verdict
+  (vocaro/queuekeeper#294).
+- **Tracing.** When that names no one entry, `Worker.trace` finds it by running only the confirmed
+  tests (vocaro/queuekeeper#692). It commits each prefix of the batch, and each entry alone, on the
+  base. Then `failure_trace`, under one `qk admit --here`, runs each test on the base, halves the
+  prefixes to the entry where the test begins to fail, and runs that entry alone twice. An entry that
+  fails alone, with the base passing, is sent back and the rest gate again at once. An entry that does
+  not apply alone, such as a stacked one, is judged by the prefixes just before it and with it. When
+  several entries each break a test, one goes back at a time. The batch bisects by whole gates if no
+  rerun confirms a failure, every confirmed test had passed alone before it failed, a test fails on
+  the base too, entries fail only together, a run gives no clear answer, an entry changes the sibling
+  revisions the tree loads, another entry adds or changes a failed test that passed alone, or the
+  trace gets no admission within `TRACE_LIMIT` (30 min) or runs longer than that.
   A send-back's diagnostics also list changed repository-relative paths named in failed
   `qk unittest` output. Tests that scan source files can include those paths in their assertion
   messages. If the tests' modules, direct imports and failure output identify no changed path,

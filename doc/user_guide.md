@@ -1176,7 +1176,10 @@ The worker tries the cheap explanations before the expensive one:
    `gh auth login` in a Terminal, use a credential store that is not the keychain, or set `GH_TOKEN`.
 2. **One obvious culprit.** If every failed test points at the same entry, the worker confirms it
    by running those tests on the batch without that entry. If they pass, that entry is sent back
-   and the rest gate again at once.
+   and the rest gate again at once. When the failed tests point at several entries or none, the
+   worker finds the entry by running only those tests on `origin/main` and on parts of the batch,
+   under one admission. An entry that fails them on `origin/main` by itself is sent back the same way.
+   `qk queue status` says `finding the entry that breaks TEST` meanwhile.
 3. **Bisect.** Otherwise the batch is halved until one entry fails alone. Both halves gate at the
    same time on different Macs, and every entry that passes along the way lands. If the newer half
    is still waiting when the older half finishes with a verdict, it can also use that Mac during
