@@ -118,6 +118,22 @@ class Conflicts(unittest.TestCase):
                                           {**step, "provider": "script"}), [])
 
 
+    def test_two_versions_of_one_command_in_one_place_are_refused_and_apart_they_are_not(self):
+        verify = lambda **rule: {"verify": {"command": ["cmake", "--version"], **rule}}
+        def found(mine, theirs, paths=()):
+            step = {"label": "build", "tool": "cmake", "provider": "brew", **mine}
+            held = snapshot(("one", "build", {"cmake": mine}, True), ("two", "make", {"cmake": theirs}, False))
+            held["requirements"][1]["declaration"]["paths"] = list(paths)
+            return safety.conflicts(held, step)
+        self.assertIn("two/make/cmake needs version 4.3.2 of cmake in the same place, and this one version 4.5",
+                      found(verify(version="4.5"), verify(version="4.3.2"))[0])
+        self.assertTrue(found(verify(atLeast="4.4"), verify(version="4.3.2")))
+        self.assertEqual(found(verify(version="4.5"), verify(version="4.3.2"), ["/opt/cmake-4.3.2/bin"]), [])
+        for mine, theirs in ((verify(version="4"), verify(version="4.3.2")), (verify(atLeast="4.3"), verify(version="4")),
+                             (verify(atLeast="3"), verify(atLeast="4")), (verify(), verify(version="4.3.2"))):
+            with self.subTest(mine=mine, theirs=theirs): self.assertEqual(found(mine, theirs), [])
+
+
 class Inventory(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

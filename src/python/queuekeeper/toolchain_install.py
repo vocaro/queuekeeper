@@ -36,7 +36,10 @@ def script_bytes(root, plan):
 
 
 def extract(archive, target):
-    """Only regular files and directories may be installed. Refuse links and path escape."""
+    """Install regular files, directories, and symbolic links that lead to something in the archive, as in a macOS
+    framework. Refuse any other kind and any path that leaves target."""
+    links = {}
+
     def destination(name):
         relative = PurePosixPath(name)
         if relative.is_absolute() or '..' in relative.parts or not relative.parts or '\\' in name:
@@ -54,6 +57,9 @@ def extract(archive, target):
         with zipfile.ZipFile(archive) as package:
             for member in package.infolist():
                 mode = member.external_attr >> 16
+                if mode & 0o170000 == 0o120000:
+                    links[destination(member.filename)] = package.read(member).decode()
+                    continue
                 if mode & 0o170000 not in (0, 0o100000, 0o040000):
                     raise ValueError(f"Unsafe archive member: {member.filename}")
                 if member.is_dir():
@@ -66,11 +72,25 @@ def extract(archive, target):
             for member in package:
                 if member.isdir():
                     destination(member.name).mkdir(parents=True, exist_ok=True)
+                elif member.issym():
+                    links[destination(member.name)] = member.linkname
                 elif member.isfile():
                     with package.extractfile(member) as source:
                         copy(member.name, source, member.mode)
                 else:
                     raise ValueError(f"Unsafe archive member: {member.name}")
+    # Last, and none beneath another, so that nothing is written through one.
+    for path, leads_to in links.items():
+        if links.keys() & set(path.parents):
+            raise ValueError(f"Unsafe archive member: {path.relative_to(target)} is beneath a link")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(leads_to)
+    inside = target.resolve()
+    for path, leads_to in links.items():
+        try: led = path.resolve(strict=True)
+        except (OSError, RuntimeError): led = None
+        if led is None or inside not in led.parents or PurePosixPath(leads_to).is_absolute():
+            raise ValueError(f"Unsafe archive member: {path.relative_to(target)} is a link to {leads_to}")
 
 
 def download(step):
@@ -167,6 +187,9 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
             failure = str(error)
         reading = toolchains.check_tool(verify, configured)
         tools[name] = {**reading, 'action': 'installed' if failure is None and reading['verdict'] == 'ok' else 'failed'}
+        if reading['verdict'] == 'wrong version' and step['provider'] in ('brew', 'brew-cask'):
+            tools[name]['detail'] = (f"Homebrew's {step['package']} is not the version wanted, or another comes first on "
+                                     "the toolchain's paths")
         if failure:
             tools[name]['detail'] = failure
             tools[name]['verdict'] = 'unverified'

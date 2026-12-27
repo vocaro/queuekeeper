@@ -14,6 +14,8 @@ import time
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*\Z")
+# How a verify may constrain the version its command prints, one of them at most, and how a report says each.
+RULES = {"atLeast": "{} or newer", "version": "{}"}
 
 
 def absolute(value):
@@ -70,6 +72,12 @@ def validate_install(name, settings, tools):
     if provider in ("brew", "brew-cask"):
         if not isinstance(settings["package"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.@+-]*)*", settings["package"]):
             raise ValueError(f"{name}.package must name a Homebrew package")
+        wanted = settings["verify"].get("version") if isinstance(settings["verify"], dict) else None
+        if isinstance(wanted, str) and VERSION.fullmatch(wanted):
+            series = re.search(r"@([0-9]+(?:\.[0-9]+)*)\Z", settings["package"])
+            if not series or not has_prefix(series[1], wanted):
+                raise ValueError(f"{name}.verify.version {wanted} is more than Homebrew's {settings['package']} promises: "
+                                 "name a versioned package, such as node@26 for version 26, or use the download provider")
     if provider == "command":
         command = settings["install"]
         if not argv(command) or ("/" in command[0] and not absolute(command[0])):
@@ -113,8 +121,11 @@ def validate(declarations):
                 raise ValueError(f"{name} must declare verify")
             validate_install(name, settings, tools)
             verify = settings["verify"]
-            if not isinstance(verify, dict) or set(verify) not in ({"path"}, {"command"}, {"command", "atLeast"}, {"python", "imports"}):
-                raise ValueError(f"{name}.verify needs a path, a command and optional atLeast, or python and imports")
+            if not isinstance(verify, dict) or set(verify) not in (
+                    {"path"}, {"command"}, *({"command", rule} for rule in RULES),
+                    *({"command", rule, "precededBy"} for rule in RULES), {"python", "imports"}):
+                raise ValueError(f"{name}.verify needs a path, a command with at most one of {' and '.join(RULES)} "
+                                 "and with it an optional precededBy, or python and imports")
             if "path" in verify and not absolute(verify["path"]):
                 raise ValueError(f"{name}.verify.path must be absolute or start with ~/")
             if "command" in verify:
@@ -130,8 +141,11 @@ def validate(declarations):
                 if (not isinstance(modules, list) or not modules
                         or not all(isinstance(module, str) and MODULE.fullmatch(module) for module in modules)):
                     raise ValueError(f"{name}.verify.imports must list one or more dotted Python module names")
-            if "atLeast" in verify and (not isinstance(verify["atLeast"], str) or not VERSION.fullmatch(verify["atLeast"])):
-                raise ValueError(f"{name}.verify.atLeast must be a dotted numeric version")
+            rule = next((rule for rule in RULES if rule in verify), None)
+            if rule and (not isinstance(verify[rule], str) or not VERSION.fullmatch(verify[rule])):
+                raise ValueError(f"{name}.verify.{rule} must be a dotted numeric version")
+            if "precededBy" in verify and (not isinstance(verify["precededBy"], str) or not verify["precededBy"].strip()):
+                raise ValueError(f"{name}.verify.precededBy must be the text the command prints before its version")
         dependencies(tools)
 
 
@@ -156,6 +170,20 @@ def at_least(found, wanted):
     return actual + (0,) * (width - len(actual)) >= minimum + (0,) * (width - len(minimum))
 
 
+def has_prefix(version, prefix):
+    """Whether version begins with prefix, by whole components: 3.12.4 begins with 3.12, not with 3.1."""
+    return numbers(version)[:len(numbers(prefix))] == numbers(prefix)
+
+
+def requirement(verify):
+    """The version that verify requires, as a report says it, or None."""
+    return next((words.format(verify[rule]) for rule, words in RULES.items() if rule in verify), None)
+
+
+def meets(verify, found):
+    return has_prefix(found, verify["version"]) if "version" in verify else at_least(found, verify["atLeast"])
+
+
 def check_imports(path, modules, env):
     """Check each module with the selected interpreter, within the usual per-tool timeout."""
     result = {"path": path, "imports": modules, "verdict": "unverified"}
@@ -173,6 +201,16 @@ def check_imports(path, modules, env):
         if done.returncode:
             return {**failure, "exitStatus": done.returncode}
     return {**result, "verdict": "ok"}
+
+
+def printed_version(output, preceded_by=None):
+    """The first number a tool prints, which is its version, or the first after preceded_by, or None. A tool that prints
+    another number first needs preceded_by: `q2 (quarto 2) 2.0.55`."""
+    if preceded_by is not None:
+        _, found, output = output.partition(preceded_by)
+        if not found: return None
+    match = re.search(r"(?<![\w.])v?([0-9]+(?:\.[0-9]+)*)(?![\w.])", output)
+    return match and match.group(1)
 
 
 def check_tool(verify, env):
@@ -204,14 +242,13 @@ def check_tool(verify, env):
         return result
     if done.returncode:
         return {**result, "exitStatus": done.returncode}
-    if "atLeast" in verify:
-        # Version commands frequently name the program before the number and write to stderr (Java).
-        match = re.search(r"(?<![\w.])v?([0-9]+(?:\.[0-9]+)*)(?![\w.])", done.stdout + "\n" + done.stderr)
-        if match is None:
-            return result
-        found = match.group(1)
-        return {**result, "version": found, "atLeast": verify["atLeast"],
-                "verdict": "ok" if at_least(found, verify["atLeast"]) else "wrong version"}
+    if requirement(verify):
+        # Some version commands write to stderr (Java).
+        found = printed_version(done.stdout + "\n" + done.stderr, verify.get("precededBy"))
+        if found is None:
+            return {**result, "requires": requirement(verify)}
+        return {**result, "version": found, "requires": requirement(verify),
+                "verdict": "ok" if meets(verify, found) else "wrong version"}
     return {**result, "verdict": "ok"}
 
 
@@ -231,10 +268,11 @@ def verify_each(declarations, base):
 
 def valid_reading(result, verify):
     if not (isinstance(result, dict) and result.get("verdict") in ("ok", "missing", "off PATH", "unverified", "wrong version")
-            and all(isinstance(result[key], str) for key in ("path", "executable", "atLeast", "version",
+            and all(isinstance(result[key], str) for key in ("path", "executable", "requires", "version",
                                                              "failedModule", "remediation") if key in result)
             and ("imports" not in result or result["imports"] == verify.get("imports", []))
-            and ("version" not in result or "atLeast" in result)
+            and result.get("requires", requirement(verify)) == requirement(verify)
+            and ("version" not in result or "requires" in result)
             and ("exitStatus" not in result or type(result["exitStatus"]) is int)):
         return False
     if result["verdict"] in ("ok", "wrong version"):
@@ -242,11 +280,9 @@ def valid_reading(result, verify):
             return False
         if "imports" in verify and (result.get("imports") != verify["imports"] or "failedModule" in result):
             return False
-        if "atLeast" in verify:
-            found, wanted = result.get("version"), result.get("atLeast")
-            if not found or not VERSION.fullmatch(found) or wanted != verify["atLeast"]:
-                return False
-            if at_least(found, wanted) != (result["verdict"] == "ok"):
+        if requirement(verify):
+            found = result.get("version")
+            if not found or not VERSION.fullmatch(found) or meets(verify, found) != (result["verdict"] == "ok"):
                 return False
     return True
 
@@ -267,7 +303,9 @@ def lines(results):
         for name, result in tools.items():
             detail = result.get("path", result.get("executable", ""))
             if "version" in result:
-                detail += f" ({result['version']}, requires {result['atLeast']} or newer)"
+                detail += f" ({result['version']}, requires {result['requires']})"
+            elif "requires" in result and result["verdict"] == "unverified" and "exitStatus" not in result:
+                detail += f" (printed no version; requires {result['requires']})"
             if "imports" in result:
                 detail += " (imports " + ", ".join(result["imports"]) + ")"
             if "failedModule" in result:

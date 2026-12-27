@@ -97,6 +97,8 @@ def requirement_summary(settings):
     verify = settings.get("verify", {})
     if "atLeast" in verify:
         return f"version {verify['atLeast']} or newer"
+    if "version" in verify:
+        return f"version {verify['version']}"
     if "path" in verify:
         return "required path"
     if "python" in verify:
@@ -109,9 +111,21 @@ def overlaps(left, right):
     return left == right or left in right.parents or right in left.parents
 
 
+def one_version_meets(first, second):
+    """Whether some version of a tool can meet both verify's rules."""
+    numbers = lambda version: [int(part) for part in version.split(".")]
+    exact = [numbers(each["version"]) for each in (first, second) if "version" in each]
+    least = [numbers(each["atLeast"]) for each in (first, second) if "atLeast" in each]
+    if len(exact) == 2: return all(left == right for left, right in zip(*exact))
+    return not exact or not least or exact[0] >= least[0][:len(exact[0])]
+
+
 def conflicts(snapshot, step):
     """Why no approval lets this step run: another toolchain needs something else in the same place."""
     found = []
+    # Where a tool is looked for: its command, and the toolchain's own directories ahead of the login PATH.
+    place = lambda verify, item: ((verify.get("command") or [None])[0], item["declaration"].get("paths", []))
+    own = next((item for item in snapshot["requirements"] if item["selected"] and item["label"] == step["label"]), None)
     for item in snapshot["requirements"]:
         for name, other in item["declaration"]["tools"].items():
             if item["selected"] and (item["label"], name) == (step["label"], step["tool"]): continue
@@ -119,6 +133,10 @@ def conflicts(snapshot, step):
             if (step.get("provider") == other.get("provider") == "download" and overlaps(step["directory"], other["directory"])
                     and (step["sha256"].lower(), step["directory"]) != (other["sha256"].lower(), other["directory"])):
                 found.append(f"{owner} installs another download in {other['directory']}; use a directory of its own")
+            mine, theirs = step.get("verify", {}), other["verify"]
+            if (own and mine.get("command") and place(mine, own) == place(theirs, item) and not one_version_meets(mine, theirs)):
+                found.append(f"{owner} needs {requirement_summary(other)} of {theirs['command'][0]} in the same place, and this "
+                             f"one {requirement_summary(step)}; keep them apart with a download and `paths`")
     return found
 
 
