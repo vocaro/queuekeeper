@@ -111,6 +111,19 @@ def chosen_debug(cargo, words, environ):
     return None
 
 
+def passed_names(wanted, environ):
+    """The names of the variables in environ that android.cargo.pass passes on to the programs."""
+    return [name for name in environ if any(fnmatch.fnmatchcase(name, pattern) for pattern in wanted["pass"])]
+
+
+def caller_variables(config, environ):
+    """The variables set in environ that the programs get from the shell that starts the command
+    (plugins.CALLER_VARIABLES): the ones the project passes on, but for those it sets itself. RUST_* pass too, but
+    no test of the project's depends on one that it does not name."""
+    wanted = settings.cargo(config)
+    return sorted(set(passed_names(wanted, environ)) - wanted["environment"].keys())
+
+
 class Emulator:
     """The pool emulator that one Cargo command's programs run on: taken for the first of them, with the project's
     files copied to it, and released by close()."""
@@ -190,8 +203,7 @@ class Emulator:
     def environment(self, offered):
         """The variables a program gets on the emulator: of those its runner has here, Rust's own and the ones the
         project passes on, and then the ones the project sets."""
-        passed = {name: value for name, value in offered.items()
-                  if any(fnmatch.fnmatchcase(name, pattern) for pattern in self.wanted["pass"])}
+        passed = {name: offered[name] for name in passed_names(self.wanted, offered)}
         return {**{name: value for name, value in offered.items() if name.startswith("RUST_")},
                 **{name: self.passed(name, value) for name, value in passed.items()},
                 **{name: value.replace("{checkout}", self.checkout)

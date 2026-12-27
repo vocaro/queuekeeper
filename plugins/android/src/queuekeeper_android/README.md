@@ -207,8 +207,10 @@ qk android cargo build --release --target x86_64-linux-android
 - **The status** is Cargo's, or 3 (unmeasured) when there is no NDK, or when the emulator or adb failed and no
   program did. A program's status is the one the emulator's shell recorded. adb's own does not tell the two apart: it
   exits 255 when it loses the emulator during a run and 1 when the emulator is gone, which a program can do too.
-- **Admission.** Started by hand, it is admitted first, as `qk android emulator-tests` is. A lane that runs it cannot
-  be sandboxed.
+- **Admission.** Started by hand, it is admitted first, as `qk android emulator-tests` is, and may run on another Mac.
+  It stays on this one while your shell sets a variable that `pass` names, since a shell's variables do not go to
+  another Mac, and says which. To let it run on either, give a value that holds on both in the command:
+  `qk admit -- env NAME=VALUE qk android cargo test`. A lane that runs it cannot be sandboxed.
 
 A project says what it builds with and what its programs need:
 
@@ -229,7 +231,7 @@ A project says what it builds with and what its programs need:
 | `api` | The API level to build for. `--api` before Cargo's command changes it for one run | 24 |
 | `files` | Files and folders of the checkout to copy to the emulator | None are copied |
 | `environment` | Variables the programs always get. `{checkout}` is the copy of the checkout on the emulator | None |
-| `pass` | Variables the programs get from this Mac, by name or as `PREFIX_*`. One that holds the path of a file or folder has it copied, and names the copy | Only `RUST_*`, which always pass |
+| `pass` | Variables the programs get from the shell that starts the command, by name or as `PREFIX_*`. While one is set, a command started by hand stays on this Mac. One that holds the path of a file or folder has it copied, and names the copy | Only `RUST_*`, which always pass |
 
 A program starts in its package's folder in the copy of the checkout, as Cargo starts it on this Mac, so a test that
 opens `tests/fixtures/a.json` finds it there once `files` names it. A path compiled into the program, as

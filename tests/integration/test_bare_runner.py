@@ -280,6 +280,29 @@ class PlacedByLanes(Folder):
         self.assertEqual(argv[:2], ["admit", "--"])
         self.assertNotIn("stays here", said)
 
+    def test_a_variable_the_runner_reads_from_the_shell_keeps_it_here_and_the_line_names_it(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "labels": ["tex"]}}
+        reads = lambda config, environ: [name for name in environ if name.startswith("EXAMPLE_FONT")]
+        with patch.object(plugins, "CALLER_VARIABLES", {("unittest",): reads}), \
+                patch.dict(os.environ, {"EXAMPLE_FONTS": "/private/fonts"}):
+            argv, said = self.placed(lanes, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:5], ["admit", "--here", "--label", "tex", "--"])
+        self.assertIn("stays here: it reads EXAMPLE_FONTS from this shell", said)
+        self.assertIn("needs a Mac labeled `tex`", said)
+        self.assertNotIn("/private/fonts", said)
+
+    def test_it_keeps_a_runner_here_whose_lanes_cannot_be_told(self):
+        with patch.object(plugins, "CALLER_VARIABLES", {("unittest",): lambda config, environ: ["EXAMPLE_FONTS"]}), \
+                patch.object(cli.lane_coverage, "placement", side_effect=OSError("no git")):
+            argv, _ = self.placed({}, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:3], ["admit", "--here", "--"])
+
+    def test_a_variable_that_is_not_set_leaves_the_placement_as_it_was(self):
+        with patch.object(plugins, "CALLER_VARIABLES", {("unittest",): lambda config, environ: []}):
+            argv, said = self.placed({}, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:2], ["admit", "--"])
+        self.assertNotIn("stays here", said)
+
     def test_a_runner_whose_selection_is_not_read_leaves_the_placement_as_it_was(self):
         lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "here": "Quarto"}}
         argv, _ = self.placed(lanes, "unittest", "-k", "book")

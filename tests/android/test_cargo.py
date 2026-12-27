@@ -309,6 +309,14 @@ class SettingTests(unittest.TestCase):
     def test_it_is_admitted_when_started_by_hand(self):
         self.assertIn(("android", "cargo"), plugins.RUNNERS)
 
+    def test_the_variables_it_reads_from_the_shell_are_the_set_ones_that_pass_names(self):
+        reads = plugins.CALLER_VARIABLES["android", "cargo"]
+        config = self.parsed({"pass": ["A_*", "B"], "environment": {"A_REPOSITORY": "{checkout}"}})
+        shell = {"A_FONTS": "/fonts", "B": "", "A_REPOSITORY": "/here", "BC": "1", "RUST_LOG": "debug"}
+        self.assertEqual(reads(config, shell), ["A_FONTS", "B"])
+        self.assertEqual(reads(config, {"BC": "1", "RUST_LOG": "debug"}), [])
+        self.assertEqual(reads(self.parsed({}), shell), [])
+
 
 if __name__ == "__main__":
     unittest.main()
