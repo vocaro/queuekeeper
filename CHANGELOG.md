@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A request waiting behind queued exclusive work is now told which running work holds that exclusive work back, not only the exclusive work's name: `it waits behind exclusive work queued ahead of it: EXCLUSIVE, which needs every slot and waits for: HOLDER (since 12:56, end unknown: no lane history); HOLDER (since 13:40, usually done by 13:52); and 2 more`. It names at most three, the longest running first. The order in which work is admitted is unchanged (vocaro/queuekeeper#579).
 - `qk doctor`'s warnings about lanes that use a physical device, for a gate that takes one and for a device pass that would go to another Mac, now come with the mobile plugin, which the Apple and Android plugins load. A project that loads none of them no longer gets these warnings (vocaro/queuekeeper#686).
 - `qk farm vm setup` and `qk farm vm license` now come from the Mac desktop plugin that Queuekeeper itself holds. Nothing changes where it is installed, as in a checkout or with Homebrew; an install of the core alone no longer lists the two commands, which could not run there (vocaro/queuekeeper#686).
 - `qk doctor`'s `testLanes` now reads Swift tests, and the lanes that run them, only in a project that loads the Apple plugin. **A project with Swift tests and no Apple plugin should add it to its `queuekeeper.json`: without it those tests are no longer counted** (vocaro/queuekeeper#686).

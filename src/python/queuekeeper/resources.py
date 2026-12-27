@@ -904,6 +904,13 @@ PLACE_SECONDS = 180
 BACKFILL_MARGIN_SECONDS = 60
 BACKFILL_MARGIN_SHARE = 0.25
 BACKFILL_READ_SECONDS = 60
+# What a refusal behind queued exclusive work adds after that work's label, before the running work it waits for
+# (Admission._waited_for), which waiting_brief leaves out; the most holders it names; and why the end of one is
+# unknown, by the reason Admission._expected_free gives (vocaro/queuekeeper#579).
+EXCLUSIVE_WAITS_FOR = ", which needs every slot and waits for: "
+HOLDERS_NAMED = 3
+END_UNKNOWN = {"holderNoTimingLane": "no lane history", "holderTooLittleHistory": "too few passing runs of its lane here",
+               "holderPastEstimate": "past its usual time"}
 # All waiting requests, in the slot directory, changed only under its coordination lock.
 QUEUE = "exclusive-queue.json"
 # Seconds a caller waits for its place's keeper to end (Place.kept).
@@ -2062,6 +2069,35 @@ class Admission:
         if (now - admitted).total_seconds() > history["p90"]: return None, "holderPastEstimate"
         return admitted + timedelta(seconds=history["p90"]), None
 
+    def _waited_for(self, state):
+        """What a queued exclusive request waits for, for the refusal of a request behind it: the running work the guard
+        records, the longest running first, each with when it was admitted and when it is usually done or why that is
+        unknown (_expected_free), as local times. At most HOLDERS_NAMED are named, and only their lanes' histories are
+        read, since every waiting request asks at each attempt. Empty with none recorded. It decides nothing."""
+        now = datetime.now(timezone.utc)
+
+        def admitted(owner):
+            try: moment = datetime.fromisoformat(owner["admitted"])
+            except (KeyError, ValueError, TypeError): return None
+            return moment if moment.tzinfo is not None and moment <= now else None
+
+        def clock(moment):
+            moment = moment.astimezone()
+            return moment.strftime("%H:%M" if moment.date() == now.astimezone().date() else "%Y-%m-%d %H:%M")
+
+        # One whose admission time cannot be read comes last.
+        holders = sorted((owner for identity, owner in state["owners"].items() if identity not in self.stranded),
+                         key=lambda owner: admitted(owner) or datetime.max.replace(tzinfo=timezone.utc))
+        named = []
+        for owner in holders[:HOLDERS_NAMED]:
+            since, (end, why) = admitted(owner), self._expected_free(owner, now)
+            until = (f"usually done by {clock(end)}" if end is not None else
+                     f"end unknown: {END_UNKNOWN[why]}" if why in END_UNKNOWN else "end unknown")
+            named.append(f"{str(owner.get('label') or 'an unnamed owner')[:LABEL_LIMIT]} "
+                         f"(since {clock(since) if since is not None else 'an unknown time'}, {until})")
+        if len(holders) > HOLDERS_NAMED: named.append(f"and {len(holders) - HOLDERS_NAMED} more")
+        return EXCLUSIVE_WAITS_FOR + "; ".join(named) if named else ""
+
     def _backfill_refusal(self, state, label):
         """Why this one-slot request may not backfill a slot kept for the whole-host lane label queued ahead, or
         None, having set what it is admitted on (backfill). It may when its own usual time on this Mac, the p90 of its
@@ -2207,7 +2243,8 @@ class Admission:
                     self.refusal, self.waiting = "wholeHost", f"it waits behind a whole-host lane queued ahead of it: {ahead['label']}"
                 else:
                     self.blocker = "exclusiveAhead"
-                    self.refusal, self.waiting = "exclusive", f"it waits behind exclusive work queued ahead of it: {ahead['label']}"
+                    self.refusal, self.waiting = "exclusive", (f"it waits behind exclusive work queued ahead of it: {ahead['label']}"
+                                                               f"{self._waited_for(state)}")
                 return False
             # The model first, so that a request it refuses names the model's holder.
             if self.model:
@@ -2958,8 +2995,8 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, 
 def waiting_brief(reason):
     """The first of the reasons a request waits (a waiter's reason in admissions_now), without the parenthesis
     that ends it, for a list with no room for the whole: "No Mac has 4 slots free." of "No Mac has 4 slots free.;
-    and ...". Empty for none."""
-    first = re.split(r";\s+(?:and\s+)?", str(reason or ""))[0]
+    and ...". The running work that queued exclusive work waits for is left out too. Empty for none."""
+    first = re.split(r";\s+(?:and\s+)?", str(reason or "").partition(EXCLUSIVE_WAITS_FOR)[0])[0]
     return re.sub(r"\s*\([^()]*\)\s*$", "", first)
 
 

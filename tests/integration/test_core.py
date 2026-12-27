@@ -1976,6 +1976,76 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(exclusive.wait(timeout=stretched(30)), 0)
         self.assertFalse((directory / "exclusive-queue.json").exists())
 
+    def running_work(self, *owners):
+        """Guard entries for this process, which runs as itself: (label, seconds since admission, timing lane)."""
+        now, start = datetime.now(timezone.utc), resources.process_start(os.getpid())
+        guard = resources.guard_path(os.environ)
+        guard.parent.mkdir(parents=True, exist_ok=True)
+        admitted = [now - timedelta(seconds=ago) if ago is not None else None for _label, ago, _lane in owners]
+        resources.publish_guard(guard, {"vocaroEngineering": 1, "owners": {f"holder{index}": {
+            "pid": os.getpid(), "start": start, "label": label, "exclusive": False, "model": False,
+            **({"admitted": at.isoformat(timespec="seconds")} if at else {}),
+            **({"timingLane": {"project": "ExampleProject", "lane": lane}} if lane else {})}
+            for index, ((label, _ago, lane), at) in enumerate(zip(owners, admitted))}})
+        return admitted
+
+    def refused_behind(self, label):
+        """What a one-slot request behind the queued exclusive request label is told as it stops waiting."""
+        queue = self.queue(self.waiter(label))
+        before = queue.read_text()
+        with contextlib.redirect_stderr(StringIO()) as error, self.assertRaises(TimeoutError) as raised:
+            with resources.Admission("asked", timeout=0): self.fail("admitted ahead of exclusive work")
+        # Only the words name the running work: the request ahead keeps its place, and the refusal keeps its kind.
+        self.assertEqual(json.loads(queue.read_text()), json.loads(before))
+        wait = self.log_lines()[-1]["wait"]
+        self.assertEqual((wait["refusals"], wait["blockers"]), ({"exclusive": 1}, {"exclusiveAhead": 1}))
+        said, = re.findall(r"heavy: waiting \(\d+s\): (.*)\n", error.getvalue())
+        self.assertIn(f": {said}; waited ", str(raised.exception))
+        return said
+
+    def clock(self, moment):
+        moment, today = moment.astimezone(), datetime.now().astimezone().date()
+        return moment.strftime("%H:%M" if moment.date() == today else "%Y-%m-%d %H:%M")
+
+    def test_a_request_behind_queued_exclusive_work_is_told_which_running_work_that_work_waits_for(self):
+        """vocaro/queuekeeper#579: the refusal named the queued exclusive request alone, not the work holding the Mac."""
+        for at in range(30, 35): lane_timing.record("ExampleProject", "build", 1000, at=at)
+        ahead = "it waits behind exclusive work queued ahead of it: bench"
+        cases = [("its usual end", 60, "build", "usually done by {end}"),
+                 ("no timing lane", 60, None, "end unknown: no lane history"),
+                 ("too few runs", 60, "seldom", "end unknown: too few passing runs of its lane here"),
+                 ("past its usual time", 1200, "build", "end unknown: past its usual time"),
+                 ("admitted on another day", 2 * 86400, None, "end unknown: no lane history")]
+        for name, ago, lane, end in cases:
+            with self.subTest(name):
+                admitted, = self.running_work(("ExampleProject work", ago, lane))
+                end = end.format(end=self.clock(admitted + timedelta(seconds=1000)))
+                self.assertEqual(self.refused_behind("bench"), f"{ahead}, which needs every slot and waits for: "
+                                 f"ExampleProject work (since {self.clock(admitted)}, {end})")
+        with self.subTest("no readable admission time"):
+            self.running_work(("ExampleProject work", None, "build"))
+            self.assertEqual(self.refused_behind("bench"), f"{ahead}, which needs every slot and waits for: "
+                             "ExampleProject work (since an unknown time, end unknown)")
+        with self.subTest("no running admission recorded"):
+            self.running_work()
+            self.assertEqual(self.refused_behind("bench"), ahead)
+
+    def test_the_running_work_named_behind_queued_exclusive_work_is_bounded_and_the_longest_running_first(self):
+        found = self.running_work(("second", 300, None), ("fifth", 60, None), ("first", 400, None), ("no time", None, None),
+                                  ("x" * 500, 200, None))
+        said = self.refused_behind("bench")
+        named = [f"{label} (since {self.clock(at)}, end unknown: no lane history)"
+                 for label, at in [("first", found[2]), ("second", found[0]), ("x" * resources.LABEL_LIMIT, found[4])]]
+        self.assertEqual(said.partition(" and waits for: ")[2], "; ".join([*named, "and 2 more"]))
+
+    def test_the_running_work_named_behind_queued_exclusive_work_reads_each_lane_s_history_once_a_minute(self):
+        self.running_work(("one", 60, "build"), ("two", 60, "build"))
+        self.queue(self.waiter("bench"))
+        request = resources.Admission("asked", timeout=0)
+        with patch.object(lane_timing, "holder_baseline", return_value={"p90": 600}) as read:
+            for _ in range(5): self.assertFalse(request._attempt())
+        self.assertEqual(read.call_count, 1)
+
     def test_an_exclusive_request_that_ended_or_changed_identity_does_not_hold_heavy_work(self):
         queue = resources.slot_directory() / "exclusive-queue.json"
         self.hold(0)

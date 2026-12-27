@@ -3383,7 +3383,9 @@ model lock is still needed.
 
 - **Arrival order holds across kinds.** An older one-slot request runs before a later whole-host
   or exclusive one; one-slot requests share slots with each other.
-- **An older exclusive request** holds every later request back while the slots drain.
+- **An older exclusive request** holds every later request back while the slots drain. The refusal
+  names the running work it waits for (`Admission._waited_for`), with the estimates backfill uses.
+  They are only for the message and change no order.
 - **An older whole-host request** keeps every slot from later work, and takes none until all are
   free; later one-slot work may backfill one when it is expected to end first (rule 6). An older wide
   request keeps the guaranteed slots only.

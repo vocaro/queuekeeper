@@ -508,6 +508,11 @@ class Panels(Fixture):
         # The page's script decides nothing: how each Mac and device stands and every word it draws are in the answer.
         self.assertEqual((resources.waiting_brief("no Mac has 4 slots free (limit 4); and the CPU is busy"), resources.waiting_brief(None)),
                          ("no Mac has 4 slots free", ""))
+        # The running work that queued exclusive work waits for is left to the whole reason (vocaro/queuekeeper#579).
+        self.assertEqual(resources.waiting_brief(
+            "it waits behind exclusive work queued ahead of it: bench, which needs every slot and waits for: build "
+            "(since 12:56, end unknown: no lane history); check (since 13:40, usually done by 13:52)"),
+            "it waits behind exclusive work queued ahead of it: bench")
         self.assertEqual([resources.admission_kind(found) for found in ({"kind": "ordinary"}, {"exclusive": True}, {"wholeHost": True}, {})],
                          ["ordinary", "exclusive", "wholeHost", None])
         busy = host_health.condition({"cpuBusy": 90, "busyLimit": 85, "load": 12.08, "memory": 2,

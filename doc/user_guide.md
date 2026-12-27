@@ -3577,7 +3577,18 @@ reach 100%, so it stays below that test limit.
 
 A wait is expected. A waiting request prints `heavy: waiting (Ns): REASON` when it starts and every
 five minutes after, naming the limit that refused it, the limit's value and where it was set, and
-the request it waits behind. The reasons are:
+the request it waits behind. Behind queued exclusive work it also names the running work that the
+exclusive work waits for, the longest running first, with when each was admitted and when it is
+usually done:
+
+```text
+it waits behind exclusive work queued ahead of it: ExampleApp bench, which needs every slot and waits for: make docs (since 12:56, end unknown: no lane history); ExampleLibrary check (since 13:40, usually done by 13:52)
+```
+
+Times are the Mac's local time. "Usually done by" is the admission time plus the p90 of the lane's
+passing runs on that Mac. The end is unknown for work with no lane history, such as
+`qk admit -- COMMAND`, for a lane with too few passing runs there, and for one past its usual time.
+At most three are named, then "and N more". The reasons are:
 
 | Kind | Waiting for |
 |---|---|
