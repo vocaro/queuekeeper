@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
-from queuekeeper import cli, lane_results, lane_timing, merge_queue, parallel, processes, resources
+from queuekeeper import cli, lane_results, lane_timing, merge_queue, parallel, plugin_approval, processes, resources
 from queuekeeper.parallel import SPLITS
 import host_isolation
 from host_isolation import stretched
@@ -1016,6 +1016,7 @@ class PluginCopyTests(unittest.TestCase):
         self.git(self.main, "add", "-A")
         self.git(self.main, "commit", "-q", "-m", "First")
         self.git(self.main, "worktree", "add", "-q", "-b", "work", str(self.linked))
+        plugin_approval.Approvals(self.main).keep([("kit.hooks", "src/python")], True)
         # The worktree's change: a module its package and its tests have and the main checkout's do not.
         (self.linked / "src/python/kit/__init__.py").write_text("WHERE = 'linked'\n")
         (self.linked / "src/python/kit/fresh.py").write_text("VALUE = 'fresh'\n")

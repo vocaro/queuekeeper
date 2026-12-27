@@ -379,5 +379,6 @@ def register():
     """Add the command to the core."""
     # The batch run is heavy work, so one started outside an admission is admitted first (cli.bare_runner).
     plugins.RUNNERS.add(("unity", "test"))
+    plugins.WORK.update({("unity", action) for action in ("open", "closed", "ready", "run")})
     plugins.COMMAND_HEADINGS.update({"unity": command_list.TEST})
     plugins.COMMANDS["unity"] = ("test a Unity project, and open or close its editor", main)

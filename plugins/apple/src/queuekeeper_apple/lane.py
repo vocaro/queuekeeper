@@ -70,6 +70,7 @@ def register():
     # An older core recognizes a simulator in a command's words itself.
     if kept_here is not None and simulator_commands.kept_here not in kept_here:
         kept_here.append(simulator_commands.kept_here)
+    plugins.WORK.update({("apple", "app", action) for action in ("run", "build", "keep")})
     # The runners run tests themselves, so one started outside an admission is admitted first (cli.bare_runner).
     plugins.add_group("apple", "test, run and keep the project's Apple app, and hold its simulators", command_list.TEST, {
         "simulator-tests": ("run a scheme's tests on several simulators at once", matrix.main),

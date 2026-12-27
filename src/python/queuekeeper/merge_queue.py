@@ -66,7 +66,7 @@ from . import budgets, disk, plugins, farm, host_health, lane_results, landing_e
 from . import failure_evidence, failure_trace
 from .failure_evidence import Evidence
 from . import function_map, isolated_execution, isolation, isolation_receipts, lane_width
-from . import packaged, postflight
+from . import packaged, plugin_approval, postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_links, worktree_ownership
 from .queue_order import put_first, round_order
@@ -5946,7 +5946,8 @@ class Worker:
         command = toolkit_command(self.checkout, ["--version"], self.toolkit_root())
         try:
             status_ = processes.run(command, cwd=self.checkout, log_path=log.with_name(f"{log.stem}-start.log"),
-                                    timeout=START_LIMIT, env={**self.environment, pins.VARIABLE: pins.encoded(made)})
+                                    timeout=START_LIMIT, env={**self.environment, pins.VARIABLE: pins.encoded(made),
+                                                               **plugin_approval.for_work(self.checkout)})
         except (OSError, processes.TimedOut): return None
         return True if status_ == 0 else False if status_ == lane_results.TOOL_NOT_STARTED else None
 
@@ -7261,12 +7262,14 @@ class Worker:
         """Whether Queuekeeper starts in this checkout as it is now, on this Mac: True when the command every lane
         begins with, the project's launcher or the toolkit's qk, loads the project's plugins and exits 0, False
         when it exits TOOL_NOT_STARTED, and None when it says neither, as one that did not end within START_LIMIT.
-        It runs no lane and waits for no admission: `--version` is read once the plugins have loaded (cli.main).
+        It runs no lane and waits for no admission: `--version` is read once the plugins have loaded (cli.main), the
+        project's own among them, since the lane it stands for loads them (plugin_approval.for_work).
         What it printed is kept beside log."""
         command = toolkit_command(self.checkout, ["--version"], self.toolkit_root())
         try:
             status_ = processes.run(command, cwd=self.checkout, log_path=log.with_name(f"{log.stem}-start.log"),
-                                    timeout=START_LIMIT, env=self.run_environment())
+                                    timeout=START_LIMIT,
+                                    env={**self.run_environment(), **plugin_approval.for_work(self.checkout)})
         except (pins.FetchUnavailable, OSError, processes.TimedOut): return None
         except pins.Unpinned: return False
         return True if status_ == 0 else False if status_ == lane_results.TOOL_NOT_STARTED else None

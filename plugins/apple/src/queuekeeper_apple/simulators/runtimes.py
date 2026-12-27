@@ -18,7 +18,7 @@ import re
 import shlex
 import subprocess
 
-from queuekeeper import offload_host, processes, remote
+from queuekeeper import offload_host, plugins, processes, remote
 from . import runtime_host
 
 # How messages name this Mac beside another Mac.
@@ -219,6 +219,10 @@ def match_runtimes(host, check):
     download that would leave less than RUNTIME_MARGIN free where it lands is refused before it
     starts. Then each Mac's runtimes are listed again, and what still differs is named. With
     check, say what it would do and change nothing."""
+    if plugins.LEFT_OUT and not check:
+        print(f"runtimes: {', '.join(plugins.LEFT_OUT)}, which may pin a runtime, is not approved to load, so nothing "
+              "changes: run `qk plugins allow` in the project if you trust it, then this again", flush=True)
+        return 1
     developer = remote.developer_directory()
     if developer is None:
         print("runtimes: this Mac has no Xcode selected, so there are no runtimes to compare", flush=True)

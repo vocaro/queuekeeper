@@ -16,7 +16,7 @@ import subprocess
 import zipfile
 from xml.parsers.expat import ExpatError
 
-from queuekeeper import disk, farm
+from queuekeeper import disk, farm, plugins
 from queuekeeper.config import TOOLKIT_ROOT
 from queuekeeper.disk import (
     CANDIDATE,
@@ -474,7 +474,13 @@ def simulators_running(host):
 
 
 def runtimes(host):
-    """Each runtime image, none of them a candidate while simulators run (simulators_running)."""
+    """Each runtime image, none of them a candidate while simulators run (simulators_running), nor while a plugin that
+    may pin one is left out (plugins.LEFT_OUT)."""
+    if plugins.LEFT_OUT:
+        why = (f"; but {', '.join(plugins.LEFT_OUT)}, which may pin it, is not approved to load, so every runtime stays: "
+               "run `qk plugins allow` in the project if you trust it")
+        return [Item(item.category, item.path, KEPT, item.reason + why, item.size, None, item.idle)
+                if item.status == CANDIDATE else item for item in listed_runtimes(host)]
     busy = None if host.runtimes is None or host.simulators is None else simulators_running(host)
     def waits(item):
         if not busy or item.status != CANDIDATE: return item
