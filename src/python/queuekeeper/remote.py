@@ -3463,20 +3463,20 @@ def main(root, config, args):
     if args.operation == "setup":
         named = getattr(args, "toolchain", None)
         revision = getattr(args, "rev", None)
-        declared = config.get("toolchains") and not (args.formulae or args.imports or args.runtimes)
+        declared = config.get("toolchains") and not (args.formulae or args.imports)
         json_output = getattr(args, "json", False)
         if getattr(args, "plan", False):
-            if args.check or args.formulae or args.imports or args.runtimes:
-                raise ValueError("--plan only reviews declared toolchains; omit --check, formulae, --import and --runtimes")
+            if args.check or args.formulae or args.imports:
+                raise ValueError("--plan only reviews declared toolchains; omit --check, formulae and --import")
             return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
         if named or revision or declared or json_output:
-            if args.formulae or args.imports or args.runtimes:
-                raise ValueError("Declared toolchain setup cannot be combined with formulae, --import or --runtimes")
+            if args.formulae or args.imports:
+                raise ValueError("Declared toolchain setup cannot be combined with formulae or --import")
             if args.check:
                 return check_declared_toolchains(root, host, named, revision, json_output=json_output)
             from . import toolchain_install
             return toolchain_install.install(root, host, named, revision, json_output=json_output)
-        return setup(host, args.formulae, args.imports or [], args.check, args.runtimes, root=root)
+        return setup(host, args.formulae, args.imports or [], args.check, root=root)
     if args.operation == "foreground": return foreground_report(host, args.capture_runner)
     if args.operation in ("run", "admit") and args.device:
         # Devices the owner declared go to a Mac that reaches them by a declared way: the one asked for, when it does,
@@ -3497,7 +3497,7 @@ def main(root, config, args):
         if args.expect is not None and args.expect < 1: raise ValueError("--expect needs at least 1 test")
         if args.serial and "parallel" not in lane:
             raise ValueError(f"--serial runs a lane group, and {args.lane} is not one")
-        extra = args.passed or []
+        extra = [*plugins.lane_arguments(args), *(args.passed or [])]
         # Another Mac runs a group's lanes in turn under its own admission, as `qk run --serial` does here.
         work = ["run", "--here", *(["--serial"] if args.serial else []),
                 *(["--expect", str(args.expect)] if args.expect else []), args.lane, *(["--", *extra] if extra else [])]
@@ -4040,22 +4040,13 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
     return 0 if ready else 1
 
 
-def setup(host, named, modules, check, runtimes=False, root=None):
+def setup(host, named, modules, check, root=None):
     """Install what the gates use on another Mac, then check it as `qk remote` will see it.
     With check, also report installed versions of named formulae on both Macs and warn on differences.
-    With runtimes, give the Macs the same simulator runtimes instead, through the first
-    plugin in plugins.REMOTE_SETUP_RUNTIMES, or refuse when none provides it. With root, it also checks that
+    With root, it also checks that
     another Mac has its own checkout of each folder beside the project that its plugins load from, and names
     the clone that makes one it lacks, which it
     leaves to the owner (vocaro/queuekeeper#117)."""
-    if runtimes:
-        if named or modules:
-            raise ValueError("--runtimes evens out only the simulator runtimes; name formulae and "
-                             "--import modules in a setup of their own")
-        if not plugins.REMOTE_SETUP_RUNTIMES:
-            raise ValueError("--runtimes evens out the simulator runtimes, which a platform plugin such as the Apple "
-                             "plugin does, and no plugin loaded here provides it")
-        return plugins.REMOTE_SETUP_RUNTIMES[0](host, check)
     for name in named:
         if not FORMULA.match(name): raise ValueError(f"Not a Homebrew formula name: {name}")
     for name in modules:

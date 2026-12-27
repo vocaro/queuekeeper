@@ -76,6 +76,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/providers.py` | The toolkit's own environment providers: each lane kind's provider, and how its code is found and started ([trusted providers](#trusted-providers)) |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
+| `src/python/queuekeeper/parameters.py` | How [the options and operations plugins add](#adding-options-to-a-core-command) join the core's commands, and what a refusal says of a plugin that is not loaded |
 | `src/python/queuekeeper/copies.py`, `packaged.py` | The copy the installed `qk` runs from, and the commit that a release installed by Homebrew is kept as ([the copy `qk` runs](#the-copy-qk-runs), [a release from a package manager](#a-release-from-a-package-manager)) |
 | `src/python/queuekeeper/lane_record.py`, `lane_results.py` | What a lane's run reports: the record a test runner writes, and the counts read from it or from the log ([the lane-result record](#the-lane-result-record)) |
 | `src/python/queuekeeper/node_test_reporter.mjs` | The reporter that writes that record for Node's test runner |
@@ -653,6 +654,60 @@ plugin: a project does not list it, and it imports nothing from Queuekeeper. It 
 project's launcher, or for a project without one its own Queuekeeper's command with `--project`,
 with `--json` for each tool, so the commands stay the authority for every
 result, and it implements the stdio protocol with the standard library.
+
+### Adding options to a core command
+
+A parameter of `qk` belongs to a plugin when, without the plugin, it would be refused or do nothing. The plugin defines
+it, describes it and acts on it, so `qk` lists and takes it only while the plugin is loaded. A parameter stays in the
+core when it is the one-run form of something the core does with no plugin, as `qk run --unlocked-screen` is of the
+lane key `unlockedScreen`.
+
+**Options.** Subclass `plugins.Options`, name the `command` they join, and register an instance in the plugin's
+`register` with `plugins.add_options`:
+
+```python
+class Colour(plugins.Options):
+    command = ("run",)              # or ("remote", "admit") for an operation of a grouped command
+
+    def add(self, parser):
+        parser.add_argument("--colour", metavar="NAME", help="paint the lane's report")
+
+    def lane_arguments(self, args):
+        return ["--colour", args.colour] if args.colour else []
+```
+
+The core asks what the options mean, and never reads one by name:
+
+| Method | What it gives the core |
+|---|---|
+| `answer(root, config, args)` | The exit status of what the options do in place of the command, or `None` to go on |
+| `lane_arguments(args)` | Words put before the caller's own arguments to the lane that runs |
+| `work(args, work)` | What the run needs of its Mac, set on a `plugins.Work`: the foreground, devices, commits |
+| `forwarded(args)` | The words that ask the same of the `qk admit` this command starts on another Mac, or tells the caller to run |
+
+Each method raises `ValueError` for a combination it refuses. `usage` replaces how the command's usage line shows the
+options. Every option begins with `--` and is optional; a plugin adds no positional argument.
+
+**Operations.** `plugins.add_operation("remote", "NAME", HELP, ADD_ARGUMENTS, EXECUTE)` adds `qk remote
+NAME`. `EXECUTE(root, args, config)` returns the exit status. A command of a plugin's own uses `COMMANDS`,
+`PARSED_COMMANDS` or `add_group` instead, and a reading of a Mac uses `HOST_READS`.
+
+**Conflicts stop the command.** Two plugins that add one option or operation to a command are refused with both names,
+and so is one that the core has, or would read as the beginning of its own (`--iso` for `--isolation`). The command
+exits 70, as for a plugin that does not load. A visibility feature's conflict is said, and its option left out.
+`plugins.CLOSED_COMMANDS` lists the commands that take no options from plugins: they read their own arguments.
+
+**Commands read before plugins load.** `run`, `remote run`, `preflight`, `pre-push`, `land` and `queue` decide what needs
+[isolation](#lane-isolation) before any project code runs, and a plugin is project code. So they are read twice. The
+first reading has the core's options alone. When it leaves an option unread, the option's value could be the word that
+looks like the lane, so `parameters.refuse_unread` takes each word that could name a lane or commit to name one, and
+refuses with exit 2 if any of them may need isolation. Otherwise the plugins load, and the whole parser reads the words
+again. A plugin's option therefore never runs with an isolated lane. `--help` runs nothing, so it loads the plugins first,
+and shows the core's options when one fails.
+
+**A plugin that is not loaded.** An option or operation no loaded plugin takes is refused with exit 2. Only then does
+`parameters.inventory` load every plugin that comes with Queuekeeper in a process of its own, so that the refusal names
+the plugin and how to switch it on. The core keeps no list of plugins' parameters.
 
 ### Adding a configuration key
 
@@ -3110,13 +3165,13 @@ UUID where a simulator goes: a destination's `id=`, a word after `simctl`, or `-
 argument (`queuekeeper_apple/simulators/commands.py`). Without the plugin, a UUID keeps no
 command here.
 
-`qk remote setup --runtimes` asks the first function in `plugins.REMOTE_SETUP_RUNTIMES`. The Apple
-plugin registers its plan and its order there (`queuekeeper_apple/simulators/runtimes.py`): which
+The Apple plugin adds `qk remote setup --runtimes` ([options of a core command](#adding-options-to-a-core-command)),
+which runs its plan and its order (`queuekeeper_apple/simulators/runtimes.py`): which
 runtime each Mac lacks, and whether it is deleted, copied as its disk image or downloaded by its
 build. `qk doctor` runs the same plan when the runtimes differ. The Apple plugin runs the
 planned Xcode download on the target Mac, and holds the staging folders, the lock and the builds to keep.
 Core `remote.py` provides the SSH transport it uses for the download, the plugin's host program and image files.
-Without the plugin, the core refuses `--runtimes`.
+Without the plugin, `qk` has no `--runtimes`.
 
 `qk doctor` asks each function in `plugins.HOST_INVENTORY_READS` to add its platform's inventory to the
 report's `local` and `remote` records before `HOST_INVENTORY_CHECKS` compare them. The Apple plugin adds the default
@@ -3180,8 +3235,9 @@ the Apple plugin on the sending Mac come from the same revision:
   words the older caller reads, and does not run it as a plan (`offload_host.MOVED_REQUESTS`).
   An older plugin's doctor also calls `remote.match_runtimes`, which the core no longer has.
 - A newer plugin with an older core works. The plugin uses the older core's own image functions
-  when the core has no `remote.send_file` (`simulators.runtimes.older_core`). A core with no
-  `REMOTE_SETUP_RUNTIMES` keeps its own plan for `--runtimes`.
+  when the core has no `remote.send_file` (`simulators.runtimes.older_core`).
+- A core and a plugin on either side of [the options hook](#adding-options-to-a-core-command) do not load
+  together: a plugin that calls `plugins.add_options` stops with exit 70 on a core without it. Upgrade both.
 
 `tests/apple/test_simulator_runtimes.py`'s `MixedVersionTests` cover both directions.
 

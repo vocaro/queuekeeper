@@ -61,6 +61,7 @@
     "queuekeeper.merge_queue",
     "queuekeeper.offload_host",
     "queuekeeper.parallel",
+    "queuekeeper.parameters",
     "queuekeeper.pins",
     "queuekeeper.place_holder",
     "queuekeeper.plugins",

@@ -354,10 +354,6 @@ def register():
     # An older core compares the Apple inventory directly.
     if inventory_checks is not None and compare_toolchains not in inventory_checks:
         inventory_checks.append(compare_toolchains)
-    setup_runtimes = getattr(plugins, "REMOTE_SETUP_RUNTIMES", None)
-    # An older core evens out the runtimes for `qk remote setup --runtimes` itself.
-    if setup_runtimes is not None and simulator_runtimes.match_runtimes not in setup_runtimes:
-        setup_runtimes.append(simulator_runtimes.match_runtimes)
     if fix_hosts not in plugins.HOST_FIXES: plugins.HOST_FIXES.append(fix_hosts)
     if simulator_warnings not in plugins.DOCTOR: plugins.DOCTOR.append(simulator_warnings)
     plugins.DOCTOR_WITHOUT_REPAIRS[simulator_warnings] = simulator_warnings

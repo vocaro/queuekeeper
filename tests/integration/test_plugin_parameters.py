@@ -1,0 +1,72 @@
+"""The parameters the shipped plugins add, through the command a project runs: with the plugin listed, left out, failing to load
+and clashing with another."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import host_isolation
+from queuekeeper.checkout import source_paths
+
+USES = ("queuekeeper_apple", "queuekeeper_mobile")
+COMMAND = "import sys; from queuekeeper import cli; sys.exit(cli.main(sys.argv[1:]))"
+# (the command, a parameter of it, the plugin that adds it)
+MOVED = ((("run",), "--erase", "queuekeeper_apple"), (("run",), "--repeat", "queuekeeper_mobile"), (("remote", "setup"), "--runtimes", "queuekeeper_apple"))
+
+
+class ParameterTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def qk(self, plugins, *words, lanes=None):
+        (self.base / "queuekeeper.json").write_text(json.dumps(
+            {"schemaVersion": 1, "name": "one", "plugins": plugins, "lanes": lanes or {}}))
+        return subprocess.run([sys.executable, "-c", COMMAND, "--project", str(self.base), *words], cwd=self.base,
+                              env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, source_paths()))},
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=host_isolation.stretched(120))
+
+    def plugin(self, name, body):
+        (self.base / "hooks").mkdir(exist_ok=True)
+        (self.base / f"hooks/{name}.py").write_text(body)
+        return {"module": name, "path": "hooks"}
+
+    def test_a_parameter_is_listed_with_its_plugin_and_neither_listed_nor_taken_without_it(self):
+        for command, name, owner in MOVED:
+            with self.subTest(command=command, name=name):
+                listed = self.qk([owner], *command, "--help")
+                self.assertEqual(listed.returncode, 0, listed.stderr)
+                self.assertIn(name, listed.stdout)
+                self.assertIn(f"options of the {owner} plugin", listed.stdout)
+                without = self.qk([], *command, "--help")
+                self.assertEqual(without.returncode, 0, without.stderr)
+                self.assertNotIn(name, without.stdout)
+                refused = self.qk([], *command, f"{name}=1", *(["unit"] if command[-1] == "run" else []),
+                                  lanes={"unit": {"command": ["true"]}})
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertIn(f"{name} is an option of qk {' '.join(command)} that the {owner} plugin adds", refused.stderr)
+                self.assertIn(f"list {owner}", refused.stderr)
+
+    def test_a_plugin_that_fails_to_load_stops_the_command_and_leaves_help_without_its_options(self):
+        broken = self.plugin("broken_paint", "raise RuntimeError('no paint')\n")
+        lanes = {"unit": {"command": ["true"]}}
+        done = self.qk([broken], "run", "--colour", "red", "unit", lanes=lanes)
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("no paint", done.stderr)
+        done = self.qk([broken], "run", "--help", lanes=lanes)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("--colour", done.stdout)
+
+    def test_two_plugins_that_claim_one_option_stop_the_command_and_are_named(self):
+        body = ("from queuekeeper import plugins\nclass Colour(plugins.Options):\n    command = ('run',)\n"
+                "    def add(self, parser): parser.add_argument('--colour')\ndef register(): plugins.add_options(Colour())\n")
+        both = [self.plugin(name, body) for name in ("first_paint", "second_paint")]
+        done = self.qk(both, "run", "unit", lanes={"unit": {"command": ["true"]}})
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("second_paint adds --colour to qk run, which first_paint already does", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

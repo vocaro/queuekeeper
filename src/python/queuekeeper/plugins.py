@@ -4,6 +4,7 @@ The core never imports a plugin. Each name here is a hook point: a plugin's `reg
 `load` imports the plugins it is given and calls each one's `register`."""
 import argparse
 import contextlib
+from dataclasses import dataclass
 import importlib
 import inspect
 from pathlib import Path
@@ -276,10 +277,6 @@ REMOTE_ENVIRONMENT = []
 # Each () -> (prefix, shell line, report): a probe sent in the remote setup login shell. report receives the
 # text after prefix and returns (line to print, passed).
 REMOTE_SETUP_CHECKS = []
-# Each (host, check) -> the exit status of `qk remote setup --runtimes`, which gives this Mac and host the same
-# simulator runtimes, or with check says what it would do; the first registered answers, and with none the core
-# refuses --runtimes (remote.setup). The Apple plugin evens out the runtimes of the Xcode this Mac selects.
-REMOTE_SETUP_RUNTIMES = []
 # Each (results): prints what a lane kept in its results folder.
 REPORT_RESULTS = []
 # Each (command) -> why another Mac cannot run an admitted command as it runs here because its words name something
@@ -643,6 +640,148 @@ PARSED_COMMANDS = {}
 HOST_READS = {}
 # Each (root, config, head, log, environment): called by the queue's worker after a gated landing.
 AFTER_LANDING = []
+
+
+@dataclass
+class Work:
+    """What the options plugins add to a command ask of the Mac that runs its lane or command (Options.work), in the
+    core's own terms. A run that no plugin's option describes asks for nothing here."""
+    # It takes the screen, keyboard and focus of the Mac it runs on (Foreground). apps names the apps under test, and
+    # hold_reason says why it may hold them for over an hour.
+    foreground: bool = False
+    apps: tuple = ()
+    hold_reason: str | None = None
+    # The devices it uses, by key, whose reservations go with it to another Mac (Devices.lease), the session that holds
+    # them, and the commit hashes among the command's words, which name no device.
+    devices: tuple = ()
+    device_owner: str | None = None
+    commits: frozenset = frozenset()
+
+
+class Options:
+    """The options a plugin adds to one of the core's commands, registered with add_options. The core adds them to the
+    command's parser while the plugin is loaded, lists them in its help under the plugin's name, and asks the methods
+    below what they mean. It never reads one by name."""
+
+    # The words that name the command: ("run",), or ("remote", "admit") for an operation of a grouped command.
+    command = ()
+    # The options as the command's usage line shows them; by default, each on its own in brackets.
+    usage = None
+
+    def add(self, parser):
+        """Add the options to parser with add_argument, or in an add_mutually_exclusive_group. Each begins with -- and is
+        optional: a plugin adds no positional argument to a core command."""
+
+    def answer(self, root, config, args):
+        """The command's exit status when the options ask for something done in place of it, or None to go on."""
+        return None
+
+    def lane_arguments(self, args):
+        """The words put before the caller's own arguments to the lane that the command runs."""
+        return []
+
+    def work(self, args, work):
+        """Say in work, a Work, what the options ask of the Mac that runs the command."""
+
+    def forwarded(self, args):
+        """The words that ask the same of a `qk admit` that the core starts for this command: on another Mac, for
+        `qk remote admit`, or in the command it tells the caller to run again."""
+        return []
+
+
+@dataclass(frozen=True)
+class Operation:
+    """An operation a plugin adds under one of the core's grouped commands (add_operation)."""
+    owner: str
+    help: str
+    add_arguments: object
+    execute: object
+    reads_config: bool
+
+
+# command -> [Options]: what add_options registered, in order.
+COMMAND_OPTIONS = {}
+# (command, name) -> Operation: what add_operation registered.
+OPERATIONS = {}
+# The commands no plugin can add an option to: each reads its own arguments, not the core's parser, and the queue's
+# worker starts before the commits that say whether isolation is needed are known.
+CLOSED_COMMANDS = frozenset({("admissions",), ("agents",), ("checkpoint-hold",), ("farm",), ("features",), ("help",), ("hook",),
+                             ("launcher-patch",), ("pr",), ("progress",), ("queue", "run"), ("timing",), ("unittest",)})
+
+
+def owner_of(options):
+    """The plugin whose options these are, by its package's name."""
+    return type(options).__module__.partition(".")[0]
+
+
+def option_actions(options):
+    """The argparse actions options adds, from a parser of their own."""
+    parser = argparse.ArgumentParser(add_help=False)
+    options.add(parser)
+    return list(parser._actions)
+
+
+def add_options(options):
+    """Add a plugin's Options to the core command options.command names, for as long as the plugin is loaded. The same
+    plugin registering them again changes nothing. A name that another plugin already added to the command is refused,
+    naming both, and so is one the core itself uses, once its parser is there (parameters.attach)."""
+    said, owner = f"qk {' '.join(options.command)}", owner_of(options)
+    held = COMMAND_OPTIONS.get(options.command, [])
+    if any(type(other) is type(options) for other in held): return
+    if options.command in CLOSED_COMMANDS or options.command[:1] in CLOSED_COMMANDS:
+        raise ValueError(f"{owner} adds options to {said}, which reads its own arguments and takes none from a plugin")
+    taken = {name: owner_of(other) for other in held for action in option_actions(other)
+             for name in (*action.option_strings, action.dest)}
+    for action in option_actions(options):
+        if not action.option_strings or action.required or any(not name.startswith("--") for name in action.option_strings):
+            raise ValueError(f"{owner} adds {'/'.join(action.option_strings) or action.dest} to {said}: a plugin adds only "
+                             "optional arguments that begin with --")
+        for name in (*action.option_strings, action.dest):
+            if name in taken:
+                raise ValueError(f"{owner} adds {action.option_strings[0]} to {said}, which {taken[name]} already does: "
+                                 "a project can load only one of the two")
+    COMMAND_OPTIONS.setdefault(options.command, []).append(options)
+
+
+def add_operation(command, name, help, add_arguments, execute, *, reads_config=True):
+    """Add the operation `qk COMMAND NAME` to a core command that groups several, such as ("remote", "foreground").
+    add_arguments(parser) defines its arguments and execute(root, args, config) runs it and returns its exit status;
+    config is None for one that says reads_config=False, which needs no project. `qk host` has HOST_READS as well, whose
+    entries read a Mac's state and nothing else."""
+    owner, held = execute.__module__.partition(".")[0], OPERATIONS.get((command, name))
+    if held is not None and held.owner != owner:
+        raise ValueError(f"{owner} adds the operation qk {command} {name}, which {held.owner} already does: a project can "
+                         "load only one of the two")
+    OPERATIONS[command, name] = Operation(owner, help, add_arguments, execute, reads_config)
+
+
+def options_of(args):
+    """The Options plugins added to the command args were read for."""
+    action = getattr(args, "action", None)
+    return [*COMMAND_OPTIONS.get((action,), ()), *COMMAND_OPTIONS.get((action, getattr(args, "operation", None)), ())]
+
+
+def answer(root, config, args):
+    """The first exit status a plugin's options answer the command with, or None."""
+    for options in options_of(args):
+        status = options.answer(root, config, args)
+        if status is not None: return status
+    return None
+
+
+def lane_arguments(args):
+    return [word for options in options_of(args) for word in options.lane_arguments(args)]
+
+
+def asked(args):
+    """What every plugin's options ask of the Mac that runs the command args were read for: a Work."""
+    work = Work()
+    for options in options_of(args): options.work(args, work)
+    return work
+
+
+def forwarded(args):
+    return [word for options in options_of(args) for word in options.forwarded(args)]
 
 
 def add_group(name, line, heading, actions, runners=()):

@@ -156,16 +156,6 @@ class SharedHookTests(unittest.TestCase):
         with patch.object(plugins, "COMMAND_KEPT_HERE", []):
             self.assertIsNone(plugins.kept_here(command))
 
-    def test_the_first_plugin_that_evens_out_runtimes_answers_remote_setup_runtimes(self):
-        calls = []
-        first = lambda host, check: calls.append(("first", host, check)) or 3
-        with patch.object(plugins, "REMOTE_SETUP_RUNTIMES", [first, lambda host, check: calls.append("later")]):
-            self.assertEqual(remote.setup("fake", [], [], False, runtimes=True), 3)
-            # Formulae or modules alongside are refused before any plugin is asked.
-            with self.assertRaisesRegex(ValueError, "evens out only the simulator runtimes"):
-                remote.setup("fake", ["numpy"], [], False, runtimes=True)
-        self.assertEqual(calls, [("first", "fake", False)])
-
     def test_the_first_location_a_plugin_selects_is_the_one_a_dispatch_passes_on(self):
         with patch.object(plugins, "SELECTED_LOCATION", [lambda: None, lambda: "/first", lambda: "/later"]):
             self.assertEqual(plugins.selected_location(), "/first")
