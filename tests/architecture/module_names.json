@@ -25,6 +25,7 @@
     "queuekeeper.environment_views",
     "queuekeeper.events",
     "queuekeeper.failure_evidence",
+    "queuekeeper.failure_trace",
     "queuekeeper.farm",
     "queuekeeper.farm_restart",
     "queuekeeper.forwarding",
