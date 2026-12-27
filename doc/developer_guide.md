@@ -3294,7 +3294,8 @@ the Apple plugin on the sending Mac come from the same revision:
   The other Mac's own receipt is nested inside, naming the sender in `dispatchedFrom`. Older
   receipts say `build host` or `second Mac` in `ranOn` and still count.
 - **A command's edits** come back as `changes.patch`, applied with `git apply --binary` to the
-  working tree only while it is still the tree sent; otherwise kept as
+  working tree when no path in it changed here since (`remote.overlapping`) and HEAD still holds the
+  commit it was sent from, with no rebase under way; otherwise kept as
   `.build/queuekeeper/remote/unapplied/DISPATCH.patch` with exit 73. `remote.patch_files` first applies
   it to a temporary index of the commit sent, to learn what it changes: the message names those files,
   and the patch is kept instead when they are not the ones in the result's `changes`, or when two of its
@@ -3315,7 +3316,7 @@ A lane this Mac takes runs in this checkout only while its tree is still the com
 - **Only the toolkit changed**: it runs in this checkout with a temporary toolkit worktree,
   recorded as `sentToolkit`.
 - **`qk admit`** uses the same temporary checkout when it needs one. It runs the requested command
-  alone, and its edits come back as from another Mac, usually as a kept patch.
+  alone, and its edits come back as from another Mac.
 
 A lane that runs here for any reason runs `qk run --here provision` first, inside the lane's
 admission; a failing provision exits 78, no verdict. Nested work, the provision lane itself and

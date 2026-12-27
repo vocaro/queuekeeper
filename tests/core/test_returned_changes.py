@@ -52,11 +52,11 @@ class ReturnedChanges(unittest.TestCase):
         made = self.git(self.there, "diff", "--cached", "--binary", "--no-renames", "HEAD")
         (self.results / remote.CHANGES).write_text(made)
 
-    def bring(self, said):
+    def bring(self, said, head=None):
         """(status, what is printed) once a run that said it changed these files is brought back."""
         ran = {"mac": "studio", "results": str(self.results), "returned": True, "changes": {"files": said}}
         with contextlib.redirect_stderr(StringIO()) as error:
-            status = remote.brought_back(self.root, {"commit": self.commit, "ran": ran}, 0, products=False)
+            status = remote.brought_back(self.root, {"commit": self.commit, "head": head or self.commit, "ran": ran}, 0, products=False)
         return status, error.getvalue()
 
     def refused(self, said, why):
@@ -94,6 +94,102 @@ class ReturnedChanges(unittest.TestCase):
         self.change({"kept.txt": "changed\n"})
         for said in ("kept.txt", [1], {"kept.txt": 1}):
             with self.subTest(said=said): self.refused(said, "files it did not name")
+
+    def meanwhile(self, theirs, here, head=None):
+        """(status, what is printed) once a run's changes are brought back to a checkout that changed too."""
+        self.change(theirs)
+        for name, text in here.items():
+            path = self.root / name
+            if text is None: path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+        return self.bring(sorted(theirs), head)
+
+    def test_what_changed_here_meanwhile_in_other_files_stays_beside_the_patch(self):
+        status, error = self.meanwhile({"kept.txt": "theirs\n", "new/tool.sh": "new\n"},
+                                       {"gone.txt": None, "new/mine.txt": "mine\n"})
+        self.assertEqual(status, 0, error)
+        self.assertIn("applied here what the command changed on studio: kept.txt, new/tool.sh\n", error)
+        self.assertIn("the command did not see what changed here meanwhile, which stays: gone.txt, new/mine.txt\n", error)
+        self.assertEqual((self.root / "kept.txt").read_text(), "theirs\n")
+        self.assertEqual((self.root / "new/mine.txt").read_text(), "mine\n")
+        self.assertFalse((self.root / "gone.txt").exists())
+
+    def test_a_file_that_both_changed_keeps_the_whole_patch_aside(self):
+        for theirs, here, both in (({"kept.txt": "theirs\n", "other.txt": "new\n"}, {"kept.txt": "mine\n"}, "kept.txt"),
+                                   ({"new": "file\n"}, {"new/mine.txt": "mine\n"}, "new"),
+                                   ({"part/new.txt": "new\n"}, {"part": "mine\n"}, "part/new.txt")):
+            with self.subTest(both=both):
+                status, error = self.meanwhile(theirs, here)
+                self.assertEqual(status, remote.UNAPPLIED, error)
+                self.assertIn(f"was sent, in files the command changed too: {both}\n", error)
+                for name, text in here.items(): self.assertEqual((self.root / name).read_text(), text)
+                self.assertFalse((self.root / "other.txt").exists())
+                for folder in (self.root, self.there):
+                    self.git(folder, "reset", "-q", "--hard", "HEAD")
+                    self.git(folder, "clean", "-q", "-f", "-d")
+
+    def test_a_new_name_that_is_a_file_here_in_other_letters_is_kept_aside(self):
+        status, error = self.meanwhile({"Notes.txt": "theirs\n"}, {"notes.txt": "mine\n"})
+        self.assertEqual(status, remote.UNAPPLIED, error)
+        self.assertEqual((self.root / "notes.txt").read_text(), "mine\n")
+
+    def test_a_file_that_both_changed_is_found_whatever_its_name(self):
+        for name in (" first.txt", "line\rend.txt", "line\nend.txt"):
+            with self.subTest(name=name):
+                (self.root / name).write_text("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n")
+                self.git(self.root, "add", "-A")
+                self.git(self.root, "commit", "-q", "-m", "named")
+                self.commit = self.git(self.root, "rev-parse", "HEAD").strip()
+                self.git(self.there, "reset", "-q", "--hard")
+                self.git(self.there, "pull", "-q")
+                mine = "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"
+                status, error = self.meanwhile({name: "one\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n"}, {name: mine})
+                self.assertEqual(status, remote.UNAPPLIED, error)
+                self.assertIn("in files the command changed too", error)
+                self.assertEqual((self.root / name).read_bytes(), mine.encode())
+                self.git(self.root, "reset", "-q", "--hard")
+
+    def test_a_rebase_under_way_keeps_the_patch_aside(self):
+        (self.root / ".git/rebase-merge").mkdir()
+        status, error = self.meanwhile({"kept.txt": "theirs\n"}, {"gone.txt": None})
+        self.assertEqual(status, remote.UNAPPLIED, error)
+        self.assertIn("a rebase is under way here", error)
+        self.assertEqual((self.root / "kept.txt").read_text(), "kept\n")
+
+    def test_a_tree_that_cannot_be_read_keeps_the_patch(self):
+        self.change({"kept.txt": "theirs\n"})
+        with patch.object(remote, "snapshot", side_effect=RuntimeError("git add -A failed")):
+            status, error = self.bring(["kept.txt"])
+        self.assertEqual(status, remote.UNAPPLIED, error)
+        self.assertEqual(len(list((self.root / remote.UNAPPLIED_DIRECTORY).glob("*.patch"))), 1)
+
+    def test_what_status_hides_is_said_next_to_what_was_applied(self):
+        status, error = self.meanwhile({"out/tool.sh": "new\n"}, {"gone.txt": None})
+        self.assertEqual(status, 0, error)
+        applied, hidden, stays = error.splitlines()
+        self.assertIn("applied here", applied)
+        self.assertTrue(hidden.endswith("of those, `git status` does not show: out/tool.sh"), hidden)
+        self.assertTrue(stays.endswith("which stays: gone.txt"), stays)
+
+    def test_a_commit_made_meanwhile_is_no_hindrance_but_another_branch_is(self):
+        first = self.commit
+        self.git(self.root, "checkout", "-q", "-b", "other")
+        (self.root / "later.txt").write_text("mine\n")
+        self.git(self.root, "add", "later.txt")
+        self.git(self.root, "commit", "-q", "-m", "later")
+        status, error = self.meanwhile({"kept.txt": "theirs\n"}, {}, first)
+        self.assertEqual(status, 0, error)
+        self.assertIn("meanwhile, which stays: later.txt\n", error)
+        # A checkout that left the commit behind: what the command changed belongs to the other branch.
+        self.git(self.root, "checkout", "-q", "-f", "--orphan", "apart")
+        self.git(self.root, "commit", "-q", "-m", "apart")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        status, error = self.bring(["kept.txt"], first)
+        self.assertEqual(status, remote.UNAPPLIED, error)
+        self.assertIn("the checkout here is no longer on the commit that", error)
+        self.assertEqual((self.root / "kept.txt").read_text(), "kept\n")
 
     def unseen(self, files, *hidden):
         """Bring back these changes, which are applied, and see that only hidden is said to be missing from status."""

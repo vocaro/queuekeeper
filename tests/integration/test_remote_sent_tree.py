@@ -368,19 +368,31 @@ class RemoteSentTreeTests(RemoteCase):
         subprocess.run(["git", "apply", "--binary", str(kept[0])], cwd=self.project, check=True)
         self.assertEqual((self.project / "pkg/README.md").read_text(), "a package, formatted\n")
 
-    def test_changes_are_not_applied_once_the_tree_here_changed_after_it_was_sent(self):
+    def test_changes_are_applied_beside_what_changed_here_meanwhile_in_other_files(self):
         (self.project / "gone.txt").write_text("to be deleted\n")
         commit_all(self.project)
         notes = self.project / "notes.txt"
-        # The command, running there, stands in for a session that edits the checkout here meanwhile.
         with patch.dict(os.environ, {"EDIT_HERE_TOO": str(notes)}):
+            status, output, error = self.admit_in(self.project, "--", *self.edits("0"))
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("the command did not see what changed here meanwhile, which stays: notes.txt\n", error)
+        self.assertEqual(notes.read_text(), "a session edited this meanwhile\n")
+        self.assertEqual((self.project / "pkg/README.md").read_text(), "a package, formatted\n")
+        self.assertFalse((self.project / "gone.txt").exists())
+        self.assertFalse((self.project / remote.UNAPPLIED_DIRECTORY).exists())
+
+    def test_changes_are_not_applied_once_a_file_of_theirs_changed_here_after_it_was_sent(self):
+        (self.project / "gone.txt").write_text("to be deleted\n")
+        commit_all(self.project)
+        readme = self.project / "pkg/README.md"
+        # The command, running there, stands in for a session that edits the checkout here meanwhile.
+        with patch.dict(os.environ, {"EDIT_HERE_TOO": str(readme)}):
             status, output, error = self.admit_in(self.project, "--", *self.edits("0"))
         self.assertEqual(status, remote.UNAPPLIED, output + error)
         self.assertIn("the working tree here changed after", error)
-        self.assertIn("notes.txt", error)
+        self.assertIn("in files the command changed too: pkg/README.md\n", error)
         # The session's edit stays, and none of the command's changes were applied over it.
-        self.assertEqual(notes.read_text(), "a session edited this meanwhile\n")
-        self.assertEqual((self.project / "pkg/README.md").read_text(), "a package\n")
+        self.assertEqual(readme.read_text(), "a session edited this meanwhile\n")
         self.assertTrue((self.project / "gone.txt").exists())
         kept = sorted((self.project.resolve() / remote.UNAPPLIED_DIRECTORY).glob("*.patch"))
         self.assertEqual(len(kept), 1, error)
@@ -495,14 +507,14 @@ class RemoteSentTreeTests(RemoteCase):
             self.assertEqual(receipt["sentTree"]["moved"][0]["tree"], "working tree")
             self.assertEqual(receipt["exitStatus"], 0)
 
-    def test_a_failing_command_run_from_what_was_sent_keeps_its_edits_off_the_changed_tree(self):
+    def test_a_failing_command_run_from_what_was_sent_keeps_its_edits_off_a_file_changed_here(self):
         self.work_in_progress()
         reader, receipt_file = self.reader(), self.project / ".build/queuekeeper/admit/source.json"
         with contextlib.ExitStack() as here, contextlib.ExitStack() as there:
             here.enter_context(self.busy_here())
             there.enter_context(self.busy_farm_mac())
             def change():
-                (self.project / "notes.txt").write_text("a session edited this meanwhile\n")
+                (self.project / "pkg/README.md").write_text("a session edited this meanwhile\n")
                 here.close()
             status, output = self.admits_after_waiting([*reader, "4", "edit"], change)
             # What it changed is not applied over the session's edit, as from another Mac, and the patch is kept.
@@ -512,7 +524,7 @@ class RemoteSentTreeTests(RemoteCase):
             kept = sorted((self.project.resolve() / remote.UNAPPLIED_DIRECTORY).glob("*.patch"))
             self.assertEqual(len(kept), 1, output)
             self.assertIn(b"formatted", kept[0].read_bytes())
-            self.assertEqual((self.project / "pkg/README.md").read_text(), "a package\n")
+            self.assertEqual((self.project / "pkg/README.md").read_text(), "a session edited this meanwhile\n")
             self.assertFalse(Path(self.read()["directory"]).parent.parent.exists())
             self.assertEqual(self.worktrees(self.project), [f"worktree {self.project.resolve()}"])
             self.assertEqual(json.loads(receipt_file.read_text())["exitStatus"], remote.UNAPPLIED)

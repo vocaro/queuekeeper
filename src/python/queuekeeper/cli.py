@@ -1577,7 +1577,7 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
                                                  else processes.KILL_AFTER)
                     status = alerts.judged(status) if alerts is not None else status
                 # What it changed in the worktree's files that Git does not ignore, applied here as from another Mac.
-                if tree is not None: status = remote.brought_back_here(root, sent["commit"], tree[0], status)
+                if tree is not None: status = remote.brought_back_here(root, sent, tree[0], status)
                 return status
         try:
             return record(root / ".build/queuekeeper/admit", receipt, run_command)

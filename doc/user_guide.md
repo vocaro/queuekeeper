@@ -5320,7 +5320,7 @@ about half of them then ran for less than a minute.
 | Another Mac lacks a tool | Declare the tool in `toolchains` ([Declared toolchains](#declared-toolchains)) |
 | Its dependencies are installed in the checkout | Give the project a `provision` lane, which runs before a lane on the Mac that takes it. It does not run before `qk admit`, so make the work a lane or let the command install them |
 | The work is not committed | Nothing: a snapshot is sent, with new files that Git does not ignore |
-| It writes small results | Nothing, if Git does not ignore them: `qk admit` applies them here. Change nothing in the checkout meanwhile, or they are [kept as a patch](#how-the-code-gets-there) and it exits 73. A lane writes its results to `QUEUEKEEPER_RESULTS_DIR` |
+| It writes small results | Nothing, if Git does not ignore them: `qk admit` applies them here. If you change one of the same files meanwhile, they are [kept as a patch](#how-the-code-gets-there) and it exits 73. A lane writes its results to `QUEUEKEEPER_RESULTS_DIR` |
 | It runs a scratch script | If the script only wraps a project command, run that command from a worktree, with loops and log redirection outside `qk admit`. Otherwise keep the script in the checkout, as a file Git does not ignore, and name it by its relative path. It is sent with the command. Use no path of this Mac inside it, which `qk` does not check, and leave it out of your commits |
 | It names the checkout's absolute path | Use a path relative to the current directory |
 | It needs a variable of this shell | Put it in the command, as in `qk admit -- env NAME=VALUE COMMAND`. Pass it to a lane as an argument after `--` |
@@ -5412,9 +5412,12 @@ A value set explicitly by the lane's command remains part of that command.
   `lanes/` beneath it.
 - The exit status of the work there.
 - For `qk admit` and `qk remote admit`, what the command changed in files Git does not ignore, as
-  a patch applied to your working tree while it is still the tree that was sent. The files named
+  a patch applied to your working tree. Edits and commits you made meanwhile stay, and `qk` names
+  them, since the command did not see them. If you changed one of the same files, a
+  rebase is under way, or your branch no longer has the commit it was sent from, as after a switch,
+  an amend or a rebase, the patch is not applied. The files named
   are read from the patch. Those that `git status` does not show here, such as a new file that Git
-  ignores on this Mac, are applied and named on a line of their own. A patch is not applied when it
+  ignores on this Mac, are applied and named on a line of their own. Nor is a patch applied when it
   changes other files than that Mac said, or holds two names that are one file on this Mac. One not applied
   is kept in `.build/queuekeeper/remote/unapplied/` and the command exits 73. Build
   products stay on the other Mac ([Keeping work on this Mac](#keeping-work-on-this-mac)).
