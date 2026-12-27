@@ -1100,7 +1100,9 @@ qk doctor --isolation --host worker --profile books-ui-v1 --probe
 
 Setup and the explicit probe exercise the scenario in disposable clones. Use a heavy
 command lane with `"isolation": {"kind": "clean-vm", "profile": "books-ui-v1"}`,
-`"foreground": true`, `"display": true` and `"unlockedScreen": true`. The profile
+`"foreground": true`, `"display": true` and `"unlockedScreen": true`. For a freshly provisioned
+profile, add `"mode": "fresh-provisioning"` to `isolation`. List `queuekeeper_mac_desktop` in the
+project's `plugins`, because `display` is that plugin's setting. The profile
 selects the single target. Omit `apps`. Try `qk remote run --host worker reader` before
 adding the lane to a gate. With no qualified executor the run exits 78 before packaging.
 A prompt or lost observation during a run gives no verdict (exit 3). Review the named

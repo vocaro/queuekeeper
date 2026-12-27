@@ -92,6 +92,14 @@ class Settings(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.parse(json.dumps(project(isolation=selected, foreground=True)))
 
+    def test_a_freshly_provisioned_vm_can_serve_gui_work(self):
+        desktop = {"foreground": True, "unlockedScreen": True}
+        fresh = {**VM, "mode": "fresh-provisioning"}
+        parsed = config.parse(json.dumps(project(isolation=fresh, **desktop)))
+        self.assertEqual(parsed["lanes"]["install"]["isolation"], fresh)
+        with self.assertRaisesRegex(ValueError, "systemKeychain for GUI work"):
+            config.parse(json.dumps(project(isolation={**fresh, "systemKeychain": "allow-system-records"}, **desktop)))
+
     def test_only_admitted_top_level_commands(self):
         for invalid in ({"resource": "self"}, {"devices": ["phone"]}, {"deviceRunMinutes": 1},
                         {"command": ["python3", "scripts/qk", "devices", "pass", "--device", "phone"]},
