@@ -135,6 +135,8 @@ def destinations(run, leaf=None):
         identities = {lock["nonce"] for lock in token.get("locks", [])}
         guard = token.get("guard")
         guard = Path(guard) if isinstance(guard, str) and guard else resources.guard_path(os.environ)
+        # Beside the guard only in a folder of this account's: another's could lead these writes anywhere.
+        if identities and not offload_host.own_folder(str(guard) + ".progress", make=True): identities = set()
         for identity in identities:
             if isinstance(identity, str) and identity.isalnum():
                 paths.append(Path(str(guard) + ".progress") / identity / f"{key}.json")
@@ -173,6 +175,7 @@ def relayed(records, host):
 
 def blockers(guard, owners):
     candidates = []
+    if not offload_host.own_folder(str(guard) + ".progress"): return candidates
     owners = dict(list(owners.items())[:LIMIT])
     identities = starts([owner["pid"] for owner in owners.values() if type(owner.get("pid")) is int])
     for identity, owner in owners.items():

@@ -162,7 +162,7 @@ def same(found, record):
 def matching_guard(found):
     """A nested command may inherit the wait path while selecting a private guard, as pytest fixtures do."""
     from . import resources
-    guard = str(resources.guard_path(os.environ))
+    guard = str(resources.guard_namespace(os.environ))
     return guard if found is None or found.get("admissionGuard", guard) == guard else None
 
 

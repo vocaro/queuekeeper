@@ -189,8 +189,16 @@ def running(record):
 
 
 def guard_path(environment):
-    """Admission's guard in this environment's namespace."""
-    return Path(environment.get("QUEUEKEEPER_GATE_LOCK_FILE", GATE_LOCK) + ".warm-push-guard")
+    """Admission's guard in this environment's namespace: its usual path, or the slot directory's while another account
+    holds that name (offload_host.guard_file)."""
+    from . import offload_host
+    return offload_host.guard_file(environment, GATE_LOCK)
+
+
+def guard_namespace(environment):
+    """The guard's usual path, which names the namespace wherever the guard is kept now."""
+    from . import offload_host
+    return offload_host.guard_places(environment, GATE_LOCK)[0]
 
 
 # The fields of a guard entry as admission writes it, each with its type. Every toolkit has written the first
@@ -372,20 +380,52 @@ def guard_owners(environment):
     guard, or one without admission's marker and owners object, records none. An entry that names no
     PID and start records no owner, and those beside it still do, even where admission refuses the
     guard (#72): supervision that missed a live owner would signal its children, its samples among them."""
-    try:
-        state = json.loads(guard_path(environment).read_text())
-    except (OSError, ValueError):
-        return set()
-    owners = state.get("owners") if isinstance(state, dict) and state.get("vocaroEngineering") == 1 else None
-    if not isinstance(owners, dict):
-        return set()
-    return {(owner["pid"], " ".join(owner["start"].split())) for owner in owners.values()
+    from . import offload_host
+    return {(owner["pid"], " ".join(owner["start"].split()))
+            for state in offload_host.guard_states(environment, GATE_LOCK) for owner in state["owners"].values()
             if isinstance(owner, dict) and isinstance(owner.get("pid"), int) and isinstance(owner.get("start"), str)}
 
 
 def record_path(guard, identity):
     """An admission's process record: beside its guard, named by the identity that keys its entry."""
     return Path(f"{guard}.{identity}.jsonl")
+
+
+def own_record(guard, identity):
+    """The process record of a guard's entry, or None: an identity that is not admission's names none, nor does a file
+    of another account's. Where another account could have moved a file of this one's in (offload_host.exposed), it
+    must also begin with this admission's own line, since what a record lists recovery may stop."""
+    from . import offload_host
+    if not re.fullmatch(r"[0-9a-f]{32}", identity): return None
+    path = record_path(guard, identity)
+    try:
+        with offload_host.own_open(path) as stream:
+            if offload_host.exposed(path):
+                line = json.loads(stream.readline())
+                if not isinstance(line, dict) or line.get("admission") != identity: return None
+    except (OSError, ValueError): return None
+    return path
+
+
+def logged(identity):
+    """What the admission log, which only this account can write, says of an admission: "open" for one it admitted
+    whose guard entry has not gone, "gone" for one whose entry has, or None for one it does not name, as when the log
+    could not be written. An end whose outcome is uncertain leaves the entry."""
+    from . import offload_host
+    needle, found = identity.encode(), None
+    for name in offload_host.ADMISSION_LOGS:
+        try: data = (log_path().parent / name).read_bytes()
+        except OSError: continue
+        if needle not in data: continue
+        for text in data.splitlines():
+            if needle not in text: continue
+            try: line = json.loads(text)
+            except ValueError: continue
+            if not isinstance(line, dict) or line.get("identity") != identity: continue
+            if line.get("event") in ("recovered", "reclaimed") \
+                    or line.get("event") == "ended" and line.get("outcome") != "uncertain": return "gone"
+            if line.get("event") in ("admitted", "ended"): found = "open"
+    return found
 
 
 def holding(environment):
@@ -857,13 +897,13 @@ def inherited(exclusive=False, model=False):
         if len(nonces) != 1:
             raise ValueError("Admission descriptors have different owners")
         guard = Path(token.get("guard", guard_path(os.environ)))
-        owners = entries(json.loads(guard.read_text()))
+        from . import offload_host
+        owners = entries(json.loads(offload_host.own_text(guard)))
         if owners is None:
             raise ValueError(f"the guard {guard} is unreadable or not in admission's format")
         owner = owners.get(next(iter(nonces)))
         if not owner or owner.get("uncertain"):
             raise ValueError("Admission owner has no active guard")
-        from . import offload_host
         if offload_host.same_process(owner, process_start(owner["pid"])) is False:
             raise ValueError("Admission owner identity changed")
         if any(bool(token.get(kind)) != bool(owner.get(kind)) for kind in ["exclusive", "model"]):
@@ -1467,7 +1507,10 @@ class Admission:
         self.backfill_refusals, self.backfill_cause = Counter(), None
         self.holders = self.loads = self.memory = None
         self.busies, self.busy = None, (None, None)
-        self.guard = guard_path(os.environ)
+        # kept_aside: publishing at the usual path failed, so this request's guard goes in the slot directory.
+        self.guard, self.said_aside, self.kept_aside = guard_path(os.environ), False, False
+        # Whether an entry whose slots nothing holds was vouched for, and when that was read, by identity (_genuine).
+        self.vouched = {}
         # All requests waiting for admission, first come first.
         self.queue = self.directory / QUEUE
         self.identity = uuid.uuid4().hex
@@ -1587,11 +1630,26 @@ class Admission:
     def _recorded(self):
         """The published guard, whether or not its owners run, or None if it is unreadable or not in admission's
         format (entries)."""
+        from . import offload_host
         try:
-            value = json.loads(self.guard.read_text())
+            value = json.loads(offload_host.own_text(self.guard))
         except (OSError, ValueError):
             return None
         return value if entries(value) is not None else None
+
+    def _place_guard(self):
+        """Where this request's guard entry goes, chosen again at each attempt under the coordination lock: another
+        account may have taken the usual name since."""
+        from . import offload_host
+        usual, aside = offload_host.guard_places(os.environ, GATE_LOCK)
+        self.guard = guard_path(os.environ)
+        if aside is not None and self.guard == usual and (self.kept_aside or usual.exists() and self._recorded() is None):
+            self.guard = aside
+        self.process_record = record_path(self.guard, self.identity)
+        if self.guard != usual and not self.said_aside:
+            self.said_aside = True
+            print(f"heavy: admission keeps its guard at {self.guard}, since {usual} is not a "
+                  "guard it can use", file=sys.stderr, flush=True)
 
     def _guard(self):
         """The published guard, or None, with the refusal naming why, when it is unreadable or not in admission's
@@ -1611,10 +1669,21 @@ class Admission:
             self.refusal, self.waiting = "guard", (f"the guard {self.guard} is unreadable or not in admission's format "
                                                    f"and requires inspection; `{qk_said('admissions recover')}` lists it")
             return None
+        from . import offload_host
+        exposed = offload_host.exposed(self.guard)
         for identity, owner in list(value["owners"].items()):
             condition, how = liveness(owner)
+            if condition == "running" and exposed and not self._genuine(identity):
+                # An old guard, put back: its process went on to other work.
+                del value["owners"][identity]
+                if value["owners"]: publish_guard(self.guard, value)
+                else: self.guard.unlink(missing_ok=True)
+                print(f"heavy: dropped an entry of {self.guard} that nothing shows as admitted now: "
+                      f"{str(owner['label'])[:LABEL_LIMIT]}, PID {owner['pid']}", file=sys.stderr, flush=True)
+                continue
             if condition != "running":
                 line = free_holder(self.guard, self.directory, self.maximum, value, identity, condition, how,
+                                   stop=not exposed or self._vouched(identity),
                                    by={"identity": self.identity, "pid": os.getpid(), "label": self.label[:LABEL_LIMIT]})
                 self.unrecovered.pop(identity, None)
                 self.reclaimed.append(identity)
@@ -1626,6 +1695,31 @@ class Admission:
             if why is not None:
                 self.stranded[identity] = (owner, why)
         return value
+
+    def _genuine(self, identity):
+        """Whether an entry whose owner runs, in a guard another account could have put there, is an admission of now:
+        something holds a slot whose file names it, or this account's own records vouch for it (_vouched), which are
+        read again after HEAVY_RECOVER_SECONDS. The caller holds the coordination lock."""
+        for name in self._named_by(identity):
+            try: fd = os.open(self.directory / name, os.O_RDWR)
+            except OSError: continue
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError: return True
+            finally: os.close(fd)
+        now = time.monotonic()
+        read = self.vouched.get(identity)
+        if read is None or now - read[0] >= self.recheck: read = self.vouched[identity] = (now, self._vouched(identity))
+        return read[1]
+
+    def _named_by(self, identity):
+        """The lock files of the slot directory that name this identity as their last holder."""
+        return [name for name in ("model", *(f"slot{slot}" for slot in range(self.maximum))) if self._names(name, identity)]
+
+    def _vouched(self, identity):
+        """Whether what only this account can write shows an entry as an admission that has not gone: the admission log,
+        or, where the log does not name it, a lock file that does."""
+        said = logged(identity)
+        return said == "open" or said is None and bool(self._named_by(identity))
 
     def _count_stranded(self):
         """Count each stranded entry as the slots it held: every slot up to HEAVY_SLOTS_MAX for exclusive work, and
@@ -2207,6 +2301,7 @@ class Admission:
                 # Ordinary requests can share slots, but only the first active request keeps the display awake.
                 first = next(waiter for waiter in waiters if waiter["identity"] in own or self._active(waiter))
                 self.near_front = first["identity"] in own
+            self._place_guard()
             state = self._guard()
             if self.holders is None:
                 # The admissions the guard records when the request asks, a dead or uncertain one among them.
@@ -2347,7 +2442,7 @@ class Admission:
                                                    **({"origin": self.origin} if self.origin else {}),
                                                    **work_place(), **unmoved_bound()}
                 publish_guard(self.guard, state)
-            except BaseException:
+            except BaseException as error:
                 # An interrupt can follow the guard's atomic rename. Keep the opening record if the guard
                 # refers to it or cannot be read, so recovery can still prove that no command started.
                 with contextlib.suppress(OSError):
@@ -2358,6 +2453,16 @@ class Admission:
                     if self.environment is not None: self.environment.release()
                 finally:
                     self._release()
+                if isinstance(error, (OSError, AdmissionRecordError)) and not self.kept_aside \
+                        and offload_host.guard_places(os.environ, GATE_LOCK)[1] not in (None, self.guard):
+                    # Another account may have taken a name as this wrote it: the next attempt writes in the slot
+                    # directory, where a failure of this account's own still ends the request.
+                    recorded = self._recorded()
+                    if recorded is None or self.identity not in recorded["owners"]:
+                        with contextlib.suppress(OSError): self.process_record.unlink(missing_ok=True)
+                        self.kept_aside = True
+                        self.refusal, self.waiting = "guard", f"admission's entry could not be written at {self.guard}: {error}"
+                        return False
                 raise
             if self.queued:
                 # The next queued request waits for these slots, and every other behind it.
@@ -2575,8 +2680,10 @@ class Admission:
             if self.unrecorded: return
             try:
                 data = (json.dumps(line) + "\n").encode()
-                fd = os.open(self.process_record, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+                # Never made again: another account may take the name of one that has gone.
+                fd = os.open(self.process_record, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
                 try:
+                    if os.fstat(fd).st_uid != os.geteuid(): raise PermissionError("it belongs to another account")
                     if os.write(fd, data) != len(data): raise OSError("the line was cut short")
                 finally:
                     os.close(fd)
@@ -3319,7 +3426,7 @@ def held_processes(guard, identity, entry, start_of=None):
     found = {entry["pid"]: collapsed(entry["start"])}
     # A process born at another moment took the owner's PID, whatever its start reads as.
     if born is not None and offload_host.born_of(entry["pid"]) not in (None, born): del found[entry["pid"]]
-    path = record_path(guard, identity) if re.fullmatch(r"[0-9a-f]{32}", identity) else None
+    path = own_record(guard, identity)
     try:
         lines = path.read_bytes().splitlines() if path is not None else []
         written = path.stat().st_mtime if path is not None else None
@@ -3448,16 +3555,18 @@ def free_locks(directory, maximum, identity):
     return named, replaced
 
 
-def free_holder(guard, directory, maximum, state, identity, condition, why, by=None):
+def free_holder(guard, directory, maximum, state, identity, condition, why, by=None, stop=True):
     """Free a guard entry whose owner admission cannot confirm running, its state ended or unknown (liveness), at
     once: stop what is left of it (stop_holder), remove the entry, and the guard with its last one, and its process
     record, free its slots, every slot for exclusive work, and the model if it held it (free_locks), and log a
     `reclaimed` line with why and what was signaled. Uncertainty about a holder never keeps a slot held: when the
     queue cannot confirm that a holder's process still runs, it takes the process as ended (the owner's decision,
-    2026-11-13, vocaro/queuekeeper#23). Returns that line. The caller holds the coordination lock."""
+    2026-11-13, vocaro/queuekeeper#23). Without stop, for an entry nothing vouches for (Admission._vouched), nothing is
+    signaled. Returns that line. The caller holds the coordination lock."""
     owners = state["owners"]
     entry = owners[identity]
-    try: stopped = stop_holder(guard, identity, entry, condition)
+    try: stopped = stop_holder(guard, identity, entry, condition) if stop else \
+        {"signaled": [], "survived": [], "unsignaled": "neither the admission log nor a slot shows it as admitted still"}
     except Exception as error:  # noqa: BLE001 - a failure to stop it never keeps its slots held
         stopped = {"signaled": [], "survived": [], "unsignaled": f"stopping what is left of it failed: {error}"}
     del owners[identity]
@@ -3651,8 +3760,7 @@ def recover(owner=None, out=print):
 
         def recorded(identity):
             """The entry's process record, or None: an identity that is not admission's names none."""
-            path = record_path(guard, identity) if re.fullmatch(r"[0-9a-f]{32}", identity) else None
-            return path if path is not None and path.is_file() else None
+            return own_record(guard, identity)
 
         if owner is None:
             # The entries that refuse admission, as admission reads them.
@@ -3688,7 +3796,8 @@ def locked_guard(out):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "coordination.lock").open("a+") as bridge:
         fcntl.flock(bridge, fcntl.LOCK_EX)
-        try: state = json.loads(guard.read_text())
+        from . import offload_host
+        try: state = json.loads(offload_host.own_text(guard))
         except FileNotFoundError: state = {"vocaroEngineering": 1, "owners": {}}
         except (OSError, ValueError): state = None
         owners = entries(state)
@@ -3723,12 +3832,12 @@ def reclaim(guard, state, identity, automatic=False):
     if not ended(entry):
         return False, (f"{name} still runs, so its entry stays: its owner removes the entry, or leaves it for recovery, "
                        "when it ends."), "its owner still runs"
-    path = record_path(guard, identity) if re.fullmatch(r"[0-9a-f]{32}", identity) else None
+    path = own_record(guard, identity)
     unrecorded = (f"{name} has no process record, so its entry stays: an older toolkit admitted it, its record could "
                   "not be written, or its caller runs its own commands without recording them, as an older push keeper "
                   "does; a push keeper's owner.json, in its checkout's transaction lock, lists each command it ran. To "
                   f"recover it, {by_hand()}."), UNRECORDED
-    if path is None or not path.is_file():
+    if path is None:
         return (False, *unrecorded)
     try:
         left, commands, processes, spaces = census(path)
@@ -3833,7 +3942,7 @@ def remove(owner, why, out=print):
             return 1
         entry = owners[identity]
         name = f"{' '.join(entry['label'].split())[:LABEL_LIMIT]} (PID {entry['pid']})"
-        path = record_path(guard, identity) if re.fullmatch(r"[0-9a-f]{32}", identity) else None
+        path = own_record(guard, identity)
         left = remaining(path, entry)
         if left:
             listing = subprocess.run(["ps", "-o", "pid,ppid,pgid,lstart,args", "-p", ",".join(map(str, sorted(left)))],
