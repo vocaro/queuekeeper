@@ -77,6 +77,14 @@ class CommandParameters(unittest.TestCase):
         words = {tuple(command.split()) for command, _ in core()}
         self.assertEqual({command for command in plugins.CLOSED_COMMANDS if command not in words}, set())
 
+    def test_a_command_that_reads_its_own_arguments_is_closed_to_plugins(self):
+        # The core's parser only names such a command, so an option a plugin added there would never be read. An operation
+        # with no arguments, such as qk queue resume, is read by that parser like any other.
+        for command, parser in core():
+            if " " in command or any(not isinstance(action, argparse._HelpAction) for action in parser._actions): continue
+            with self.subTest(command=command):
+                self.assertIn(tuple(command.split()), plugins.CLOSED_COMMANDS)
+
 
 if __name__ == "__main__":
     unittest.main()
