@@ -2201,8 +2201,13 @@ class RemoteSetupTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         script.write_text('#!/bin/sh\necho newer >> "$HOME/prepared"\n')
         commit_all(self.project)
-        for action in ("installed", "already verified"):
-            status, output, error = self.qk(*args)
+        status, output, error = self.qk(*args)
+        self.assertEqual(status, 1, output + error)
+        self.assertEqual(json.loads(output)["toolchains"]["demo"]["demo"]["action"], "refused")
+        self.assertFalse(marker.exists())
+        # Once it passes, nothing runs and nothing needs approval.
+        for action, approved in (("installed", ["--allow-shared-changes"]), ("already verified", [])):
+            status, output, error = self.qk(*args, *approved)
             self.assertEqual(status, 0, output + error)
             report = json.loads(output)
             self.assertEqual(report["revision"], revision)
