@@ -89,7 +89,9 @@ class Attempts(unittest.TestCase):
 
     def test_a_lone_entry_stops_at_its_first_confirmed_failure(self):
         self.exits = {ONE: 1}
-        self.assertEqual(self.attempt(failed_log(ONE, TWO)), ("bisect", None))
+        name, confirmed = self.attempt(failed_log(ONE, TWO))
+        # Which its caller tries on origin/main before it sends the entry back.
+        self.assertEqual((name, list(confirmed["tests"])), ("confirmed", [ONE]))
         self.assertEqual((self.worker_repeated(), self.worker_passed_alone()), (True, False))
         self.assertEqual(len([line for line in self.said if "failed again alone" in line]), 1)
 

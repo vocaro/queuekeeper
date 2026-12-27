@@ -58,7 +58,7 @@ def spawn():
     found = views.place(Path.cwd())
     root, directory = found["root"], Path(found["queue"])
     if not found["exists"]: return
-    if RULE not in on and "held-owner" not in on and not (directory / TEST).exists(): return
+    if RULE not in on and not on & set(rules.HOLDS) and not (directory / TEST).exists(): return
     if (RULE not in on and not (deliver.read_cursor(directory) or {}).get(deliver.HOLD_RETRY)
             and not (directory / TEST).exists()): return
     mark = directory / STATE

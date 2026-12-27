@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -1131,24 +1132,100 @@ class FlakyReruns(Fixture):
         # The gate, its reruns, and b's gate: no half was gated.
         self.assertEqual(self.runs_of_the_test(), 1 + mq.RERUNS + 1)
 
-    def test_a_flake_beside_a_real_failure_that_points_at_no_entry_still_bisects_and_files_nothing(self):
-        # The spelling failure is real, but it names docs/old.md, which origin/main already has and no entry changes.
-        self.plan.write_text("F")
+    def break_main(self):
+        """Put a misspelling on origin/main, which test_words fails for and no entry changes."""
         self.commit("docs/old.md", "old", "The wrongword\n")
         run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+
+    def held_for_main(self, ids, log):
+        """The hold's reason, once every entry of ids still waits and nothing was bisected or sent back."""
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["queued"] * len(ids), log)
+        self.assertNotIn("fail together", log)
+        self.assertNotIn("blaming", log)
+        held = mq.Queue(self.repo).held()
+        self.assertIsNotNone(held, log)
+        self.assertTrue(held.startswith("for a session, not the owner: "), held)
+        self.assertIn("No entry is sent back. Queue a fix with `qk land --front`", held)
+        [event] = [event for event in events.read(mq.Queue(self.repo).directory) if event["kind"] == "queue.held"]
+        self.assertEqual(event["cause"], "main-broken")
+        return held
+
+    def worked(self):
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        return said.getvalue()
+
+    def test_a_test_that_main_fails_too_holds_the_queue_and_a_fix_put_first_lands_everything(self):
+        # A flake beside it is not filed, as nothing came of the batch.
+        self.plan.write_text("F")
+        self.break_main()
+        base = run(self.repo, "git", "rev-parse", "origin/main").strip()
         self.commit("a", "a"); self.commit("b", "b")
         ids = self.add("a", "b")
-        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
-        log = said.getvalue()
+        log = self.worked()
         self.assertIn(f"{self.TEST} passed alone beside the real failure", log)
-        self.assertIn(f"{self.WORDS} reaches no entry of the batch's 2, so its imports and output blame no commit", log)
-        self.assertIn(f"found no one entry to blame ({self.WORDS} fails on origin/main too, without any entry): "
-                      "bisecting", log)
-        self.assertIn("2 commits fail together", log)
-        self.assertNotIn("blaming", log)
-        self.assertNotIn("flaky:", log)
+        held = self.held_for_main(ids, log)
+        self.assertIn(f"{self.WORDS} fails on origin/main at {base[:12]} without any entry, 3 of 3 times alone on ", held)
+        traces = re.findall(r"\S+-trace-\d+\.log", held)
+        self.assertEqual(len(traces), 3)
+        self.assertTrue(all("wrongword" in Path(path).read_text() for path in traces))
         self.assertEqual(self.tracked, [])
-        self.assertTrue(all("flakes" not in self.state(identifier) for identifier in ids))
+        # The gate and its reruns: neither half was gated.
+        self.assertEqual(self.runs_of_the_test(), 1 + mq.RERUNS)
+        self.commit("docs/old.md", "fix", "The right word\n")
+        [fix] = self.add("fix")
+        with patch.object(mq.Queue, "start"), contextlib.redirect_stdout(io.StringIO()):
+            mq.move_to_front(mq.Queue(self.repo), fix)
+            mq.resume(self.repo)
+        log = self.worked()
+        self.assertEqual([self.state(identifier)["state"] for identifier in [fix, *ids]], ["landed"] * 3, log)
+        self.assertIsNone(mq.Queue(self.repo).held())
+
+    def test_a_batch_that_holds_the_fix_for_main_lands(self):
+        self.break_main()
+        self.commit("a", "a")
+        self.commit("docs/old.md", "fix", "The right word\n")
+        ids = self.add("a", "fix")
+        log = self.worked()
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"], log)
+
+    def test_a_lone_entry_is_not_sent_back_for_a_test_that_main_fails_too_and_a_resume_with_no_fix_holds_again(self):
+        self.break_main()
+        self.commit("a", "a")
+        ids = self.add("a")
+        log = self.worked()
+        self.assertIn(f"checking whether origin/main fails {self.WORDS} too, by running only it there", log)
+        self.held_for_main(ids, log)
+        with patch.object(mq.Queue, "start"), contextlib.redirect_stdout(io.StringIO()): mq.resume(self.repo)
+        before = self.runs_of_the_test()
+        self.worked()
+        self.assertEqual(self.runs_of_the_test(), before + 1)
+        self.assertIsNotNone(mq.Queue(self.repo).held())
+        self.assertEqual(self.state(ids[0])["state"], "queued")
+
+    def test_a_test_that_main_fails_only_sometimes_is_a_flake_and_the_batch_gates_again(self):
+        # The gate, the rerun and the first run on main fail; the second there passes.
+        self.plan.write_text("FFF.")
+        self.commit("a", "a"); self.commit("b", "b")
+        ids = self.add("a", "b")
+        log = self.worked()
+        self.assertIn(f"{self.TEST} both passed and failed alone on origin/main, so no commit is blamed: gating the "
+                      "batch again", log)
+        self.assertNotIn("fail together", log)
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"], log)
+        self.assertEqual(self.runs_of_the_test(), 4 + 1)
+        [tracked] = self.tracked
+        self.assertIn("both passed and failed alone on origin/main, so the batch gated again", tracked["outcome"])
+        self.assertIn("both failed and passed alone on origin/main", mq.describe(self.state(ids[0])))
+
+    def test_a_test_that_is_flaky_on_main_again_holds_rather_than_gate_again_for_ever(self):
+        self.plan.write_text("FFF.FFF.")
+        self.commit("a", "a"); self.commit("b", "b")
+        ids = self.add("a", "b")
+        log = self.worked()
+        held = self.held_for_main(ids, log)
+        self.assertIn(f"{self.TEST} both failed and passed alone on origin/main at ", held)
+        self.assertEqual(log.count("gating the batch again"), 1)
+        self.assertEqual(self.runs_of_the_test(), 8)
 
     def test_a_flake_beside_a_real_failure_that_two_entries_bring_is_filed_once(self):
         self.plan.write_text("F")
@@ -1395,8 +1472,8 @@ class FlakyReruns(Fixture):
         with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(self.work(), 0)
         entry = self.state(identifier)
         self.assertEqual(entry["state"], "failed")
-        # The gate and the one rerun that confirmed it, as without the rejection's added words.
-        self.assertEqual(self.runs_of_the_test(), 2)
+        # The gate, the one rerun that confirmed it, and the run on origin/main, which passes.
+        self.assertEqual(self.runs_of_the_test(), 3)
         return entry["why"]
 
     def test_a_rejection_on_a_loaded_host_in_a_file_the_entry_does_not_touch_says_so(self):

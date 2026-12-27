@@ -1197,6 +1197,12 @@ The worker tries the cheap explanations before the expensive one:
    worker finds the entry by running only those tests on `origin/main` and on parts of the batch,
    under one admission. An entry that fails them on `origin/main` by itself is sent back the same way.
    `qk queue status` says `finding the entry that breaks TEST` meanwhile.
+   If a test fails on `origin/main` too, three times out of three, no entry is to blame and none
+   could land. The queue holds, sends nothing back, and says which test and commit to look at. Queue a
+   fix with `qk land --front`, then run `qk queue resume`: the fix gates first, then the rest. A test
+   that `origin/main` fails only sometimes is recorded as flaky, and the batch gates again once before
+   the queue holds. An entry that fails by itself is checked against `origin/main` the same way before
+   it is sent back.
 3. **Bisect.** Otherwise the batch is halved until one entry fails alone. Both halves gate at the
    same time on different Macs, and every entry that passes along the way lands. If the newer half
    is still waiting when the older half finishes with a verdict, it can also use that Mac during
@@ -7539,6 +7545,7 @@ qk notify check           # look for a stuck queue now
 |---|---|---|
 | `held-owner` | The queue stopped for a cause only you can fix | On |
 | `held-session` | The queue stopped for a cause an agent fixes | Off |
+| `main-broken` | The queue stopped because `main` itself fails a test, so nothing lands until it is fixed | On |
 | `came-back` | An entry failed its gate or conflicts with `main` | On |
 | `stuck` | A gate is stuck, the queue's doctor finds the queue stuck, or `qk doctor` reports an error, such as a [declared device](#declared-devices) no Mac reaches | On |
 | `flaky` | A failed test passed alone | On |

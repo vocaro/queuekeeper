@@ -1686,14 +1686,22 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   that fails alone, with the base passing, is sent back and the rest gate again at once. An entry
   that does not apply alone, such as a stacked one, is judged by the prefixes just before it and
   with it. When several entries each break a test, one goes back at a time. The batch bisects by
-  whole gates if no rerun confirms a failure, a test fails on the base too, entries fail only
-  together, a run gives no clear answer, an entry changes the sibling revisions the tree loads,
-  another entry adds or changes a failed test that passed alone, or the trace gets no admission
-  within `TRACE_LIMIT` (30 min) or runs longer than that.
+  whole gates if no rerun confirms a failure, entries fail only together, a run gives no clear
+  answer, an entry changes the sibling revisions the tree loads, another entry adds or changes a
+  failed test that passed alone, or the trace gets no admission within `TRACE_LIMIT` (30 min) or
+  runs longer than that.
   A send-back's diagnostics also list changed repository-relative paths named in failed
   `qk unittest` output. Tests that scan source files can include those paths in their assertion
   messages. If the tests' modules, direct imports and failure output identify no changed path,
   the worker says it cannot tell whether the tests read other changed files.
+- **A test that main fails too.** A test that fails on the base runs there again, up to
+  `failure_trace.MAIN_RUNS` (3) times in all, since one run cannot tell broken from flaky. If every run
+  fails and the trace blames no entry, no batch can pass until main is fixed: `Worker.failed_on_main`
+  gives the reason, and the queue holds for a session and sends nothing back (vocaro/queuekeeper#692).
+  The hold's event has the `cause` `main-broken`, by which `notify` tells the owner. If a run on main
+  passes, the test is flaky: its record in `flakes` has `onMain`, and the batch gates again once
+  (`gate_flaky_again`), then holds. A lone entry, also one at the end of a bisect, is tried on main the
+  same way before it is sent back, except for a test that it adds.
 - **A refused gate.** A `qk unittest` lane whose log has no summary and a refusal ending
   `nothing ran` is not rerun. The worker sends back the one entry whose tree alone gives the
   refusal or that changes a module it names; with none or several, it bisects. The same refusal in
@@ -5300,7 +5308,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 | `batch.pushed` | A batch was pushed to `main`, or a push without an answer was found there (`reconciled`) | `head`, `base`, `entries`, `ungated`, `reconciled` |
 | `test.flaky` | A failed test passed alone at least once | `test`, `commit`, `issue`, `landed`, `entries` |
 | `round.together` | A search for the entries that fail together ended | `probes`, `atOnce`, `seconds` |
-| `queue.held` | The queue stopped | `why`, `for` (`owner` or `session`) |
+| `queue.held` | The queue stopped | `why`, `for` (`owner` or `session`), `cause` (only when `main` itself fails a test: `main-broken`) |
 | `queue.resumed` | A hold was cleared | `was` |
 | `queue.closed` | The queue was closed to new entries | `why`, `by`, `until` |
 | `queue.renewed` | A closure's deadline moved, by `close --extend` | `why`, `by`, `until` |
