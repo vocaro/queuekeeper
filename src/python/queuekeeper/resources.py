@@ -951,6 +951,10 @@ TAKEN_POLL = 2
 BACKFILL_MARGIN_SECONDS = 60
 BACKFILL_MARGIN_SHARE = 0.25
 BACKFILL_READ_SECONDS = 60
+# Passing queued exclusive work (the owner's decision, 2026-12-26, vocaro/queuekeeper#579): a later one-slot request may
+# start ahead of it while work admitted before it asked still runs and has held its slot for at least this many seconds
+# (Admission._pass).
+EXCLUSIVE_PASS_SECONDS = 600
 # What a refusal behind queued exclusive work adds after that work's label, before the running work it waits for
 # (Admission._waited_for), which waiting_brief leaves out; the most holders it names; and why the end of one is
 # unknown, by the reason Admission._expected_free gives (vocaro/queuekeeper#579).
@@ -1013,6 +1017,14 @@ def queued_requests(queue):
     if live != recorded:
         record_queue(queue, live)
     return live
+
+
+def admitted_at(owner, now):
+    """When a guard owner was admitted, or None when its entry gives no usable time: none, one without a time zone or
+    one after now."""
+    try: moment = datetime.fromisoformat(owner["admitted"])
+    except (KeyError, ValueError, TypeError): return None
+    return moment if moment.tzinfo is not None and moment <= now else None
 
 
 def withdrawal_requested(directory, request, identity):
@@ -1585,6 +1597,8 @@ class Admission:
         # What this request was admitted on as backfill beside a waiting whole-host lane (_backfill), for its admitted
         # and ended lines, or None; and the timing baselines it judged by, with when each was read.
         self.backfill, self.baselines = None, {}
+        # The queued exclusive requests this one-slot request passed, for its admitted line, or None (_pass).
+        self.passed = None
 
     def _widen(self):
         """Settle the width the request asked for against this Mac's slots, which every Mac sets for itself. A lane that
@@ -2274,27 +2288,55 @@ class Admission:
         read, since every waiting request asks at each attempt. Empty with none recorded. It decides nothing."""
         now = datetime.now(timezone.utc)
 
-        def admitted(owner):
-            try: moment = datetime.fromisoformat(owner["admitted"])
-            except (KeyError, ValueError, TypeError): return None
-            return moment if moment.tzinfo is not None and moment <= now else None
-
         def clock(moment):
             moment = moment.astimezone()
             return moment.strftime("%H:%M" if moment.date() == now.astimezone().date() else "%Y-%m-%d %H:%M")
 
         # One whose admission time cannot be read comes last.
         holders = sorted((owner for identity, owner in state["owners"].items() if identity not in self.stranded),
-                         key=lambda owner: admitted(owner) or datetime.max.replace(tzinfo=timezone.utc))
+                         key=lambda owner: admitted_at(owner, now) or datetime.max.replace(tzinfo=timezone.utc))
         named = []
         for owner in holders[:HOLDERS_NAMED]:
-            since, (end, why) = admitted(owner), self._expected_free(owner, now)
+            since, (end, why) = admitted_at(owner, now), self._expected_free(owner, now)
             until = (f"usually done by {clock(end)}" if end is not None else
                      f"end unknown: {END_UNKNOWN[why]}" if why in END_UNKNOWN else "end unknown")
             named.append(f"{str(owner.get('label') or 'an unnamed owner')[:LABEL_LIMIT]} "
                          f"(since {clock(since) if since is not None else 'an unknown time'}, {until})")
         if len(holders) > HOLDERS_NAMED: named.append(f"and {len(holders) - HOLDERS_NAMED} more")
         return EXCLUSIVE_WAITS_FOR + "; ".join(named) if named else ""
+
+    def _pass(self, waiters, own, state):
+        """The queued exclusive requests this one-slot request may pass, as its admitted line records them, or None when
+        any request that holds it back may not be passed: a whole-host or wide lane, a place held for another Mac's, or
+        an exclusive request with no holder from before it (the owner's decision, 2026-12-26, vocaro/queuekeeper#579).
+
+        An exclusive request may be passed while some admission from before it first asked still runs and has held its
+        slot for EXCLUSIVE_PASS_SECONDS. Those holders are a fixed set that only shrinks, since neither its arrival
+        (queuedAt, not asked, which moves) nor an admission's time changes, and work that passed is admitted after it. So
+        once the last of them ends nothing new passes, what passed drains and the exclusive request starts. A time that
+        cannot be read lets nothing pass."""
+        now, holders = datetime.now(timezone.utc), []
+        for identity, owner in state["owners"].items():
+            since = admitted_at(owner, now) if identity not in self.stranded else None
+            if since is not None and (now - since).total_seconds() >= EXCLUSIVE_PASS_SECONDS:
+                holders.append((since, identity, owner))
+        passed = []
+        for waiter in waiters:
+            if waiter["identity"] in own: break
+            if not self._holds(waiter): continue
+            asked = waiter.get("queuedAt")
+            if (waiter.get("wholeHost") or waiter.get("ordinary") or type(asked) not in (int, float)
+                    or not math.isfinite(asked)): return None
+            # The guard records whole seconds: one admitted in the second of the arrival may have come after it.
+            before = [holder for holder in holders if holder[0].timestamp() + 1 <= asked]
+            if not before: return None
+            _since, identity, owner = min(before, key=lambda holder: holder[0])
+            passed.append({"request": waiter.get("request") or waiter["identity"], "pid": waiter["pid"],
+                           "label": str(waiter.get("label") or "an unnamed request")[:LABEL_LIMIT],
+                           "askedAt": datetime.fromtimestamp(asked, timezone.utc).isoformat(timespec="milliseconds"),
+                           "holder": {"identity": identity, "admitted": owner["admitted"],
+                                      "label": str(owner.get("label") or "an unnamed owner")[:LABEL_LIMIT]}})
+        return passed or None
 
     def _backfill_refusal(self, state, label):
         """Why this one-slot request may not backfill a slot kept for the whole-host lane label queued ahead, or
@@ -2358,7 +2400,7 @@ class Admission:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.environment_records = []
         self.blocker = self.blocking_holder = None
-        self.backfill = self.backfill_cause = None
+        self.backfill = self.backfill_cause = self.passed = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             if offload_host.maintenance_pending():
@@ -2430,6 +2472,10 @@ class Admission:
             if ahead is not None and (len(reserved) >= self.maximum if ahead.get("ordinary") else
                                       any(slot < self.slots for slot in reserved) if ahead.get("wholeHost") else reserved):
                 ahead = None
+            # One-slot work that may pass every request holding it back is judged as if none were queued (#579).
+            if ahead is not None and self.ordinary:
+                self.passed = self._pass(waiters, own, state)
+                if self.passed: ahead = None
             # A whole-host request queued ahead keeps the guaranteed slots for itself, so that they drain toward it
             # while lighter heavy work goes on beyond them; exclusive and whole-host requests wait their turn (#174).
             kept = ahead if ahead is not None and ahead.get("wholeHost") and self.ordinary else None
@@ -2593,7 +2639,8 @@ class Admission:
             self._log("admitted", slots=[slot for slot, _fd in self.descriptors],
                       waited=round(self.admitted - self.started, 3), **({"wholeHost": True} if self.whole_host else {}),
                       **({"width": self.wide} if self.wide else {}),
-                      **({"backfill": self.backfill} if self.backfill else {}), **self._seen())
+                      **({"backfill": self.backfill} if self.backfill else {}),
+                      **({"passedExclusive": self.passed} if self.passed else {}), **self._seen())
             return True
 
     def __enter__(self):

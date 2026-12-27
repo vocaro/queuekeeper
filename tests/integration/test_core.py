@@ -2055,6 +2055,222 @@ class ResourceTests(unittest.TestCase):
             for _ in range(5): self.assertFalse(request._attempt())
         self.assertEqual(read.call_count, 1)
 
+    def start(self, label, ago=0, **kind):
+        """An admission in this process, admitted now, whose guard entry then says that it was admitted ago seconds back."""
+        with contextlib.redirect_stderr(StringIO()):
+            running = resources.Admission(label, timeout=0, **kind).__enter__()
+        # What this process asks next is a request of its own, not work nested in this one.
+        os.environ.pop(resources.TOKEN)
+        if ago: self.backdate(running, ago)
+        return running
+
+    def backdate(self, running, ago):
+        state = json.loads(running.guard.read_text())
+        moment = datetime.now(timezone.utc) - timedelta(seconds=ago)
+        state["owners"][running.identity]["admitted"] = moment.isoformat(timespec="seconds")
+        resources.publish_guard(running.guard, state)
+
+    def end(self, running):
+        running.__exit__(None, None, None)
+        os.environ.pop(resources.TOKEN, None)
+
+    def exclusive_asked(self, label, ago):
+        """An exclusive request that first asked ago seconds back, refused once and so queued."""
+        with resources.request_order(time.time() - ago): request = resources.Admission(label, exclusive=True, timeout=0)
+        self.assertFalse(request._attempt())
+        return request
+
+    def queued_labels(self):
+        queue = resources.slot_directory() / resources.QUEUE
+        return [waiter["label"] for waiter in json.loads(queue.read_text())["waiters"]] if queue.exists() else []
+
+    def strictly_refused(self, label="later", behind="bench", kind="exclusive", blocker="exclusiveAhead", **asked):
+        """A request that may not pass stops waiting for the queued request, exactly as under strict order."""
+        with contextlib.redirect_stderr(StringIO()), self.assertRaisesRegex(TimeoutError, f"queued ahead of it: {behind}"):
+            with resources.Admission(label, timeout=0, **asked): self.fail("passed")
+        line = self.log_lines()[-1]
+        self.assertNotIn("passedExclusive", line)
+        self.assertEqual((line["wait"]["refusals"], line["wait"]["blockers"]), ({kind: 1}, {blocker: 1}))
+
+    def test_one_slot_work_passes_queued_exclusive_work_while_a_holder_from_before_it_has_run_ten_minutes(self):
+        """vocaro/queuekeeper#579: an exclusive request waited over an hour for one untimed holder, whose end nobody
+        could estimate, and every later one-slot request waited with it beside three to six idle slots."""
+        holder = self.start("dsa-book", ago=4200)
+        bench = self.exclusive_asked("StaticSVG bench", ago=3600)
+        record = json.loads((resources.slot_directory() / resources.QUEUE).read_text())["waiters"]
+        with contextlib.redirect_stderr(StringIO()) as error:
+            later = resources.Admission("later", timeout=0).__enter__()
+        os.environ.pop(resources.TOKEN)
+        # It is told what any admitted request is, as a backfilled one is.
+        self.assertRegex(error.getvalue(), r"\Aheavy: slot 1 after \d+s: later\n\Z")
+        self.assertEqual(json.loads((resources.slot_directory() / resources.QUEUE).read_text())["waiters"], record)
+        admitted = [line for line in self.log_lines() if line["event"] == "admitted"]
+        self.assertNotIn("passedExclusive", admitted[0])
+        asked = datetime.fromtimestamp(bench.ordered, timezone.utc).isoformat(timespec="milliseconds")
+        since = json.loads(holder.guard.read_text())["owners"][holder.identity]["admitted"]
+        self.assertEqual(admitted[1]["passedExclusive"], [
+            {"request": bench.request, "pid": os.getpid(), "label": "StaticSVG bench", "askedAt": asked,
+             "holder": {"identity": holder.identity, "label": "dsa-book", "admitted": since}}])
+        # The exclusive request still needs every slot, and starts once both have ended.
+        self.assertFalse(bench._attempt())
+        self.end(holder)
+        self.assertFalse(bench._attempt())
+        self.end(later)
+        self.assertTrue(bench._attempt())
+        self.assertEqual([slot for slot, _fd in bench.descriptors], [0, 1, 2])
+        self.end(bench)
+
+    def test_one_slot_work_does_not_pass_queued_exclusive_work_without_such_a_holder(self):
+        now = time.time()
+        # A holder admitted within the second in which the exclusive request asked may have been admitted after it:
+        # the guard records whole seconds.
+        cases = [("it has run under ten minutes", [590], now - 300), ("it was admitted after the request asked", [4000], now - 4200),
+                 ("one under ten minutes, one admitted after", [590, 4000], now - 4200),
+                 ("admitted in the second of the ask", [4000], int(now) - 4000 + 0.999), ("no holder runs", [], now - 3600),
+                 ("its admission time is missing", [None], now - 3600), ("no time of the ask", [4000], None),
+                 ("no usable time of the ask", [4000], float("nan"))]
+        for name, holders, asked in cases:
+            with self.subTest(name):
+                self.running_work(*((f"holder {ago}", ago, None) for ago in holders))
+                bench = self.waiter("bench", **({"queuedAt": asked} if asked is not None else {}))
+                self.queue(bench)
+                self.strictly_refused()
+                self.assertEqual(self.queued_labels(), ["bench"])
+        for name, admitted in [("without a time zone", "2020-01-01T00:00:00"), ("in the future", "2999-01-01T00:00:00+00:00"),
+                               ("no time at all", "yesterday")]:
+            with self.subTest(f"an admission time {name}"):
+                self.running_work(("holder", 4000, None))
+                guard = resources.guard_path(os.environ)
+                state = json.loads(guard.read_text())
+                state["owners"]["holder0"]["admitted"] = admitted
+                resources.publish_guard(guard, state)
+                self.queue(self.waiter("bench", queuedAt=now - 3600))
+                self.strictly_refused()
+
+    def test_the_longest_running_holder_from_before_the_exclusive_request_is_the_one_recorded(self):
+        # One whose admission time cannot be read never lets work pass, and stops no other holder from doing so.
+        self.running_work(("newer", 700, None), ("oldest", 5000, None), ("unread", None, None), ("after it", 300, None))
+        self.queue(self.waiter("bench", queuedAt=time.time() - 650))
+        self.end(self.start("later"))
+        passed, = [line for line in self.log_lines() if line["event"] == "admitted"][-1]["passedExclusive"]
+        self.assertEqual((passed["label"], passed["holder"]["label"]), ("bench", "oldest"))
+
+    def test_nothing_new_passes_once_the_last_holder_from_before_the_exclusive_request_has_ended(self):
+        holder = self.start("holder", ago=4200)
+        bench = self.exclusive_asked("bench", ago=3600)
+        passed = self.start("passed")
+        self.end(holder)
+        self.strictly_refused()
+        # What passed overruns: it has now held its slot for longer than ten minutes, and still lets nothing pass.
+        self.backdate(passed, 3000)
+        self.strictly_refused()
+        self.assertFalse(bench._attempt())
+        self.end(passed)
+        self.strictly_refused()
+        self.assertTrue(bench._attempt())
+        self.assertEqual([slot for slot, _fd in bench.descriptors], [0, 1, 2])
+        os.environ.pop(resources.TOKEN)
+        # Exclusive work runs alone, however long it runs.
+        self.backdate(bench, 4000)
+        with contextlib.redirect_stderr(StringIO()), \
+                self.assertRaisesRegex(TimeoutError, "it waits behind exclusive work holding the host: bench"):
+            with resources.Admission("beside", timeout=0): self.fail("admitted beside exclusive work")
+        self.end(bench)
+        self.end(self.start("afterward"))
+        self.assertNotIn("passedExclusive", self.log_lines()[-2])
+
+    def test_either_side_of_a_pass_may_be_withdrawn(self):
+        holder = self.start("holder", ago=4200)
+        with self.subTest("the exclusive request"):
+            bench = self.exclusive_asked("bench", ago=3600)
+            passed = self.start("passed")
+            with self.assertRaises(TimeoutError): raise bench._withdraw(TimeoutError("withdrawn"))
+            self.assertEqual(self.queued_labels(), [])
+            self.end(passed)
+            self.end(self.start("later"))
+            self.assertEqual(["passedExclusive" in line for line in self.log_lines()
+                              if line["event"] == "admitted" and line["label"] != "holder"], [True, False])
+        with self.subTest("the request that would pass, while a limit keeps it waiting"):
+            bench = self.exclusive_asked("second bench", ago=3600)
+            waiting = resources.Admission("waiting", timeout=0)
+            with patch.object(resources, "cpu_busy", return_value=(99.0, 15.0)): self.assertFalse(waiting._attempt())
+            self.assertEqual(self.queued_labels(), ["second bench", "waiting"])
+            with self.assertRaises(TimeoutError): raise waiting._withdraw(TimeoutError("withdrawn"))
+            self.assertNotIn("passedExclusive", self.log_lines()[-1])
+            self.assertEqual(self.queued_labels(), ["second bench"])
+        with self.subTest("work that passed, stopped as it runs"):
+            passed = self.start("stopped")
+            passed.__exit__(processes.Interrupted, processes.Interrupted(signal.SIGTERM, "in a test"), None)
+            os.environ.pop(resources.TOKEN, None)
+            self.end(holder)
+            self.assertTrue(bench._attempt())
+            self.end(bench)
+
+    def test_one_slot_work_passes_only_when_exclusive_requests_it_may_pass_are_all_that_holds_it_back(self):
+        """vocaro/queuekeeper#579: work that passes exclusive work still waits behind a whole-host lane queued ahead."""
+        now = time.time()
+        os.environ["HEAVY_SETTLE_SECONDS"] = "0"
+        self.running_work(("holder", 4200, None), ("newer", 700, None))
+        first, second = self.waiter("bench", queuedAt=now - 3600), self.waiter("second", queuedAt=now - 650)
+        gate = self.waiter("gate", wholeHost=True, queuedAt=now - 60, seen=now + 60)
+        place = {**self.waiter("gate", wholeHost=True, queuedAt=now - 60, seen=now + 60), "heldFor": "studio"}
+        wide = self.waiter("gate", wholeHost=True, width=2, queuedAt=now - 60, seen=now + 60)
+        for name, lane in [("whole-host lane", gate), ("place for another Mac's lane", place), ("wide lane", wide)]:
+            with self.subTest(name):
+                self.queue(first, lane)
+                self.strictly_refused()
+        with self.subTest("the whole-host lane first"):
+            self.queue(gate, {**first, "queuedAt": now - 30})
+            self.strictly_refused(behind="gate", kind="wholeHost", blocker="wholeHostAhead")
+        with self.subTest("a lane that stopped asking, and one-slot work, hold nothing back"):
+            self.queue(first, {**gate, "seen": now - resources.PLACE_SECONDS - 1},
+                       self.waiter("one-slot", ordinary=True, queuedAt=now - 60, seen=now))
+            self.end(self.start("later"))
+        with self.subTest("two exclusive requests, each with a holder from before it"):
+            self.queue(first, second)
+            self.end(self.start("later"))
+            passed = [line for line in self.log_lines() if line["event"] == "admitted"][-1]["passedExclusive"]
+            self.assertEqual([(each["label"], each["holder"]["label"]) for each in passed],
+                             [("bench", "holder"), ("second", "holder")])
+        with self.subTest("two exclusive requests, the first with none"):
+            self.running_work(("newer", 700, None))
+            self.queue(first, second)
+            self.strictly_refused()
+            self.queue(second)
+            self.end(self.start("later"))
+
+    def test_only_one_slot_work_passes_queued_exclusive_work(self):
+        self.running_work(("holder", 4200, None))
+        for name, kind in [("wide", {"width": 2}), ("whole-host", {"whole_host": True}), ("exclusive", {"exclusive": True})]:
+            with self.subTest(name):
+                self.queue(self.waiter("bench", queuedAt=time.time() - 3600))
+                self.strictly_refused(**kind)
+
+    def test_the_usual_limits_still_refuse_work_that_may_pass_queued_exclusive_work(self):
+        """It is judged as if no exclusive request were queued, so the refusal names the limit that keeps it waiting."""
+        os.environ["HEAVY_SETTLE_SECONDS"] = "0"
+        self.start("holder", ago=4200)
+        self.exclusive_asked("bench", ago=3600)
+        def refused(kind, words, busy=10.0, level=1, **asked):
+            with self.subTest(kind), patch.object(resources, "cpu_busy", return_value=(busy, 15.0)), \
+                    patch.object(resources, "memory_level", return_value=level), contextlib.redirect_stderr(StringIO()):
+                with self.assertRaisesRegex(TimeoutError, words), resources.Admission("later", timeout=0, **asked):
+                    self.fail("admitted")
+                line = self.log_lines()[-1]
+                self.assertEqual(line["wait"]["refusals"], {kind: 1})
+                self.assertNotIn("passedExclusive", line)
+        refused("cpu", "over its CPU limit a Mac admits only its first job", busy=99.0)
+        model = self.start("model run", model=True)
+        refused("model", "the on-device model, one run at a time, is held by model run", model=True)
+        # Both guaranteed slots are held now, so the next slot is one beyond them.
+        refused("memory", "memory pressure", level=2)
+        with patch.dict(os.environ, {"HEAVY_SETTLE_SECONDS": "3600"}): refused("settle", "HEAVY_SETTLE_SECONDS")
+        with patch.object(resources, "memory_level", return_value=1): extra = self.start("extra")
+        self.assertEqual([slot for slot, _fd in extra.descriptors], [2])
+        refused("slots", "every slot up to")
+        self.end(extra)
+        self.end(model)
+
     def test_an_exclusive_request_that_ended_or_changed_identity_does_not_hold_heavy_work(self):
         queue = resources.slot_directory() / "exclusive-queue.json"
         self.hold(0)

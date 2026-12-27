@@ -3347,7 +3347,10 @@ def queued_ahead(directory, slots, maximum, owners, own=None, before=None):
     hold nothing back, and the reading looks past them, as admission does. own is the identity of the asking
     work's own place in this queue (resources.Place): what is queued behind it holds nothing back from it.
     before is this request's arrival on this Mac's clock, carried unchanged after the first dispatch;
-    newer dated arrivals cannot hold it back. Ordinary waiters share and are not capacity blockers."""
+    newer dated arrivals cannot hold it back. Ordinary waiters share and are not capacity blockers. One part of
+    admission's rule is left out: one-slot work that may pass a queued exclusive request while an old holder runs
+    (resources.Admission._pass, vocaro/queuekeeper#579) still reads it as queued ahead, so placement counts no
+    room on a Mac where the work could pass, and the work passes only once it asks that Mac's own admission."""
     try: recorded = json.loads((directory / QUEUE).read_text())["waiters"]
     except (OSError, ValueError, KeyError, TypeError): return None
     if not isinstance(recorded, list): return None
