@@ -709,6 +709,9 @@ and shows the core's options when one fails.
 `parameters.inventory` load every plugin that comes with Queuekeeper in a process of its own, so that the refusal names
 the plugin and how to switch it on. The core keeps no list of plugins' parameters.
 
+`tests/architecture/test_command_parameters.py` fails when the core defines a parameter that a plugin adds, or one whose
+name or help speaks of a platform and is not in its short list of reasons.
+
 ### Adding a configuration key
 
 A key a plugin adds to `queuekeeper.json`, at the top level or in a lane, is written in four places, and
