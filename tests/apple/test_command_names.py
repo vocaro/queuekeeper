@@ -17,7 +17,7 @@ from queuekeeper_apple import flakes, lane_tests, settings
 from queuekeeper_mobile import device_lanes, device_pass
 from queuekeeper_mobile import settings as mobile_settings
 
-ACTIONS = {"simulator-tests", "xctest", "simulator-pool", "app", "results", "cursor-tracking"}
+ACTIONS = {"simulator-tests", "xctest", "simulator-pool", "app", "results", "cursor-tracking", "github-artifacts"}
 TESTS = ["--scheme", "App", "--runtime", "iOS-27-0", "--device", "iPhone-17-Pro", "--"]
 
 

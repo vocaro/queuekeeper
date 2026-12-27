@@ -6924,6 +6924,45 @@ Everything lives under `~/Library/Application Support/queuekeeper/apps/NAME/`: a
 worktree, each platform's DerivedData in `derived/` (kept warm, listed by `qk disk` once idle), the
 newest two builds per platform in `kept/`, and each build's log in `logs/`.
 
+### Private GitHub release archives for SwiftPM
+
+GitHub answers the download URL of a private repository's release archive with 404, even with a token,
+so SwiftPM cannot fetch a binary target from one. The Apple plugin fetches such archives through
+GitHub's API and puts them in SwiftPM's artifact cache, where SwiftPM finds them. Name the packages in
+`queuekeeper.json`:
+
+```json
+"githubArtifacts": ["StaticSVG", "."]
+```
+
+Each entry is a dependency's identity in the project's `Package.resolved`, or `.` for the project's own
+`Package.swift`. Before each admitted lane, group or `qk admit` command, on the Mac that runs it,
+Queuekeeper reads the package's manifest at the exact commit that `Package.resolved` pins, as text and
+without running it, and downloads each release archive it names. A `self` lane prepares nothing, since it
+is not admitted. A project without the key is unaffected.
+
+- **What is checked.** Each archive must match the SHA-256 that the manifest pins before it enters the
+  cache, and one already there is checked again. Bytes that do not match stop the run and are left as
+  they are. No manifest, pin or published archive is ever changed.
+- **What the manifest must say.** The target gives its `url` and `checksum` as literal strings, one after
+  the other, and the URL is a `.zip` of a github.com release. A named package with no such target stops
+  the run.
+- **Credentials.** `GH_TOKEN` or `GITHUB_TOKEN`, then `gh auth token`, then Git's credential helper for
+  github.com, never with a prompt. The token needs read access to the repository, on every Mac that
+  builds. It goes to GitHub's API alone, not to the storage GitHub redirects to, and is never printed.
+  An archive already in the cache needs none.
+
+To prepare them by hand, as for a build started outside admission, or one that keeps its packages in a
+cache of its own (SwiftPM's `--cache-path`, Xcode's `-packageCachePath`):
+
+```sh
+qk apple github-artifacts                      # what githubArtifacts lists
+qk apple github-artifacts StaticSVG --cache-path .build/packages
+```
+
+SwiftPM names a cached archive by its URL in a way it does not document, read from SwiftPM 6.2 to 6.4.
+After a new Xcode, resolve once with an empty cache: a warm cache does not show that a download works.
+
 ### Unity editors
 
 A project that lists the Unity plugin runs its editor unattended. Unity's lock, `Library/`, `Temp/` and

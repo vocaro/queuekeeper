@@ -6,7 +6,7 @@ import contextlib
 
 from queuekeeper import command_list, plugins
 from queuekeeper_mobile import platforms
-from . import app_builds, app_registrations, apple_platform, run_results, map_recorder, xctest_shards
+from . import app_builds, app_registrations, apple_platform, github_artifacts, run_results, map_recorder, xctest_shards
 from queuekeeper_mac_desktop import foreground, reservations
 from .simulators import commands as simulator_commands, matrix, pool as simulator_pool
 from .voiceover import state as voiceover_state
@@ -61,6 +61,7 @@ def register():
     if ABANDONED_VOICEOVER not in getattr(foreground, "RECOVERIES", [ABANDONED_VOICEOVER]):
         foreground.RECOVERIES.append(ABANDONED_VOICEOVER)
     for hooks, hook in ((plugins.AROUND_RUN, app_registrations.around_run), (plugins.REPORT_RESULTS, run_results.report),
+                        (plugins.PREPARE_LANE, github_artifacts.configured),
                         (plugins.KEPT_COUNTS, run_results.counts),
                         (plugins.LOG_TOTALS, run_results.LOG_TOTAL),
                         (plugins.TEST_ALLOWANCE, matrix.default_test_allowance),
@@ -78,6 +79,7 @@ def register():
         "simulator-pool": ("list, take, release and prune the project's simulators", simulator_pool.main),
         "app": ("run, build or keep a build of the project's app", app_builds.command),
         "results": ("keep a test run's results, or read a test's history", run_results.main),
+        "github-artifacts": ("fetch private GitHub release archives into SwiftPM's cache", github_artifacts.main),
         "cursor-tracking": ("read, set and restore VoiceOver cursor tracking", cursor_tracking.main),
     }, runners=("simulator-tests", "xctest"))
     if keep_app not in plugins.AFTER_LANDING: plugins.AFTER_LANDING.append(keep_app)

@@ -236,6 +236,7 @@ TOP_LEVEL_KEYS = frozenset({COMMENT, "schemaVersion", "name", "plugins", "lanes"
                             "vmPolicy", "toolchains"})
 # The top-level keys a plugin shipped here adds (hooks.CONFIG_KEYS), by its module, refused the same way.
 PLUGIN_CONFIG_KEYS = {"unity": "queuekeeper_unity", "app": "queuekeeper_apple", "simulatorPool": "queuekeeper_apple",
+                         "githubArtifacts": "queuekeeper_apple",
                          "android": "queuekeeper_android", "emulatorPool": "queuekeeper_android",
                          "emulatorRetention": "queuekeeper_android"}
 # The top-level keys whose plugin adds to the project's agent rule and guard (hooks.AGENT_RULES and AGENT_GUARDS), each
