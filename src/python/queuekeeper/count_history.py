@@ -30,6 +30,13 @@ A pass whose count the owner has shown to be inflated, such as a run that execut
 leaves out (vocaro/queuekeeper#504), is retired by an audit record (retirement_plan, `qk test-count retire`): it is no
 baseline, nor evidence for one, and the history lookup passes over it to the run below. The kept run is not changed.
 
+A lane that runs other lanes, such as a gate that runs a group, counts their tests in its own total, and each of
+them is held to its own history. A fall of such a lane's total needs no trailer of its own when the lanes within it
+explain it: each fall of theirs that a trailer declares is told to the check of the lane around them (declared), and
+the total passes when it fell by no more than those falls together. On 2026-12-26 a gate whose three lanes each ran
+10 fewer tests, each with its trailer, failed with every test passing for want of a fourth trailer naming the gate.
+A fall larger than the declared ones still fails, and says how much of it they leave unexplained.
+
 Between 2026-10-01 and 2026-11-18 the projects committed about 100 edits to their lanes' minimumTests, 30 of them
 ExampleProject's, the number following the tests rather than guarding them.
 """
@@ -40,7 +47,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+
+from . import lane_record
 
 # The trailer by which a commit says its lane's count falls on purpose: `Tests-Removed: gate` or `Tests-Removed: *`.
 TRAILER = "Tests-Removed"
@@ -53,6 +63,9 @@ MAIN_MOVED = "main took"
 # The branch a run's history is read on, as the merge queue lands it: origin's first, else the local one.
 MAINS = ("refs/remotes/origin/main", "refs/heads/main")
 # A nested group on another Mac sends its verdict back through the outer lane's results.
+# The folder, in a run's results, where each lane that ran within it leaves the falls of its count that a trailer
+# declares (declare_up), for the check of that run's own total (declared_in).
+DECLARED_FOLDER = "declared-count-falls"
 GROUP_RECEIPT_PREFIX = ".queuekeeper-group-"
 LANE_RECEIPT_PREFIX = ".queuekeeper-lane-"
 
@@ -543,25 +556,78 @@ def misplaced(root, since, commit, lane):
     return found
 
 
-def dropped(root, store, lane, receipt, here, say=None, group=None):
+def fall(lane, part, fewer, since):
+    """A fall of a lane's count that a trailer declares: of the whole lane, or of part, by fewer tests, measured from
+    the passing run at the commit since."""
+    return {"lane": lane, "part": part, "fewer": fewer, "since": since}
+
+
+def declare_up(lane, falls, environment=None):
+    """Leave the declared falls of a lane that ran within another run in that run's results, which RESULTS_VARIABLE
+    names in environment (os.environ), where the check of its total reads them (declared_in). Nothing is written
+    outside such a run, or with no fall to tell."""
+    outer = (os.environ if environment is None else environment).get(lane_record.RESULTS_VARIABLE)
+    if not outer or not falls: return
+    try:
+        folder = Path(outer) / DECLARED_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{lane}.json").write_text(json.dumps(falls) + "\n")
+    except OSError as error:
+        print(f"queuekeeper: {lane}'s declared fall could not be written into {outer}, so the lane around it wants "
+              f"a {TRAILER} trailer of its own: {error}", file=sys.stderr, flush=True)
+
+
+def declared_in(results):
+    """The declared falls the lanes that ran within a run left in its results folder (declare_up), leaving out
+    whatever is not one."""
+    found = []
+    try: paths = sorted((Path(results) / DECLARED_FOLDER).glob("*.json")) if results is not None else []
+    except OSError: paths = []
+    for path in paths:
+        try: said = json.loads(path.read_text())
+        except (OSError, ValueError): continue
+        found += [each for each in (said if isinstance(said, list) else ())
+                  if isinstance(each, dict) and isinstance(each.get("lane"), str) and isinstance(each.get("since"), str)
+                  and (each.get("part") is None or isinstance(each["part"], str)) and (count(each.get("fewer")) or 0) > 0]
+    return found
+
+
+def explaining(lane, found, since, part, declared):
+    """{lane: tests fewer} of the declared falls that explain a fall of lane's count below the baseline found: those of
+    other lanes, of the same part, measured from a run at the baseline's commit or one of since, the commits of main
+    after it (main_since), so that the trailer that declares each is in a commit after the baseline too. A fall
+    measured from an older run may predate the baseline, which then counted it already."""
+    spans = {found.commit, *since}
+    told = {}
+    for each in declared or ():
+        if each["lane"] != lane and each["part"] == part and each["since"] in spans:
+            told[each["lane"]] = told.get(each["lane"], 0) + each["fewer"]
+    return told
+
+
+def dropped(root, store, lane, receipt, here, say=None, group=None, declared=(), falls=None):
     """Why a whole run of the lane whose own receipt is receipt failed, having executed fewer tests than its last
     passing whole run on main on the same Mac, or None when it did not, or no run on main recorded a count. A Mac with
     no such run is held to the newest on any Mac: the tests that run selected, executed and skipped together, less
     those this run skipped, are the tests it should have executed. A run whose log reports no count at all is held as
     one that executed none. say, if given, is told of a fall a commit's trailer acknowledged. A run that counts parts
-    apart is also held, part by part, to those the same baseline counted: one it no longer has executed none there."""
+    apart is also held, part by part, to those the same baseline counted: one it no longer has executed none there.
+    declared holds the falls (fall) that trailers declare for the lanes that ran within this run, which explain a fall
+    of its total no larger than theirs together, part by part alike. falls, a list, is given each fall of this lane
+    that a trailer declares, its own or those of the lanes within it, to tell the check of a lane around this one."""
     tests = receipt.get("tests") if isinstance(receipt.get("tests"), dict) else {}
     commit = (receipt.get("project") or {}).get("revision")
     environment = receipt.get("isolation")
     found = baseline(root, store, lane, receipt.get("mac"), commit, here, group=group, environment=environment)
     if found is None: return None
-    why = fallen(root, store, lane, receipt, tests, here, found, say, group)
+    why = fallen(root, store, lane, receipt, tests, here, found, say, group, declared=declared, falls=falls)
     if why is not None or not part_tests(tests): return why
     return " Also, ".join(filter(None, (
-        fallen(root, store, lane, receipt, tests, here, found.of(part), say, group, part) for part in found.parts))) or None
+        fallen(root, store, lane, receipt, tests, here, found.of(part), say, group, part, declared, falls)
+        for part in found.parts))) or None
 
 
-def fallen(root, store, lane, receipt, tests, here, found, say, group, part=None):
+def fallen(root, store, lane, receipt, tests, here, found, say, group, part=None, declared=(), falls=None):
     """dropped's reason for one count: the whole lane's, or that of part, one of those counted apart, for which found is
     the baseline's count of it."""
     executed, skipped = (value or 0 for value in selected(tests, part))
@@ -590,13 +656,23 @@ def fallen(root, store, lane, receipt, tests, here, found, say, group, part=None
         return None
     if acknowledged(root, found.commit, commit, lane):
         if say: say(f"{words}, which a commit since says with {TRAILER}: {lane}")
+        if falls is not None: falls.append(fall(lane, part, fewer, found.commit))
         return None
+    told = explaining(lane, found, since, part, declared)
+    within = ", ".join(f"{name} ({lost} fewer)" for name, lost in told.items())
+    if told and fewer <= sum(told.values()):
+        # Every lane within this one is held to its own count, so one that fell with no trailer has failed by itself.
+        if say: say(f"{words}, which the lanes within it explain, each with a commit since that says {TRAILER}: {within}")
+        if falls is not None: falls.append(fall(lane, part, fewer, found.commit))
+        return None
+    partly = (f". The lanes within it explain {sum(told.values())} of these, each with a commit since that says "
+              f"{TRAILER}: {within}, which leaves {fewer - sum(told.values())} unexplained") if told else ""
     wrong = misplaced(root, found.commit, commit, lane)
     hint = (f". {', '.join(wrong)} {'has' if len(wrong) == 1 else 'have'} a {TRAILER} line that is not in the final "
             f"paragraph of its message, where Git reads trailers, so it does not count: move it beside the other "
             f"trailers, such as Co-Authored-By, with no blank line between them") if wrong else ""
     moved = (f". Since that run {MAIN_MOVED} {len(since)} commit{'' if len(since) == 1 else 's'} ({named(root, since)}), "
              f"none of which says {TRAILER}: {lane}") if since else ""
-    return (f"{words}{moved}. If tests were removed on purpose, add the trailer `{TRAILER}: {lane}` to a commit after "
+    return (f"{words}{partly}{moved}. If tests were removed on purpose, add the trailer `{TRAILER}: {lane}` to a commit after "
             f"{found.commit[:12]}; otherwise find what stopped running, such as a bundle, module or file the lane no "
             f"longer selects or whose tests now skip{hint}")

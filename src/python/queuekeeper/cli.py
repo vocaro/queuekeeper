@@ -460,16 +460,22 @@ def judge(lane, result, log, extra=(), expect=None, results=None):
     return result, []
 
 
-def held_to_history(root, name, lane, receipt, group=None):
+def held_to_history(root, name, lane, receipt, group=None, results=None):
     """Raise ValueError when a passing whole run of the lane name executed fewer tests than its last passing whole run
     on main on this Mac, or on any Mac where this one has none (count_history.dropped). A lane that says "exactTests": true is held to its own count instead,
-    and work run here for another Mac is held to the history of the Mac that sent it (remote.held_to_history)."""
+    and work run here for another Mac is held to the history of the Mac that sent it (remote.held_to_history).
+    results is the run's results folder, where the lanes that ran within it left the falls of their counts that a
+    trailer declares, which explain a fall of this lane's total; its own go to the run it is within, if any
+    (count_history.declared_in, declare_up)."""
     if lane.get("exactTests") or os.environ.get(remote.DISPATCHER): return
     try: store = remote.store(root)
     except (OSError, RuntimeError, subprocess.SubprocessError): return
+    falls = []
     why = count_history.dropped(root, store, name, receipt, remote.HERE,
-                                say=lambda words: print(f"queuekeeper: {words}", file=sys.stderr, flush=True), group=group)
+                                say=lambda words: print(f"queuekeeper: {words}", file=sys.stderr, flush=True), group=group,
+                                declared=count_history.declared_in(results), falls=falls)
     if why is not None: raise ValueError(why)
+    count_history.declare_up(name, falls)
 
 
 def said_notice(directory, name, lane, limit, stall=False):
@@ -3034,7 +3040,7 @@ def perform(argv, report, *, start_project=None):
                                 found = lane_record.measure(log, results)
                                 held_to_history(root, name, member,
                                                 {**receipt, "tests": count_history.measured(found)},
-                                                group=args.lane)
+                                                group=args.lane, results=results)
                             return status
                         return parallel.lanes(tree, wrapped, directory / "lanes", jobs, judged, receipt, on_stop,
                                               results_directory=directory / "results", fail_fast=fail_fast, pace=pace,
@@ -3245,7 +3251,7 @@ def perform(argv, report, *, start_project=None):
             if tests is not None: receipt["tests"] = tests
             try:
                 status, unmeasured = judge(lane, result, log, extra, args.expect, directory / "results")
-                if status == 0 and whole: held_to_history(root, args.lane, lane, receipt)
+                if status == 0 and whole: held_to_history(root, args.lane, lane, receipt, results=directory / "results")
             except ValueError as error:
                 concluded(2, error=str(error))
                 raise
