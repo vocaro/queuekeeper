@@ -3018,8 +3018,8 @@ One passing run does not show that a test that failed under load is fixed. Run i
 qk run tests --repeat 10 --erase --only ExampleTests/QuickLookTests
 ```
 
-`--repeat N` runs the lane's `qk apple simulator-tests` tests N times on one build, each on a pool member
-taken afresh. `--erase` erases the member before each run, and `--template` copies its kind's warmed
+The mobile plugin adds `--repeat`, and the Apple plugin `--erase`, `--template` and `--only`. `--repeat N`
+runs the lane's `qk apple simulator-tests` tests N times on one build, each on a pool member taken afresh. `--erase` erases the member before each run, and `--template` copies its kind's warmed
 template instead. `--only TEST`, repeated, replaces the lane's own selection; a wrapper script must
 pass its arguments on for this to work. The series holds one admission with N times the lane's
 `timeout`. Each run prints its outcome, member, counts, seconds and load; `series.json` in the
@@ -4977,7 +4977,7 @@ qk remote setup --runtimes [--check]
 ```
 
 Run it at setup and whenever either Mac gains a runtime; `qk doctor` runs it itself when the
-runtimes differ. The Apple plugin provides it; a project without that plugin gets a refusal. It
+runtimes differ. The Apple plugin adds `--runtimes`, which a project without that plugin does not have. It
 makes the Macs hold the same runtimes of this Mac's Xcode:
 
 - A runtime on one Mac only that nothing uses (no pin and no device record names it) is deleted

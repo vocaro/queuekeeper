@@ -228,8 +228,8 @@ assert offload_host.match_reads([]) == {} and offload_host.match_refusal([], {})
 assert plugins.COMMAND_KEPT_HERE == []
 assert not hasattr(remote, "simulators")
 assert plugins.kept_here(["xcrun", "simctl", "boot", "5B0E6C51-2D3A-4F7B-9C1E-0A4B8D2F6E13"]) is None
-# Without the Apple plugin, `qk remote setup --runtimes` is refused before it reaches another Mac.
-assert plugins.REMOTE_SETUP_RUNTIMES == []
+# Without the Apple plugin, `qk remote setup` has no --runtimes.
+assert plugins.COMMAND_OPTIONS == {} and plugins.OPERATIONS == {}
 assert not any(hasattr(remote, name) for name in ("match_runtimes", "runtime_plan", "download_command", "download_runtime"))
 # The runtime images' reads and changes are the Apple plugin's (queuekeeper_apple/simulators/runtime_host.py); the core
 # keeps only the transport that sends a plugin's host program and a file (ask, send_file, fetch_file).
@@ -237,12 +237,7 @@ from queuekeeper import offload_host
 assert not any(hasattr(remote, name) for name in ("runtime_images", "send_runtime", "fetch_runtime"))
 assert not any(hasattr(offload_host, name) for name in ("images", "delete_runtime", "receive", "stage", "image_file"))
 assert all(callable(getattr(remote, name)) for name in ("send_file", "fetch_file"))
-try:
-    remote.setup("fixture", [], [], True, runtimes=True)
-except ValueError as refusal:
-    assert "no plugin loaded here provides it" in str(refusal), refusal
-else:
-    raise AssertionError("--runtimes was not refused")
+assert "--runtimes" not in cli.command_parser(True)[1]["remote"].format_help()
 with (
     patch.object(remote, "connection", return_value={}),
     patch.object(remote, "slow_connection", return_value=None),

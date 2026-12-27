@@ -36,6 +36,8 @@ adapters](../../../../doc/developer_guide.md#mobile-platform-adapters)).
 - **`qk devices pass`**: a release's pass over physical devices, one after another. `{udid}`, `{serial}` and `{key}`
   in its command become the device's identifier and its entry's key.
 - **The `devices` and `deviceRunMinutes` lane keys**, with the device windows an admitted run waits in.
+- **Options of the core's commands**: `qk run --repeat N`, which runs a lane's simulator or emulator tests
+  N times.
 - **`qk doctor`** gets a check of the devices the owner declared, using each platform's listing on every Mac.
 
 The behavior is documented in the user guide's [Physical devices](../../../../doc/user_guide.md#physical-devices)

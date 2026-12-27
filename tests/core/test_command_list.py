@@ -24,11 +24,7 @@ class CommandList(unittest.TestCase):
         return status, printed.getvalue(), errors.getvalue()
 
     def test_every_command_is_listed_once(self):
-        found = []
-        def parsed(parser, *_):
-            found.extend(next(action for action in parser._actions if action.dest == "action").choices)
-            raise SystemExit(0)
-        with patch.object(command_list.Parser, "parse_args", parsed): self.qk("doctor")
+        found = list(cli.command_parser(True)[1])
         listed = [name for commands in command_list.listed().values() for name in commands]
         self.assertCountEqual([*listed, *command_list.INTERNAL], found)
 

@@ -1,5 +1,5 @@
 """Give this Mac and another Mac of the farm the same simulator runtimes of the Xcode at this Mac's developer
-directory, for `qk remote setup --runtimes` (queuekeeper.plugins.REMOTE_SETUP_RUNTIMES) and `qk doctor`
+directory, for `qk remote setup --runtimes` (command_options.Runtimes) and `qk doctor`
 (doctor.fix_hosts).
 
 The plan and its order are the Apple platform's: which runtime each Mac lacks, whether it is deleted where nothing

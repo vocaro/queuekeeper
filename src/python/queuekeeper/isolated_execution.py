@@ -584,8 +584,8 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
                   'unlockedScreen set to true, with the target in the profile instead of apps' if guest_gui else
                   'No isolation executor is available')
         raise isolation.Unavailable(f'{name} requires isolation {request}. {observed.words()}. {reason}. Nothing ran')
-    if (getattr(args, 'serial', False) or getattr(args, 'repeat', None) or getattr(args, 'erase', False)
-            or getattr(args, 'template', False) or getattr(args, 'only', None) or getattr(args, 'sibling', None)
+    # A run with an option of a plugin's was refused before the plugin loaded (parameters.refuse_unread).
+    if (getattr(args, 'serial', False) or getattr(args, 'sibling', None)
             or getattr(args, 'checkout_slot', None) is not None or getattr(args, 'checkout_wait', None) is not None
             or getattr(args, 'unlocked_screen', False) or os.environ.get(resources.TOKEN)
             or (os.environ.get(remote.QUEUE_GATE) and queue_dispatch is None) or os.environ.get(remote.DISPATCHER)):

@@ -6,6 +6,7 @@ import contextlib
 from io import StringIO
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import signal
@@ -17,8 +18,9 @@ from unittest.mock import patch
 import zlib
 
 import host_isolation  # first, as every test module
-from queuekeeper import offload_host, plugins, processes, remote
-from queuekeeper_apple import doctor
+from queuekeeper import cli, offload_host, parameters, plugins, processes, remote
+from queuekeeper_apple import command_options
+from queuekeeper_mobile import command_options as mobile_options
 from queuekeeper_apple.simulators import runtime_host, runtimes
 
 
@@ -101,29 +103,37 @@ class DownloadTests(unittest.TestCase):
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_the_apple_plugin_answers_remote_setup_runtimes_once(self):
-        calls = []
-        with patch.object(plugins, "REMOTE_SETUP_RUNTIMES", []), \
-                patch.object(runtimes, "match_runtimes", side_effect=lambda host, check: calls.append((host, check)) or 0):
-            doctor.register()
-            doctor.register()
-            self.assertEqual(plugins.REMOTE_SETUP_RUNTIMES, [runtimes.match_runtimes])
-            self.assertEqual(remote.setup("fake", [], [], True, runtimes=True), 0)
-        self.assertEqual(calls, [("fake", True)])
+    def setUp(self):
+        for registry in (plugins.COMMAND_OPTIONS, plugins.OPERATIONS):
+            patcher = patch.dict(registry, clear=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        mobile_options.register()
+        for _ in range(2): command_options.register()
 
-    def test_the_apple_plugin_registers_with_a_core_that_has_no_hook(self):
-        # An older core evens out the runtimes itself and has no REMOTE_SETUP_RUNTIMES.
-        with patch.object(plugins, "REMOTE_SETUP_RUNTIMES", []):
-            del plugins.REMOTE_SETUP_RUNTIMES
-            doctor.register()
-            self.assertFalse(hasattr(plugins, "REMOTE_SETUP_RUNTIMES"))
-            plugins.REMOTE_SETUP_RUNTIMES = []
+    def read(self, *words):
+        return parameters.read(*cli.command_parser(True), list(words), Path.cwd())
 
-    def test_without_a_plugin_that_provides_it_core_refuses_runtimes(self):
-        with patch.object(plugins, "REMOTE_SETUP_RUNTIMES", []), contextlib.redirect_stdout(StringIO()) as output:
-            with self.assertRaisesRegex(ValueError, "no plugin loaded here provides it"):
-                remote.setup("fake", [], [], False, runtimes=True)
-        self.assertEqual(output.getvalue(), "")
+    def test_remote_setup_runtimes_evens_out_the_runtimes_in_place_of_the_setup(self):
+        with patch.object(remote, "chosen", side_effect=lambda host: f"chosen {host}"), \
+                patch.object(runtimes, "match_runtimes", return_value=3) as match:
+            self.assertIsNone(plugins.answer(None, {}, self.read("remote", "setup", "--check")))
+            for words in (["numpy"], ["--import", "numpy"], ["--plan"], ["--toolchain", "tool"], ["--rev", "HEAD"], ["--json"]):
+                with self.subTest(words), self.assertRaisesRegex(ValueError, "evens out only the simulator runtimes"):
+                    plugins.answer(None, {}, self.read("remote", "setup", "--runtimes", *words))
+            match.assert_not_called()
+            self.assertEqual(plugins.answer(None, {}, self.read("remote", "setup", "--runtimes", "--check", "--host", "fake")), 3)
+        match.assert_called_once_with("chosen fake", True)
+
+    def test_a_series_becomes_the_lanes_own_arguments(self):
+        words = lambda *given: plugins.lane_arguments(self.read("run", "tests", *given))
+        self.assertEqual(words(), [])
+        self.assertEqual(words("--repeat", "3", "--erase", "--only", "A/a", "--only", "B/b"),
+                         ["--repeat", "3", "--erase", "--only", "A/a", "--only", "B/b"])
+        self.assertEqual(words("--repeat", "1", "--template"), ["--repeat", "1", "--template"])
+        with self.assertRaisesRegex(ValueError, "at least 1 run"): words("--repeat", "0")
+        for given in (["--erase"], ["--template"], ["--only", "A/a"]):
+            with self.subTest(given), self.assertRaisesRegex(ValueError, "give --repeat N too"): words(*given)
 
 
 class HostProgramTests(unittest.TestCase):
