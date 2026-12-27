@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401  Keeps every test out of the host's heavy-work admission.
 from host_isolation import stretched
 from queuekeeper import remote
-from queuekeeper_mac_desktop import capture_approvals, readiness
+from queuekeeper_mac_desktop import capture_approvals, foreground_report, readiness
 
 RUNNER = "AppForegroundTests-Runner.app"
 
@@ -167,7 +167,7 @@ class LapseTests(unittest.TestCase):
                  patch.object(capture_approvals, "datetime", wraps=datetime) as clock, \
                  contextlib.redirect_stdout(StringIO()) as output:
                 clock.now.return_value = now
-                self.assertEqual(remote.foreground_report("worker", path), status)
+                self.assertEqual(foreground_report.report("worker", path), status)
             self.assertEqual(ask.call_args_list[0].args, ("worker", {"foreground": True}))
             self.assertIn(message, output.getvalue())
 
@@ -236,7 +236,7 @@ with patch.object(remote, "ask", return_value=json.loads(Path(reply).read_text()
                       "captureApprovals": approvals}
             with self.subTest(approvals), patch.object(remote, "ask", return_value=answer), \
                  contextlib.redirect_stdout(StringIO()) as output:
-                self.assertEqual(remote.foreground_report("worker"), 0)
+                self.assertEqual(foreground_report.report("worker"), 0)
             self.assertEqual("direct screen-capture approval for /usr/libexec/sshd-keygen-wrapper" in output.getvalue(),
                              bool(approvals))
 

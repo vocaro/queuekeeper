@@ -1264,14 +1264,14 @@ def redirected_stdin():
     return not os.isatty(0) and source.st_rdev != os.stat(os.devnull).st_rdev
 
 
-def here_because(args, inherited):
+def here_because(args, work, inherited):
     """Why `qk admit` runs its command on this Mac without offering it to another Mac, or None to offer it there
     first, as a lane is (the owner's decision, 2026-11-07)."""
     if args.here: return "qk admit --here"
     # Work another Mac runs for the Mac that sent it runs there, where it was sent.
     if os.environ.get(remote.DISPATCHER): return "sent here by the Mac that dispatched it"
     # Foreground work holds the foreground of the Mac it runs on (foreground.py).
-    if args.foreground: return "foreground work runs on the Mac whose foreground it holds"
+    if work.foreground: return "foreground work runs on the Mac whose foreground it holds"
     if inherited: return "nested in the admission it inherits"
     # The parts of a self lane share build products, so all run on the Mac where the lane runs (SELF_LANE).
     lane = os.environ.get(SELF_LANE)
@@ -1441,18 +1441,16 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
     # Only a limit of its own goes to another Mac, whose toolkit may not take the option.
     if args.time_limit != processes.DEFAULT_LIMIT: kind += ["--time-limit", f"{args.time_limit:g}"]
     # Foreground work holds the foreground of the Mac it runs on: another Mac's, which queuekeeper takes for it, or this
-    # Mac's, which the session holds within the owner's window. qk remote admit --foreground sends it there.
-    second = args.foreground and plugins.FOREGROUND.foreground_mac()
-    if args.foreground and args.verify:
+    # Mac's, which the session holds within the owner's window. qk remote admit sends it there.
+    work = plugins.asked(args)
+    second = work.foreground and plugins.FOREGROUND.foreground_mac()
+    if work.foreground and args.verify:
         raise ValueError("--verify never sends foreground work: send it to another Mac with "
-                         "qk remote admit --foreground -- COMMAND")
-    if args.app and not args.foreground:
-        raise ValueError("--app names the app under test of foreground work, whose crash-report alerts queuekeeper clears: "
-                         "add --foreground")
-    if args.foreground and not second: plugins.FOREGROUND.require_foreground()
+                         f"{shlex.join(['qk', 'remote', 'admit', *plugins.forwarded(args)])} -- COMMAND")
+    if work.foreground and not second: plugins.FOREGROUND.require_foreground()
     # Nested work runs inside the admission it inherits, here.
     inherited = bool(os.environ.get(resources.TOKEN))
-    reason = here_because(args, inherited)
+    reason = here_because(args, work, inherited)
     # The built-in runners consume their arguments, so an inherited stream does not pin their admission.
     if reason is None and RUN_AGAIN is None and redirected_stdin():
         reason = "its standard input is redirected"
@@ -1504,20 +1502,20 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
     receipt = {"project": source_identity(root), "toolkit": source_identity(TOOLKIT_ROOT),
                "policy": refresh_policy(root, sys.stderr), "command": command,
                "directory": str(Path.cwd()), "exclusive": args.exclusive, "model": args.model,
-               "foreground": args.foreground, "timeLimit": args.time_limit, **placement(reason),
+               "foreground": work.foreground, "timeLimit": args.time_limit, **placement(reason),
                **lane_timing.timeout_exclusion_fields()}
     if pins.held(): receipt["siblings"] = pins.recorded(pins.held())
     with processes.forwarding_signals(), contextlib.ExitStack() as stack:
         asked = time.monotonic()
         waiting = plugins.DEVICES.window_wait("the command", device_window, " ".join(command))
-        if args.foreground and not second: waiting = screen_window_wait("the command", " ".join(command), waiting)
+        if work.foreground and not second: waiting = screen_window_wait("the command", " ".join(command), waiting)
         allowed = waiting.seconds if waiting is not None else lambda seconds: seconds
         closed = plugins.DEVICES.window_closed("the command", waiting)
         if closed is not None: return closed
         def take_foreground(attempt, seconds, acquire):
             return plugins.FOREGROUND.foreground_held(
                 attempt, "the command", " ".join(command), seconds, expected=args.time_limit,
-                why=args.hold_reason, again=shlex.join(["qk", "admit", "--foreground", "--", *command]),
+                why=work.hold_reason, again=shlex.join(["qk", "admit", *plugins.forwarded(args), "--", *command]),
                 acquire=acquire)
 
         def timed_out(seconds, why):
@@ -1550,11 +1548,11 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
             print(f"queuekeeper: the command not run: {message}", file=sys.stderr, flush=True)
             if json_result is not None: json_result.update(outcome="not-run", commandRan=False, reason=message)
             return record_toolchain_refusal(root / ".build/queuekeeper/admit", receipt, message)
-        def work():
+        def run_command():
             # Finalize the alert report before record() writes the receipt, while admission still holds.
             with resources.child_requests(), contextlib.ExitStack() as alert_stack:
-                alerts = plugins.FOREGROUND.guarded_alerts(alert_stack, " ".join(command), receipt, args.app or ()) \
-                    if args.foreground else None
+                alerts = plugins.FOREGROUND.guarded_alerts(alert_stack, " ".join(command), receipt, work.apps) \
+                    if work.foreground else None
                 if isinstance(alerts, int): return alerts
                 # Another Mac's Notification Center windows, under the foreground queuekeeper holds there (#204).
                 blocked = plugins.FOREGROUND.cleared_notifications(receipt) if second else None
@@ -1574,14 +1572,14 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
                     status = processes.supervise(here_command(command, root), cwd=directory, env=variables,
                                                  stdout=sys.stderr if json_result is not None else None,
                                                  on_stop=admission.interrupted, timeout=args.time_limit,
-                                                 kill_after=processes.FOREGROUND_KILL_AFTER if args.foreground
+                                                 kill_after=processes.FOREGROUND_KILL_AFTER if work.foreground
                                                  else processes.KILL_AFTER)
                     status = alerts.judged(status) if alerts is not None else status
                 # What it changed in the worktree's files that Git does not ignore, applied here as from another Mac.
                 if tree is not None: status = remote.brought_back_here(root, sent["commit"], tree[0], status)
                 return status
         try:
-            return record(root / ".build/queuekeeper/admit", receipt, work)
+            return record(root / ".build/queuekeeper/admit", receipt, run_command)
         except processes.TimedOut as error:
             # A backstop for a hang that a busy host can also reach, so the command is unmeasured.
             print(f"queuekeeper: unmeasured: {error}", file=sys.stderr)
@@ -2181,13 +2179,6 @@ def command_parser(plugged):
                       "generative model on the GPU, or Core ML whose compute units include the GPU")
     admission.add_argument("--label", action="append", metavar="NAME",
                          help="require a label on the Mac that runs the command; repeat for each required label")
-    admission.add_argument("--foreground", action="store_true", help="the command takes the screen, keyboard, "
-        "pointer, focus or speech, as Mac VoiceOver and Mac UI tests do: on another Mac queuekeeper holds its foreground for "
-        "the command, waiting while another run holds it; on this Mac the session must hold mac-foreground within "
-        "the owner's window")
-    admission.add_argument("--app", action="append", metavar="NAME", help="with --foreground, the app under test, "
-        "as a crash-report alert names its process; repeat for each. A failed run during which queuekeeper cleared such an "
-        "alert for another process, one that stood longer than one look, is unmeasured; one for NAME stays failed")
     placed = admission.add_mutually_exclusive_group()
     placed.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
         "another Mac: for a command whose products this session uses here afterwards, such as build output, derived "
@@ -2207,9 +2198,6 @@ def command_parser(plugged):
     admission.add_argument("--time-limit", type=float, default=processes.DEFAULT_LIMIT, metavar="SECONDS",
         help=f"seconds the command may run once admitted before it and its processes are stopped and it exits "
         f"{lane_results.UNMEASURED}, unmeasured (default {processes.DEFAULT_LIMIT}); a backstop for a hang")
-    admission.add_argument("--hold-reason", metavar="TEXT", help="with --foreground, why the command may hold "
-        "the foreground for over an hour, which admission warns of otherwise; its --time-limit is also the "
-        "expected release other runs judge the holder by")
     admission.add_argument("--json", action="store_true", help="write a structured result to stdout and send the "
         "command's output to stderr")
     admission.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments, after --; "
@@ -2238,9 +2226,8 @@ def command_parser(plugged):
     logged.add_argument("logs", nargs="*", type=Path, metavar="log", help="a copy of a log, such as another Mac's, "
                         "to read instead of this host's; name the previous generation first")
     distant = commands.add_parser("remote", description="run a lane or other heavy command on another Mac of the farm over "
-        "SSH: qk remote run LANE [-- ARGUMENTS] or qk remote admit [--foreground] -- COMMAND; qk remote passed "
-        "LANE says whether the whole lane passed there at a commit; qk remote foreground says whether its "
-        "foreground is ready")
+        "SSH: qk remote run LANE [-- ARGUMENTS] or qk remote admit -- COMMAND; qk remote passed "
+        "LANE says whether the whole lane passed there at a commit")
     operations = distant.add_subparsers(dest="operation", required=True)
     remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]] [--serial] [--expect N] "
         "[--device KEY] [--device-owner SESSION] [--checkout-slot N] [--checkout-wait SECONDS] "
@@ -2262,13 +2249,7 @@ def command_parser(plugged):
     remote_setup.add_argument("--toolchain", action="append", metavar="LABEL", help="select the declared toolchain (repeatable)")
     remote_setup.add_argument("--rev", metavar="COMMIT", help="use the toolchains declared in this committed revision instead of origin/main")
     remote_setup.add_argument("--json", action="store_true", help="return a declared toolchain check or plan as JSON")
-    remote_foreground = operations.add_parser("foreground", help="say what another Mac lacks for foreground work, "
-        "Mac VoiceOver and Mac UI tests, started over SSH, each with the owner's fix, and which run holds its "
-        f"foreground; exit 0 when the host is configured, {remote.MISCONFIGURED} when its settings need attention, "
-        "or 2 when the lease needs attended recovery or cannot be verified")
-    remote_foreground.add_argument("--capture-runner", metavar="PATH", help="also require a direct "
-        "screen-capture approval record, lapsed or not, for this exact absolute stable runner .app path on the other Mac")
-    for choice in (remote_run, remote_admit, remote_setup, remote_foreground):
+    for choice in (remote_run, remote_admit, remote_setup):
         choice.add_argument("--host", help="the farm's Mac to reach, by its name in `qk farm list`, or an SSH "
                             "destination (default: the first Mac of the farm that takes work now)")
     for choice in (remote_run, remote_admit):
@@ -2299,16 +2280,10 @@ def command_parser(plugged):
     kind.add_argument("--model", action="store_true", help="hold one slot and the model lock of another Mac")
     remote_admit.add_argument("--label", action="append", metavar="NAME",
                          help="require a label on the Mac that runs the command; repeat for each required label")
-    remote_admit.add_argument("--foreground", action="store_true", help="hold another Mac's foreground for the "
-        "command, as Mac VoiceOver and Mac UI tests need, waiting while another run holds it")
-    remote_admit.add_argument("--app", action="append", metavar="NAME", help="with --foreground, the app under "
-        "test, as qk admit's")
     remote_admit.add_argument("--timeout", type=float, metavar="SECONDS",
         help="seconds to wait for admission on the other Mac (default 5400)")
     remote_admit.add_argument("--time-limit", type=float, metavar="SECONDS", help="seconds the command may run "
         f"there once admitted, as qk admit's (default {processes.DEFAULT_LIMIT})")
-    remote_admit.add_argument("--hold-reason", metavar="TEXT", help="with --foreground, why the command may hold "
-        "the foreground for over an hour, as qk admit's")
     remote_admit.add_argument("--git-commit", action="append", metavar="REPOSITORY=SHA", help="verify a full "
         "foreign commit hash in a local repository, so its exact positional argument names no hardware device "
         "(repeatable); device options and known device identifiers still require reservations")
@@ -2451,7 +2426,7 @@ def perform(argv, report, *, start_project=None):
         parser.error(slip)
     root = args.project.resolve()
     if os.environ.get(isolated_execution.GUEST) and args.action == "admit":
-        if (args.foreground or getattr(args, "device", None) or getattr(args, "offload_only", False)
+        if (plugins.asked(args) != plugins.Work() or getattr(args, "offload_only", False)
                 or getattr(args, "offload_wait", False)):
             print("queuekeeper: unsupported nested isolated admission", file=sys.stderr)
             return USAGE

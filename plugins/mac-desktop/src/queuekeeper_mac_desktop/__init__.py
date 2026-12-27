@@ -7,6 +7,7 @@ the core; the core never imports it."""
 
 def register():
     """Add the plugin to the core (queuekeeper.plugins.load)."""
-    from . import display, lane
+    from . import command_options, display, lane
     display.register()
     lane.register()
+    command_options.register()

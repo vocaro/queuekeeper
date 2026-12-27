@@ -3477,7 +3477,7 @@ def main(root, config, args):
             from . import toolchain_install
             return toolchain_install.install(root, host, named, revision, json_output=json_output)
         return setup(host, args.formulae, args.imports or [], args.check, root=root)
-    if args.operation == "foreground": return foreground_report(host, args.capture_runner)
+    asked = plugins.asked(args)
     if args.operation in ("run", "admit") and args.device:
         # Devices the owner declared go to a Mac that reaches them by a declared way: the one asked for, when it does,
         # or else the farm's Mac that takes work now and reaches them by the ways he declared first
@@ -3517,18 +3517,13 @@ def main(root, config, args):
     # Without a leading --, argparse collected the command, and a later -- belongs to it.
     command = args.command + ([] if args.passed is None else ["--", *args.passed]) if args.command else args.passed
     if not command:
-        raise ValueError("Name the command: qk remote admit [--exclusive | --model] [--foreground] -- COMMAND")
+        raise ValueError("Name the command: qk remote admit [--exclusive | --model] -- COMMAND")
     if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
         raise ValueError("--timeout needs a number of seconds, 0 or more")
     if args.time_limit is not None and args.time_limit <= 0:
         raise ValueError("--time-limit needs a positive number of seconds")
-    if getattr(args, "app", None) and not args.foreground:
-        raise ValueError("--app names the app under test of foreground work: add --foreground")
     kind =(["--exclusive"] if args.exclusive else ["--model"] if args.model else []) + \
-        (["--foreground"] if args.foreground else []) + \
-        [word for app in (getattr(args, "app", None) or []) for word in ("--app", app)] + \
-        (["--time-limit", f"{args.time_limit:g}"] if args.time_limit is not None else []) + \
-        (["--hold-reason", args.hold_reason] if getattr(args, "hold_reason", None) else [])
+        plugins.forwarded(args) + (["--time-limit", f"{args.time_limit:g}"] if args.time_limit is not None else [])
     refused = exclusive_refusal(config, command) if args.exclusive else None
     if refused: raise ValueError(f"qk remote admit --exclusive refused: {refused}")
     labels = command_labels(args)
@@ -3553,7 +3548,7 @@ def main(root, config, args):
     # restored for the next run, as for `qk admit`'s offered command (brought_back; vocaro/queuekeeper#80).
     send = lambda: brought_back(root, sent, execute(root, config, host, work, lease=held, sent=sent, slot=slot,
                                                     slot_wait=slot_wait, changes=True), products=False)
-    if args.exclusive and not args.foreground:
+    if args.exclusive and not asked.foreground:
         # Offered while it can start at once, and only then queued there (exclusive_offers).
         parked, by_name = send, host in farm.resting()
         free = ["admit", *kind, "--if-free", "--", *command]
@@ -3570,7 +3565,7 @@ def main(root, config, args):
         send = lambda: not_run_if_busy("the command", sending, called(host))
     with processes.forwarding_signals():
         return plugins.DEVICES.carrying(held, root, host, work, "admit", lambda: offering_here(
-            "qk admit --foreground -- COMMAND", send) if args.foreground else send())
+            f"{shlex.join(['qk', 'admit', *plugins.forwarded(args)])} -- COMMAND", send) if asked.foreground else send())
 
 
 def foreground_lane(root, config, lane, arguments, expect, *, exclude=None, queue_gate=False):
@@ -3797,85 +3792,17 @@ def offering_here(here, send):
                                         f"`{here}`") from None
 
 
-def foreground_readiness(probe, held=False):
+def foreground_readiness(probe):
     """What the Mac desktop plugin's readiness program says of a Mac's screen (its report), or None when no such
-    program is here (providers.readiness_program). probe(program, request) runs the program on that Mac and returns
-    its answer; held says whether a run holds that Mac's foreground."""
+    program is here (providers.readiness_program). probe(program, request) runs the program on that Mac, whose
+    foreground no run holds, and returns its answer."""
     program = providers.readiness_program()
-    return None if program is None else probe(program, {"foreground": {"held": held}})
+    return None if program is None else probe(program, {"foreground": {"held": False}})
 
 
 # Said instead of readiness where no rules can judge it, so that nothing reads as ready.
 UNJUDGED = ("foreground readiness was not checked: the Mac desktop plugin, which holds its rules, is not installed "
             "with this Queuekeeper; install queuekeeper-mac-desktop")
-
-
-def foreground_report(host, capture_runner=None):
-    """Print what another Mac lacks for foreground work started over SSH, each with the owner's fix, and who
-    holds its foreground. A lease needing attended recovery is refused as it is by admission.
-    A caller can also require an approval record, lapsed or not, for its exact stable capture runner."""
-    found = ask(host, {"foreground": True})
-    entry = found.get("entry")
-    held = bool(entry) and entry.get("state") not in (None, "released")
-    screen = foreground_readiness(lambda program, request: ask(host, request, program=program), held)
-    condition = found.get("condition")
-    if condition is None:  # older replies identify a holder without checking its PID there
-        condition = offload_host.reservation_condition(entry, lambda _pid, _start: "held")
-    if entry and entry.get("error"):
-        holder, condition = entry["error"], "unknown"
-    elif condition == "released":
-        holder = "no run holds it"
-    elif condition in ("orphan", "uncertain"):
-        holder = (f"mac-foreground is {condition}, held by {entry.get('ownerChatID')} for {entry.get('purpose')}; "
-                  "the next foreground run there recovers it by itself once the run's work has stopped and what it "
-                  "recorded is put back, or says why it needs attended recovery")
-    elif condition == "unknown":
-        holder = "the recorded run's process could not be verified"
-    else:
-        holder = (f"{entry.get('ownerChatID')} holds it for {entry.get('purpose')}, "
-                  f"expected release {entry.get('expectedReleaseBy')}")
-        late = plugins.FOREGROUND.overrun_sentence(entry.get("expectedReleaseBy"))
-        if late: holder += f"; {late}"
-    print(f"{found.get('mac')}'s foreground: {holder}")
-    if "waiters" in found:
-        if found["waiters"] is None:
-            print("- foreground waiting order unknown")
-        for place, item in enumerate(found["waiters"] or (), 1):
-            print(f"- foreground place {place}: {item.get('owner')} for {item.get('purpose')}, "
-                  f"joined {item.get('joinedAt')}"
-                  + ("; process unverified" if item.get("process") == "unknown" else ""))
-    if condition in ("orphan", "uncertain"):
-        if entry.get("uncertainReason"):
-            print(f"- {entry['uncertainReason']}")
-        command = offload_host.recover_command("mac-foreground", entry.get("revision", 0), host=host, toolkit=TOOLKIT_ROOT)
-        failed = (entry.get("automaticRecovery") or {}).get("failed")
-        if failed: print(f"- its automatic recovery failed: {failed}")
-        print(f"- only if it cannot, after checking what the run left, recover that Mac's lease with `{command}`")
-    if screen is None:
-        print(f"- {UNJUDGED}")
-        return MISCONFIGURED
-    for line in screen["alertLines"]: print(line)
-    for line in plugins.FOREGROUND.capture_lines(screen["captureApprovals"]): print(line)
-    for problem, fix in screen["problems"]:
-        print(f"- {problem}: {fix}")
-    if screen["problems"]:
-        print(f"These are the owner's settings to change, on {called(host)}; "
-              "foreground work there stops until they are.")
-        return MISCONFIGURED
-    if condition in ("orphan", "uncertain", "unknown"):
-        return 2
-    if capture_runner is not None:
-        problem = plugins.FOREGROUND.capture_runner_problem(screen["captureApprovals"], capture_runner)
-        if problem is not None:
-            print(f"- {problem}")
-            return MISCONFIGURED
-    if screen["blocked"]:
-        print(f"SSH setup is ready. {screen['blocked']}. "
-              f"Have the owner review it on {called(host)} before trying again.")
-        return 0
-    print("Ready for foreground work started over SSH." if condition == "released" else
-          "Configured for foreground work started over SSH. New runs wait for the holder to release it.")
-    return 0
 
 
 def formulae():

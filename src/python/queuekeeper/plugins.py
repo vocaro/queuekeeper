@@ -147,10 +147,6 @@ class Foreground:
         """The work foreground_held took another Mac's foreground for has been admitted and starts now: its expected
         seconds count from here, after acquisition and guard setup."""
 
-    def overrun_sentence(self, due):
-        """What to say of a holder whose expected release, due as ISO 8601 text, has passed, or None."""
-        return None
-
     def guarded_alerts(self, stack, purpose, receipt, apps=()):
         """What judges a foreground run by the alerts over the screen, entered in stack; None when nothing does;
         or a status, with nothing run, when the screen could not be cleared."""
@@ -159,14 +155,6 @@ class Foreground:
     def cleared_notifications(self, receipt):
         """None once nothing covers another Mac's screen, or a status, with nothing run."""
         return None
-
-    def capture_lines(self, found):
-        """The lines that say what another Mac reported of its capture approvals."""
-        return []
-
-    def capture_runner_problem(self, found, runner):
-        """The reason the exact runner's capture approval cannot be confirmed, or None when it can."""
-        return "checking a runner's direct screen-capture approval requires the Mac desktop plugin"
 
 
 class Devices:
