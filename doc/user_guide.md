@@ -3160,18 +3160,46 @@ owner approves a move or a higher budget.
 `gate` that takes a physical device.
 
 **Release lanes and when they are due.** `release.lanes` names the checks that run on the release
-commit instead of on every landing. The toolkit's checkpoint calls a release lane due once main holds
-more than `release.maxCommits` code commits, or `release.maxDays` days have passed, since that lane's
-last pass. `release.limits` gives a lane its own limits, such as a slow device lane that can run less
-often:
+commit instead of on every landing. So that a regression is found while there are few commits to search,
+`qk land`, after its result, and `qk doctor` warn when a release lane is due: since that lane's own last
+pass on `main`,
+
+- more than `release.maxCommits` commits changed code (50 when left out);
+- or more than `release.maxDays` days have passed (14 when left out);
+- or a commit changed a file that can alter everything the lane checks. The Apple plugin names
+  `Package.resolved`, `Info.plist` and `*.entitlements`, and `release.dueAtOnce` adds and excludes paths;
+- or the lane has no pass on `main` at all.
+
+The warning names each lane that is due and why, and the commands to run on `main`'s tip. It stops
+nothing. A commit counts when it changes a file that a code lane reads (see `queue.unread`) and that is not
+a test's. A pass counts when the whole lane passed at exactly a commit of `main` with no uncommitted
+changes, on any Mac if this repository keeps its receipt, or in any of its worktrees here.
+
+`release.limits` gives a lane its own limits, such as a slow device lane that can run less often:
 
 ```json
 "release": {"lanes": ["unit-device", "voiceover"], "maxCommits": 50, "maxDays": 14,
             "limits": {"voiceover": {"maxCommits": 150, "maxDays": 30}}}
 ```
 
-Each limit is a positive integer, and `limits` may name only lanes in `release.lanes`. Queuekeeper
-applies no default of its own: a limit left out is the toolkit's to choose.
+Each limit is a positive integer, and `limits` may name only lanes in `release.lanes`. A limit that a lane
+leaves out is the shared one, and otherwise the default.
+
+`false` turns the warning off, as far as you choose:
+
+- as `maxCommits` or `maxDays`, it removes that one limit, for every lane or, in `limits`, for one;
+- as a lane's entry in `limits`, that lane is never called due, for any reason, though it stays a release lane;
+- as `limits` itself, no lane is.
+
+`release.dueAtOnce` says which files make every lane due when they change. A path is a file, or a folder
+ending in `/`, and each has its reason. `paths` adds to the plugin's files, and may name a test's or a
+document. `exclude` wins over both, and an excluded file's change still counts as a code commit:
+
+```json
+"release": {"lanes": ["unit-device", "full-matrix"], "maxDays": false, "limits": {"full-matrix": false},
+            "dueAtOnce": {"paths": {"project.yml": "changes every target's build settings"},
+                          "exclude": {"scripts/probes/": "probe apps, not the product"}}}
+```
 
 **Running past its usual time.** Each passing whole run of a lane adds its own time, from its
 command's start to its end without the wait for admission, to the Mac's timing history. A lane's

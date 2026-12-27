@@ -407,13 +407,21 @@ class ConfigurationTests(unittest.TestCase):
                    ({"lanes": ["device"], "limits": {"device": {"budget": 1}}}, "release.limits.device supports only"),
                    ({"lanes": ["device"], "limits": {"device": 30}}, "release.limits.device supports only"),
                    ({"lanes": ["device"], "limits": {"device": {"maxDays": 0}}}, "release.limits.device.maxDays"),
-                   ({"lanes": ["device"], "limits": {"device": {"maxCommits": False}}},
+                   ({"lanes": ["device"], "limits": {"device": {"maxCommits": True}}},
                     "release.limits.device.maxCommits"),
+                   ({"lanes": ["device"], "limits": {"device": True}}, "release.limits.device supports only"),
+                   ({"limits": True}, "release.limits must map"), ({"limits": None}, "release.limits must map"),
+                   *(({"dueAtOnce": wrong}, "release.dueAtOnce supports only") for wrong in (
+                       False, ["project.yml"], {"defaults": False}, {"paths": ["project.yml"]},
+                       {"paths": {"project.yml": ""}}, {"exclude": {" ": "why"}}, {"exclude": {"probes/": True}})),
                    ({"budget": 1}, "release supports only"), ([], "release supports only")]
         valid = [{}, {"lanes": []}, {"lanes": ["device", "corpus"], "maxCommits": 50},
                  {"lanes": ["device", "corpus"], "maxCommits": 50, "maxDays": 14,
                   "limits": {"device": {"maxCommits": 200, "maxDays": 30}, "corpus": {"maxDays": 7}}},
-                 {"lanes": ["device"], "limits": {}}]
+                 {"lanes": ["device"], "limits": {}},
+                 {"lanes": ["device"], "maxCommits": False, "maxDays": False, "limits": False},
+                 {"lanes": ["device", "corpus"], "limits": {"device": False, "corpus": {"maxDays": False}}},
+                 {"lanes": ["device"], "dueAtOnce": {"paths": {"project.yml": "why"}, "exclude": {"probes/": "why"}}}]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for declared, reason in invalid:
@@ -426,15 +434,15 @@ class ConfigurationTests(unittest.TestCase):
                     (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example",
                                                                        "release": declared}))
                     self.assertEqual(config.load(root)["release"], declared)
-            # Queuekeeper applies no maxCommits or maxDays of its own: one left out is the toolkit's to choose.
+            # A limit left out stays out: release_due gives its default.
             (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example",
                                                                "release": {"lanes": ["device"]}}))
             self.assertNotIn("maxCommits", config.load(root)["release"])
         schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
         release = schema["properties"]["release"]
-        self.assertEqual(set(release["properties"]), {"lanes", "maxCommits", "maxDays", "limits"})
+        self.assertEqual(set(release["properties"]), {"lanes", "maxCommits", "maxDays", "limits", "dueAtOnce"})
         self.assertNotIn("default", release["properties"]["maxCommits"])
-        self.assertEqual(set(release["properties"]["limits"]["additionalProperties"]["properties"]),
+        self.assertEqual(set(release["properties"]["limits"]["oneOf"][0]["additionalProperties"]["oneOf"][0]["properties"]),
                          {"maxCommits", "maxDays"})
 
     def test_a_release_lane_is_no_lane_a_landing_runs(self):

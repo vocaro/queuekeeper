@@ -90,6 +90,11 @@ AGENT_RULES = []
 AGENT_GUARDS = []
 # Each (root, config) -> [warning]: what a landing warns of after its result, beside the gate's budget.
 LANDING_WARNINGS = []
+# Each (path) -> whether a change to path, relative to the checkout, can alter everything a release lane checks, so that
+# every lane in release.lanes whose last pass is older is due at once (release_due), unless the project's
+# release.dueAtOnce excludes it. The Apple plugin names a package's
+# resolved versions, an Info.plist and entitlements.
+RELEASE_DUE_AT_ONCE = []
 # Each (config) -> the commands doctor requires on this Mac for the project, beside its own.
 REQUIRED_COMMANDS = []
 # Each (report, selected_location): compare the host inventories in a doctor report, before repairs.

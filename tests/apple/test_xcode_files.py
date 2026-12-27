@@ -28,12 +28,22 @@ class XcodeFiles(unittest.TestCase):
         for path in ("/Applications/Xcode.app.old/x", "/Applications/MyXcode.app", "/tmp/Applications/Xcode.app"):
             self.assertFalse(xcode_files.shared(path), path)
 
+    def test_a_resolved_version_an_info_plist_and_entitlements_make_release_lanes_due(self):
+        for path in ("Package.resolved", "App.xcworkspace/xcshareddata/swiftpm/Package.resolved", "App/Info.plist",
+                     "App/App.entitlements"):
+            with self.subTest(path=path): self.assertTrue(xcode_files.release_due(path))
+        for path in ("Package.swift", "project.yml", "App/InfoPlist.strings", "App/entitlements.md",
+                     "App/OldPackage.resolved", "App/Package.resolved.txt", "Info.plist/readme"):
+            with self.subTest(path=path): self.assertFalse(xcode_files.release_due(path))
+
     def test_registering_twice_adds_each_hook_once(self):
-        hooks = SimpleNamespace(SHARED_PATHS=[], ADOPTED_HELPERS=[], SETUP_FORMULAE=[], CHECKOUT_MOVED=[])
+        hooks = SimpleNamespace(SHARED_PATHS=[], ADOPTED_HELPERS=[], SETUP_FORMULAE=[], CHECKOUT_MOVED=[],
+                                RELEASE_DUE_AT_ONCE=[])
         xcode_files.register(hooks)
         xcode_files.register(hooks)
         self.assertEqual(vars(hooks), {"SHARED_PATHS": [xcode_files.shared], "ADOPTED_HELPERS": [xcode_files.helper],
-                                       "SETUP_FORMULAE": ["xcodegen"], "CHECKOUT_MOVED": [stale_packages.forget]})
+                                       "SETUP_FORMULAE": ["xcodegen"], "CHECKOUT_MOVED": [stale_packages.forget],
+                                       "RELEASE_DUE_AT_ONCE": [xcode_files.release_due]})
 
 
 if __name__ == "__main__":

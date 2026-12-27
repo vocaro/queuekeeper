@@ -1027,31 +1027,42 @@ def landing_lanes(lanes, queue):
 def release(declared, lanes=None, queue=None):
     """The release gate's settings: lanes, the release checks each a lane of its own, which a release workflow
     requires a pass of at the release commit; maxCommits and maxDays, the code commits and days since a lane's
-    last pass on main after which the toolkit's checkpoint calls it due; and limits, a release lane's own
-    maxCommits or maxDays in place of those. Queuekeeper applies no default to either: one left out is the
-    toolkit's to choose. A name in lanes that is no lane is qk doctor's warning, not an error.
+    last pass on main after which qk land and qk doctor call it due; and limits, a release lane's own maxCommits or
+    maxDays in place of those; and dueAtOnce, the paths whose change makes every lane due, or does not, each with why.
+    release_due.DEFAULTS gives a limit left out. False turns off a limit, a lane's whole check, as its limits, or every
+    lane's, as limits itself. A name in lanes that is no lane is qk doctor's warning, not an error.
     A release lane that a landing also runs is an error: a release check runs once, on the release
     commit, and no change waits for one to land."""
-    if not isinstance(declared, dict) or set(declared) - {"lanes", "maxCommits", "maxDays", "limits"}:
-        raise ValueError("release supports only lanes, maxCommits, maxDays and limits")
+    if not isinstance(declared, dict) or set(declared) - {"lanes", "maxCommits", "maxDays", "limits", "dueAtOnce"}:
+        raise ValueError("release supports only lanes, maxCommits, maxDays, limits and dueAtOnce")
     named = declared.get("lanes", [])
     if not isinstance(named, list) or any(not isinstance(name, str) or not name.strip() for name in named) \
             or len(set(named)) != len(named) or "gate" in named:
         raise ValueError("release.lanes must list distinct lane names, never gate, which is checked separately")
+    def limited(value): return value is False or type(value) is int and value > 0
     for key in ("maxCommits", "maxDays"):
-        if key in declared and (type(declared[key]) is not int or declared[key] <= 0):
-            raise ValueError(f"release.{key} must be a positive integer")
+        if key in declared and not limited(declared[key]):
+            raise ValueError(f"release.{key} must be a positive integer, or false for no limit")
     limits = declared.get("limits", {})
-    if not isinstance(limits, dict):
-        raise ValueError("release.limits must map release lanes to their own maxCommits or maxDays")
-    for name, limit in limits.items():
+    if limits is not False and not isinstance(limits, dict):
+        raise ValueError("release.limits must map release lanes to their own maxCommits or maxDays, or be false for "
+                         "no lane to be called due")
+    for name, limit in (limits or {}).items():
         if name not in named:
             raise ValueError(f"release.limits names {name}, which is not in release.lanes")
+        if limit is False: continue
         if not isinstance(limit, dict) or set(limit) - {"maxCommits", "maxDays"}:
-            raise ValueError(f"release.limits.{name} supports only maxCommits and maxDays")
+            raise ValueError(f"release.limits.{name} supports only maxCommits and maxDays, or false for a lane never "
+                             "called due")
         for key, value in limit.items():
-            if type(value) is not int or value <= 0:
-                raise ValueError(f"release.limits.{name}.{key} must be a positive integer")
+            if not limited(value):
+                raise ValueError(f"release.limits.{name}.{key} must be a positive integer, or false for no limit")
+    at_once = declared.get("dueAtOnce", {})
+    if not isinstance(at_once, dict) or set(at_once) - {"paths", "exclude"} or any(
+            not isinstance(paths, dict) or any(not path.strip() or not isinstance(why, str) or not why.strip()
+                                               for path, why in paths.items()) for paths in at_once.values()):
+        raise ValueError("release.dueAtOnce supports only paths and exclude, each an object that maps a path, a folder's "
+                         "ending in /, to why a change there makes every release lane due, or does not")
     landing = landing_lanes(lanes or {}, queue or {})
     for name in named:
         if name in landing:
