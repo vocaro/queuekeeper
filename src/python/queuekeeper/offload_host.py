@@ -89,6 +89,7 @@ MOVED_REQUESTS = {"images": "the Apple plugin", "deleteRuntime": "the Apple plug
 # file cannot import: the guard beside the legacy gate lock, and the log's two generations, older
 # first, in the account's durable state unless HEAVY_SLOT_DIR names a namespace of its own.
 GATE_LOCK = "/tmp/queuekeeper-gate-suite.lock"
+GUARD_SUFFIX = ".warm-push-guard"
 ADMISSION_STATE = "Library/Application Support/queuekeeper"
 ADMISSION_LOGS = ("admissions.1.jsonl", "admissions.jsonl")
 # Its history of lanes' waits beside it, previous generation first, as wait_history names them (vocaro/queuekeeper#233).
@@ -1800,15 +1801,129 @@ def identities(records):
             for record in records if isinstance(record, dict) and isinstance(record.get("pid"), int)]
 
 
+def own_open(path):
+    """A file this account owns, open for reading as bytes, or raise OSError: a link, another kind of file or another
+    account's is refused. The guard's default folder, /tmp, is every account's to write in, and what the guard and the
+    process records say decides which processes recovery stops."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        found = os.fstat(fd)
+        if not stat.S_ISREG(found.st_mode): raise OSError(f"{path} is no regular file")
+        if found.st_uid != os.geteuid(): raise PermissionError(f"{path} belongs to another account")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def own_text(path):
+    """The text of a file this account owns (own_open)."""
+    with own_open(path) as stream: return stream.read().decode()
+
+
+def exposed(path):
+    """Whether another account can put a file at path, as in /tmp. That the file there is this account's then does not
+    show that this account put it there: another can hard-link one of its files and move the link in later, even an
+    old guard. So what such a file says is checked against what only this account can write."""
+    try: found = os.stat(Path(path).parent)
+    except OSError: return True
+    return found.st_uid != os.geteuid() or bool(found.st_mode & 0o022)
+
+
+def own_folder(path, make=False):
+    """Whether path is a folder this account owns, made first where make asks for it. In /tmp nobody else can then
+    replace it, so what is written in it stays this account's."""
+    if make:
+        with contextlib.suppress(OSError): Path(path).mkdir(mode=0o700, parents=True, exist_ok=True)
+    try: found = os.lstat(path)
+    except OSError: return False
+    return stat.S_ISDIR(found.st_mode) and found.st_uid == os.geteuid()
+
+
+def guard_state(text):
+    """A guard's text parsed, or None when it lacks admission's marker and owners object."""
+    try: state = json.loads(text)
+    except ValueError: return None
+    return state if isinstance(state, dict) and state.get("vocaroEngineering") == 1 \
+        and isinstance(state.get("owners"), dict) else None
+
+
+def guard_usable(path):
+    """Whether the guard at path is a file of this account's that reads as a guard, or its name is free."""
+    try: return guard_state(own_text(path)) is not None
+    except FileNotFoundError: return True
+    except (OSError, ValueError): return False
+
+
+_slot_folders = {}
+
+
+def beside_slots(environment, name):
+    """The path of name in the slot directory of environment, which only this account can write in, or None when macOS
+    cannot say where that is."""
+    given = environment.get("HEAVY_SLOT_DIR")
+    if given: return Path(given) / name
+    if "default" not in _slot_folders:
+        base = output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"]) if sys.platform == "darwin" else None
+        # Off macOS the slot directory is in /tmp too, so there is no private place to name.
+        _slot_folders["default"] = Path(base) / SLOTS if isinstance(base, str) and os.path.isabs(base) else None
+    return None if _slot_folders["default"] is None else _slot_folders["default"] / name
+
+
+def guard_places(environment, lock=None):
+    """Where the guard may be: its usual path, and where admission keeps it while another account holds that name, or
+    None for a guard with one place: the one QUEUEKEEPER_GATE_LOCK_FILE names, or that of a namespace HEAVY_SLOT_DIR
+    names alone, in that folder with its slots and its log, by which an entry is judged."""
+    shared = Path(environment.get("QUEUEKEEPER_GATE_LOCK_FILE", lock or GATE_LOCK) + GUARD_SUFFIX)
+    if "QUEUEKEEPER_GATE_LOCK_FILE" in environment: return shared, None
+    aside = beside_slots(environment, shared.name)
+    return (aside, None) if environment.get("HEAVY_SLOT_DIR") else (shared, aside)
+
+
+def guard_file(environment, lock=None):
+    """Admission's guard in this environment's namespace. The usual path is free while nothing is admitted, and /tmp lets
+    any account take a free name for good. Admission then keeps its guard in the slot directory instead, until that one's
+    last entry goes, so that no account's file is trusted and none holds this account's work up."""
+    shared, aside = guard_places(environment, lock)
+    if aside is None or not os.path.lexists(aside) and guard_usable(shared): return shared
+    return aside
+
+
+def guard_folder(environment, suffix, lock=None):
+    """The folder of that suffix beside the guard, chosen as guard_file chooses."""
+    shared, aside = guard_places(environment, lock)
+    shared = Path(f"{shared}{suffix}")
+    if aside is None or own_folder(shared): return shared
+    aside = Path(f"{aside}{suffix}")
+    return aside if os.path.lexists(shared) or os.path.lexists(aside) else shared
+
+
+def guard_folders(environment, suffix, first, lock=None):
+    """The folders of that suffix to read: first, and the others beside a place the guard may be, as what registered in
+    one goes on when the guard's place changes."""
+    beside = [Path(f"{place}{suffix}") for place in guard_places(environment, lock) if place is not None]
+    return [first, *(folder for folder in beside if folder != first and own_folder(folder))]
+
+
+def guards(environment, lock=None):
+    """{path: state} of each guard of this environment that reads as one: at the usual path, and in the slot directory.
+    Both hold work when an older Queuekeeper has admitted some at the usual path since the guard moved aside."""
+    found = {}
+    for path in guard_places(environment, lock):
+        try: state = None if path is None else guard_state(own_text(path))
+        except (OSError, ValueError): continue
+        if state is not None: found[path] = state
+    return found
+
+
+def guard_states(environment, lock=None):
+    """The state of each of an environment's guards."""
+    return list(guards(environment, lock).values())
+
+
 def guard_owners():
     """The owners heavy-work admission's guard records, as resources.guard_owners reads them."""
-    try:
-        state = json.loads(Path(os.environ.get("QUEUEKEEPER_GATE_LOCK_FILE", GATE_LOCK) + ".warm-push-guard").read_text())
-    except (OSError, ValueError):
-        return []
-    owners = state.get("owners") if isinstance(state, dict) and state.get("vocaroEngineering") == 1 else None
-    if not isinstance(owners, dict): return []
-    return identities([owner for owner in owners.values()
+    return identities([owner for state in guard_states(os.environ) for owner in state["owners"].values()
                        if isinstance(owner, dict) and isinstance(owner.get("start"), str)])
 
 
@@ -3110,13 +3225,7 @@ def memory_level():
 
 def guard_entries():
     """The owners heavy-work admission's guard records, as it writes them, each with its identity."""
-    try:
-        state = json.loads(Path(os.environ.get("QUEUEKEEPER_GATE_LOCK_FILE", GATE_LOCK) + ".warm-push-guard").read_text())
-    except (OSError, ValueError):
-        return []
-    owners = state.get("owners") if isinstance(state, dict) and state.get("vocaroEngineering") == 1 else None
-    if not isinstance(owners, dict): return []
-    return [{**owner, "identity": identity} for identity, owner in owners.items()
+    return [{**owner, "identity": identity} for state in guard_states(os.environ) for identity, owner in state["owners"].items()
             if isinstance(owner, dict) and isinstance(owner.get("pid"), int) and isinstance(owner.get("start"), str)]
 
 
@@ -3551,6 +3660,7 @@ def holder_progress(guard, identity, at):
     is shown with no observation, never as quiet."""
     found = []
     if not re.fullmatch(r"[0-9A-Za-z]+", identity): return found
+    if not own_folder(str(guard) + ".progress"): return found
     try: names = sorted(os.listdir(str(guard) + ".progress/" + identity))
     except OSError: return found
     for name in names[:2 * HOLDER_OBSERVATIONS]:
@@ -3872,7 +3982,7 @@ def admissions_now(at=None):
     at = time.time() if at is None else at
     reasons = []
     isolated = {name: os.environ[name] for name in ("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE") if os.environ.get(name)}
-    guard = Path(os.environ.get("QUEUEKEEPER_GATE_LOCK_FILE", GATE_LOCK) + ".warm-push-guard")
+    guard = guard_file(os.environ)
     reading = {"schemaVersion": NOW_SCHEMA, "mac": mac_name(), "observedAt": at, "state": "observed", "reasons": reasons,
                "namespace": {"shared": not isolated, **isolated, "guard": str(guard)}, "limits": None, "slots": None,
                "model": None, "holders": None, "unattributed": None, "waiters": None, "reclaimed": None,
@@ -3890,7 +4000,7 @@ def admissions_now(at=None):
         slots = maximum = None
     # The guard: a missing one records no holder; one that cannot be read, or is not admission's, says nothing.
     owners = None
-    try: state = read_json(guard)
+    try: state = json.loads(own_text(guard))
     except FileNotFoundError: owners = {}
     except (OSError, ValueError) as error: reasons.append(f"the guard {guard} cannot be read: {error}")
     else:
@@ -3899,6 +4009,14 @@ def admissions_now(at=None):
                                               and isinstance(owner.get("start"), str) for owner in recorded.values()):
             owners = recorded
         else: reasons.append(f"the guard {guard} is not in admission's format")
+    # The other place the guard may be, where another version's work is recorded meanwhile.
+    recorded_in = {identity: guard for identity in owners or {}}
+    for path, state in guards(os.environ).items() if owners is not None else []:
+        if path == guard: continue
+        for identity, owner in state["owners"].items():
+            if identity not in owners and isinstance(owner, dict) and type(owner.get("pid")) is int \
+                    and isinstance(owner.get("start"), str):
+                owners[identity], recorded_in[identity] = owner, path
     # The queue: every waiting request, in its order; a missing queue holds none.
     queued = None
     try: queue = read_json(directory / QUEUE)
@@ -3932,7 +4050,7 @@ def admissions_now(at=None):
         if observed is not None: observed[record["identity"]] = record
     if unread: reasons.append(f"{unread} waiters' record{'' if unread == 1 else 's'} could not be read")
     # Each holder's live progress observations, whose reporters the same ps checks.
-    observations = {identity: holder_progress(guard, identity, at) for identity, owner in (owners or {}).items()
+    observations = {identity: holder_progress(recorded_in[identity], identity, at) for identity, owner in (owners or {}).items()
                     if owner.get("uncertain") is not True}
     # One ps for every process named.
     pids = [owner["pid"] for owner in (owners or {}).values()]
@@ -4748,9 +4866,9 @@ def device_entries():
 def require_admissions():
     """Raise unless the guard and the admission log can be read, which the census otherwise reads as
     no admission at all. Neither exists until something is admitted."""
-    guard = Path(os.environ.get("QUEUEKEEPER_GATE_LOCK_FILE", GATE_LOCK) + ".warm-push-guard")
+    guard = guard_file(os.environ)
     try:
-        state = json.loads(guard.read_text())
+        state = json.loads(own_text(guard))
         if not isinstance(state, dict) or state.get("vocaroEngineering") != 1 or not isinstance(state.get("owners"), dict):
             raise ValueError("it is no guard")
     except FileNotFoundError:

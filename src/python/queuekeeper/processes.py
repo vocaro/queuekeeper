@@ -405,10 +405,31 @@ def owners(identities, environment):
                   if any(owner == pid and same_start(began, start) is not False for owner, began in recorded))
 
 
+def beside_guard(environment, suffix):
+    """The folder of that suffix beside the environment's admission guard, never another account's."""
+    from queuekeeper import offload_host, resources
+    return offload_host.guard_folder(environment, suffix, resources.GATE_LOCK)
+
+
+def registered(environment, suffix, first):
+    """The files registered in first and in the environment's other folders of that suffix (offload_host.guard_folders)."""
+    from queuekeeper import offload_host, resources
+    found = []
+    for folder in offload_host.guard_folders(environment, suffix, first, resources.GATE_LOCK):
+        with contextlib.suppress(OSError):
+            found += [Path(entry.path) for entry in os.scandir(folder) if not entry.name.startswith(".")]
+    return found
+
+
+def make_folder(directory):
+    """Make a folder beside the guard, or raise OSError when another account has taken its name."""
+    from queuekeeper.offload_host import own_folder
+    if not own_folder(directory, make=True): raise OSError(f"{directory} cannot be this account's own folder")
+
+
 def self_stop_directory(environment):
     """Where the processes that carry out their own stop are registered, beside the environment's admission guard."""
-    from queuekeeper.resources import guard_path
-    return Path(f"{guard_path(environment)}.self-stopping")
+    return beside_guard(environment, ".self-stopping")
 
 
 @contextlib.contextmanager
@@ -427,7 +448,7 @@ def self_stopping():
     directory = self_stop_directory(os.environ)
     path, part = directory / str(os.getpid()), directory / f".{os.getpid()}.part"
     try:
-        directory.mkdir(parents=True, exist_ok=True)
+        make_folder(directory)
         # What a killed process left.
         for left in directory.iterdir():
             if left.name.isdecimal() and same_start(left.read_text(), process_start(int(left.name))) is False:
@@ -446,25 +467,23 @@ def self_stopping():
 def self_stoppers(identities, environment):
     """Those of these {PID: start} processes that carry out their own stop (self_stopping)."""
     from queuekeeper.offload_host import same_start
-    directory = self_stop_directory(environment)
-    try: names = {entry.name for entry in os.scandir(directory)}
-    except OSError: return set()
     found = set()
-    for pid, start in identities.items():
-        if str(pid) not in names: continue
+    for path in registered(environment, ".self-stopping", self_stop_directory(environment)):
+        if not path.name.isdecimal() or int(path.name) not in identities: continue
         with contextlib.suppress(OSError):
-            if same_start((directory / str(pid)).read_text(), start) is not False: found.add(pid)
+            if same_start(path.read_text(), identities[int(path.name)]) is not False: found.add(int(path.name))
     return found
 
 
 def supervisor_directory(environment):
     """Where the processes that are supervising a command are registered, beside the environment's admission guard."""
-    from queuekeeper.resources import guard_path
-    return Path(f"{guard_path(environment)}.supervising")
+    return beside_guard(environment, ".supervising")
 
 
 # How many commands this process is supervising, each on a thread of its own, and the lock over the count and its file.
 _supervised, _supervised_lock = 0, threading.Lock()
+# The folder it registered in, kept until its last supervision ends.
+_supervised_in = None
 
 
 def _supervising(change):
@@ -473,11 +492,12 @@ def _supervising(change):
     supervision begins and -1 as it ends. The registration is a file named by PID that holds the process's start and
     the count. One that cannot be written leaves this process's CPU counted as any other's, so that a stall of its
     command may be missed; it never stops work."""
-    global _supervised
+    global _supervised, _supervised_in
     from queuekeeper.offload_host import same_start
     from queuekeeper.resources import process_start
-    directory = supervisor_directory(os.environ)
     with _supervised_lock:
+        if not _supervised or _supervised_in is None: _supervised_in = supervisor_directory(os.environ)
+        directory = _supervised_in
         _supervised = max(_supervised + change, 0)
         path = directory / str(os.getpid())
         try:
@@ -486,7 +506,7 @@ def _supervising(change):
                 # The last to end leaves nothing beside the guard; one that others still use is not empty.
                 with contextlib.suppress(OSError): directory.rmdir()
                 return
-            directory.mkdir(parents=True, exist_ok=True)
+            make_folder(directory)
             if change > 0 and _supervised == 1:
                 # What a killed process left.
                 for left in directory.iterdir():
@@ -498,7 +518,7 @@ def _supervising(change):
             try: part.write_text(words)
             except FileNotFoundError:
                 # The last of the others removed the folder since it was made.
-                directory.mkdir(parents=True, exist_ok=True)
+                make_folder(directory)
                 part.write_text(words)
             part.replace(path)
         except (OSError, AttributeError, ValueError):
@@ -514,22 +534,18 @@ def supervisors(identities, environment):
     """{PID: how many commands it supervises} for those of these {PID: start} processes that registered that they are
     supervising (_supervising)."""
     from queuekeeper.offload_host import same_start
-    directory = supervisor_directory(environment)
-    try: names = {entry.name for entry in os.scandir(directory)}
-    except OSError: return {}
     found = {}
-    for pid, start in identities.items():
-        if str(pid) not in names: continue
+    for path in registered(environment, ".supervising", supervisor_directory(environment)):
+        if not path.name.isdecimal() or int(path.name) not in identities: continue
         with contextlib.suppress(OSError, ValueError):
-            recorded, _, count = (directory / str(pid)).read_text().partition("\n")
-            if same_start(recorded, start) is not False: found[pid] = int(count)
+            recorded, _, count = path.read_text().partition("\n")
+            if same_start(recorded, identities[int(path.name)]) is not False: found[int(path.name)] = int(count)
     return found
 
 
 def testing_directory(environment):
     """Where the tests that report to a file of their own are registered, beside the environment's admission guard."""
-    from queuekeeper.resources import guard_path
-    return Path(f"{guard_path(environment)}.testing")
+    return beside_guard(environment, ".testing")
 
 
 @contextlib.contextmanager
@@ -552,7 +568,7 @@ def reporting(output, idle=()):
         words = json.dumps({"pid": os.getpid(), "start": " ".join(process_start(os.getpid()).split()),
                             "output": os.path.abspath(output),
                             "idle": {str(pid): " ".join(start.split()) for pid, start in dict(idle).items() if start}})
-        directory.mkdir(parents=True, exist_ok=True)
+        make_folder(directory)
         # What a killed process left.
         for left in directory.iterdir():
             pid = left.name.partition("-")[0]
@@ -563,7 +579,7 @@ def reporting(output, idle=()):
         try: part.write_text(words)
         except FileNotFoundError:
             # The last of the others removed the folder since it was made.
-            directory.mkdir(parents=True, exist_ok=True)
+            make_folder(directory)
             part.write_text(words)
         part.replace(path)
     except (OSError, AttributeError, ValueError) as error:
@@ -583,13 +599,10 @@ def registered_tests(identities, current, environment):
     idle, those of identities that a registration names as idle and everything below them in the snapshot current,
     and outputs, the sorted files their tests report to."""
     from queuekeeper.offload_host import same_start
-    directory = testing_directory(environment)
-    try: names = [entry.name for entry in os.scandir(directory) if not entry.name.startswith(".")]
-    except OSError: return set(), ()
     named, outputs = set(), set()
-    for name in names:
+    for path in registered(environment, ".testing", testing_directory(environment)):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-            entry = json.loads((directory / name).read_text())
+            entry = json.loads(path.read_text())
             pid = entry["pid"]
             if pid not in identities or same_start(entry["start"], identities[pid]) is False: continue
             outputs.add(str(entry["output"]))

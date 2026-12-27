@@ -3644,7 +3644,8 @@ Three kinds of marker hold work, each freed differently:
 
 - **Admission's guard**, `/tmp/queuekeeper-gate-suite.lock.warm-push-guard` (or
   `QUEUEKEEPER_GATE_LOCK_FILE` with `.warm-push-guard` appended), records each owner. It is never
-  reclaimed by time, only by PID.
+  reclaimed by time, only by PID. Read its path from `resources.guard_path`, never from the name
+  (**The guard's place**, below).
 - **The exclusive queue**, `exclusive-queue.json`, records waiting requests, which hold nothing and
   are dropped when their process ends.
 - **The device record's lock**, `device-handoff.json.lock`, is an `flock` the kernel releases. A
@@ -3675,6 +3676,30 @@ every later listing and CPU reading of a process the birth proves to be the same
 and `end_tree` go on comparing texts exactly. A birth is kept only where it prints as the text first
 seen. A process with no proved birth, as in a locale whose `ps` prints dates another way, is taken for
 another after a change, and is not signaled.
+
+**The guard's place.** Every account may write in `/tmp`, and the guard's name is free there while
+nothing is admitted. So `offload_host.guard_file` uses the usual path only while it is free or holds a guard that
+this account owns. Otherwise, or when writing there fails, admission keeps its guard in the slot directory, which
+only this account can write in, until that guard's last entry goes. Admission chooses again at each attempt, under
+the coordination lock, and an admitted owner keeps the place it was published in, which its token names.
+
+Owning a file does not show that this account put it there: macOS lets another account hard-link one of this
+account's files and move the link in later, even an old guard. So in a folder others can write in
+(`offload_host.exposed`), admission stops processes only for an entry that this account's own records vouch for
+(`Admission._vouched`): the admission log shows it admitted and not gone (`resources.logged`), or, where the log
+could not be written, a slot's file names it. An entry whose owner runs must be vouched for or hold its slots, or
+it is dropped. A process record must begin with its own admission's line (`resources.own_record`).
+
+The usual path stays the default because versions of Queuekeeper that know only that path run side by side on one
+Mac: each must see the others' owners, or it could take their processes and simulators for leftovers. While a guard
+is aside, an older version may admit work at the usual path, so `guard_owners`, `guard_entries` and `admissions_now`
+read both; recovery, and the count of stranded slots, work on the one admission uses. The older version does
+not see what is aside. A guard at the usual path that does not parse, whoever wrote it, also sends admission aside
+and is left as it is; elsewhere it stops admission until someone looks at it. The slots' own
+locks hold either way. The folders beside the guard follow the same rule (`offload_host.guard_folder`), and their
+readers read both. A guard that `QUEUEKEEPER_GATE_LOCK_FILE` names has no other place, and one that another account
+owns there is refused as unreadable. With `HEAVY_SLOT_DIR` alone, the guard is in that folder, since the slots and
+the log there vouch for no other namespace's entries.
 
 **The guard's format.** JSON with `"vocaroEngineering": 1` and `owners`, an object of entries by
 identity. Each entry has a positive integer `pid`, a `start` string, a `label` string and an
