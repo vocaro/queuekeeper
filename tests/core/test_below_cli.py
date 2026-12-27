@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import cli, config, offload_host, plugins, remote, resources, views
+from queuekeeper import cli, config, offload_host, plugin_approval, plugins, remote, resources, views
 
 
 class ThisMac(unittest.TestCase):
@@ -51,6 +51,7 @@ class ProjectPlugins(unittest.TestCase):
         root.mkdir()
         (root / "queuekeeper.json").write_text(json.dumps(
             {"schemaVersion": 1, "plugins": [{"module": "example_plugin", "path": "lib"}]}))
+        plugin_approval.Approvals(root).keep([("example_plugin", "lib")], True)
         return root
 
     def loaded(self, load, folder):
@@ -62,6 +63,7 @@ class ProjectPlugins(unittest.TestCase):
         main, linked = self.project("main"), self.project("linked")
         private = main / ".git/worktrees/linked"
         private.mkdir(parents=True)
+        plugin_approval.Approvals(main).keep([("example_plugin", "lib")], True)
         (private / "commondir").write_text("../..\n")
         (linked / ".git").write_text(f"gitdir: {private}\n")
         for load in (config.load_project_plugins,
@@ -72,7 +74,7 @@ class ProjectPlugins(unittest.TestCase):
     def test_doctor_errors_loads_them_and_says_why_it_could_not(self):
         root = self.project("main")
         with patch.object(plugins, "DOCTOR_CHECKS", []):
-            with patch.object(config, "load_project_plugins") as load:
+            with patch.object(config, "load_project_plugins", return_value=[]) as load:
                 self.assertIsNone(views.doctor_errors(str(root))["loadError"])
             load.assert_called_once_with(root)
             with patch.object(config, "load_project_plugins", side_effect=ValueError("no such plugin")):

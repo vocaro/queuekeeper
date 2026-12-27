@@ -334,7 +334,10 @@ def doctor_errors(root):
     could not run ({check, error}), which finds nothing. The project's plugins are loaded first (config.load_project_plugins), for
     a process that has not loaded them; loadError says why they could not be."""
     from . import config as configuration, environment_doctor, isolation, merge_queue
-    try: configuration.load_project_plugins(Path(root)); load_error = None
+    try:
+        skipped = configuration.load_project_plugins(Path(root))
+        load_error = (f"not approved to run here: {', '.join(module for module, _ in skipped)}; `qk plugins allow` in "
+                      "the project approves them") if skipped else None
     except Exception as failure: load_error = str(failure) or type(failure).__name__  # noqa: BLE001
     errors, unrun = [], []
     try: config = merge_queue.config_at(root, merge_queue.MAIN)

@@ -63,6 +63,7 @@
     "queuekeeper.parallel",
     "queuekeeper.pins",
     "queuekeeper.place_holder",
+    "queuekeeper.plugin_approval",
     "queuekeeper.plugins",
     "queuekeeper.postflight",
     "queuekeeper.pre_push",

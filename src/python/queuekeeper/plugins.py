@@ -107,6 +107,9 @@ HOST_CHECKS = []
 # the process that wrote it. What one raises is dropped, and none may wait: the journal never holds the queue up.
 AFTER_EVENT = []
 LOADED = []
+# The project's own plugins that this command left out, not approved (plugin_approval), by name. What they protect from
+# deletion is then unknown, so what deletes by a list that plugins add to deletes nothing on it.
+LEFT_OUT = []
 # The folders load put plugins' packages in on the import path: a linked worktree's are its main checkout's, which
 # `qk unittest` sets aside while it discovers the tree under test's own modules (parallel.tree_imports).
 FOLDERS = []
@@ -636,6 +639,9 @@ GROUPS = {}
 # does, such as ("apple", "xctest") or ("unity", "test"). Started outside an admission, such a command is admitted and placed
 # as `qk admit -- COMMAND` would be (cli.bare_runner).
 RUNNERS = set()
+# The words that start each other command of a plugin's that runs the project's code, such as ("apple", "app", "build"). It loads
+# the project's own plugins as a lane does (plugin_approval.WORK holds the core's).
+WORK = set()
 # name -> (help, add_arguments(parser), execute(root, args, config), whether it reads the project's configuration):
 # commands a plugin adds to the command's own parser. One that reads no configuration gets None for it.
 PARSED_COMMANDS = {}

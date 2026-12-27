@@ -20,7 +20,7 @@ import time
 import traceback
 
 from . import command_list, lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
-    direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
+    plugin_approval, direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
@@ -1756,6 +1756,8 @@ def main(argv=None):
             return USAGE
     if words[first:first + 1] == ["hook"]: return agent_hooks.main(words[first + 1:], project)
     if words[first:first + 1] == ["agents"]: return agent_setup.main(words[first + 1:], project)
+    # Choosing whether a project's plugins load must not load them.
+    if words[first:first + 1] == ["plugins"]: return plugin_approval.main(words[first + 1:], project)
     separator = words.index("--") if "--" in words else len(words)
     run_args = words[first + 1:separator]
     if words[first:first + 1] == ["run"] and "--status" in run_args:
@@ -1781,7 +1783,7 @@ def main(argv=None):
             refused = pin_run(argv)
             if refused is not None: raise StartFailed(refused)
             os.environ.update(pins.exported(pins.held()))
-            load_plugins(argv)
+            work = load_plugins(argv)
         except StartFailed: raise
         except plugins.MissingFolder as error:
             root = project_folder(argv).resolve()
@@ -1795,6 +1797,7 @@ def main(argv=None):
             raise StartFailed(lane_results.TOOL_NOT_STARTED) from error
         except Exception as error:  # noqa: BLE001
             raise StartFailed(could_not_start(error)) from error
+        if work: environment.enter_context(patch_environment(plugin_approval.for_work(project_folder(argv).resolve())))
         environment.enter_context(patch_environment(plugins.command_environment()))
         environment.enter_context(patch_environment({PROJECT_CHECKOUT_VARIABLE: os.environ.get(PROJECT_CHECKOUT_VARIABLE)}))
 
@@ -2001,8 +2004,19 @@ def view(name, as_json, root=None):
 
 def load_plugins(argv):
     """Load the plugins of the project argv names (config.load_project_plugins): its folder is --project's when that
-    comes first, as a launcher gives it, else the current one."""
-    load_project_plugins(project_folder(argv))
+    comes first, as a launcher gives it, else the current one. Returns whether the command runs the project's work,
+    which loads the project's own plugins unasked; another leaves out those not approved, and says so."""
+    folder, words = project_folder(argv), list(argv)
+    words = words[2 if words[:1] == ["--project"] else 1 if words[:1] and words[0].startswith("--project=") else 0:]
+    work = plugin_approval.runs_work(words)
+    skipped = load_project_plugins(folder, work=work)
+    if skipped:
+        # Queuekeeper's own plugins have loaded, and have said which of their commands run the project's work. With no
+        # command, a background reading loads them, which has nobody to ask.
+        work = plugin_approval.runs_work(words, plugins.RUNNERS | plugins.WORK)
+        skipped = load_project_plugins(folder, work=work, may_ask=bool(words) and not plugin_approval.asks_help(words))
+    if skipped and "--version" not in words: plugin_approval.note(folder.resolve(), skipped)
+    return work
 
 
 def project_folder(argv):
@@ -2363,6 +2377,7 @@ def perform(argv, report, *, start_project=None):
     importing.add_argument("modules", nargs="+", metavar="MODULE")
     importing.add_argument("--json", action="store_true", help="print the path and its folders as JSON")
     commands.add_parser("agents")
+    commands.add_parser("plugins")
     commands.add_parser("hook")
     commands.add_parser("farm")
     commands.add_parser("checkpoint-hold")

@@ -15,7 +15,7 @@ import uuid
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, disk
+from queuekeeper import cli, disk, plugins
 from queuekeeper_apple import disk as apple_disk
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
@@ -342,6 +342,15 @@ class SimulatorTests(Fixture):
         self.assertEqual(items["D"].status, disk.KEPT)
         self.assertIn("within 14 days", items["D"].reason)
         self.assertEqual(items["E"].status, disk.KEPT)
+
+    def test_no_runtime_goes_while_a_plugin_that_may_pin_it_is_left_out(self):
+        images = {"B": {"identifier": "B", "sizeBytes": 8, "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5"}}
+        found = lambda: disk.inventory(self.host(simulators={"devices": {}}, runtimes=images, now=LATER),
+                                       disk.Sizes(measure=False), ["runtime"])[0]
+        self.assertEqual(found().status, disk.CANDIDATE)
+        with patch.object(plugins, "LEFT_OUT", ["example_kit"]): item = found()
+        self.assertEqual((item.status, item.command), (disk.KEPT, None))
+        self.assertIn("example_kit, which may pin it", item.reason)
 
     def test_short_of_space_an_unused_runtime_goes_sooner_but_not_within_a_day(self):
         stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - days * 86400))

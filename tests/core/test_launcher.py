@@ -12,6 +12,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from host_isolation import stretched
+from queuekeeper import plugin_approval
 
 ROOT = Path(__file__).resolve().parents[2]
 OLD = "/usr/bin/python3"
@@ -105,6 +106,7 @@ class PluginFolderTests(unittest.TestCase):
         plugin = {"module": self.PLUGIN, "path": "../kit/src/python"} if with_folder else self.PLUGIN
         (self.project / "queuekeeper.json").write_text(json.dumps(
             {"schemaVersion": 1, "name": "example", "plugins": [plugin], "lanes": {}}))
+        if with_folder: plugin_approval.Approvals(self.project).keep([(plugin["module"], plugin["path"])], True)
         environment = host_isolation.reduced(os.environ, QUEUEKEEPER_ROOT=str(ROOT), **variables)
         return subprocess.run([sys.executable, "scripts/qk", *words], env=environment,
                               cwd=self.project, capture_output=True, text=True, timeout=stretched(60))
@@ -332,6 +334,7 @@ class SecondProjectTests(unittest.TestCase):
             (project / "queuekeeper.json").write_text(json.dumps(
                 {"schemaVersion": 1, "name": project.name, "lanes": {},
                  "plugins": [{"module": "kit.hooks", "path": "src/python"}]}))
+            plugin_approval.Approvals(project).keep([("kit.hooks", "src/python")], True)
         (self.launching / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/qk", self.launching / "scripts/qk")
 

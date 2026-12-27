@@ -41,6 +41,7 @@ CORE = {
     SETUP: {
         "doctor": "check this project and its Macs, and repair what it can",
         "agents": "connect the project's coding agents to the queue",
+        "plugins": "see or choose whether this project's own plugins load",
         "docs": "check the project's Markdown links and commands",
         "help": "show this list, or a command's help: qk help COMMAND",
     },

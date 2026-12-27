@@ -44,6 +44,12 @@ def unknown(named):
                         importlib.util.find_spec(plugin) is not None else ""))
 
 
+def declared_plugins(root):
+    """The checked "plugins" of the queuekeeper.json at root, or PLUGINS when it names none or cannot be read."""
+    try: return plugins(json.loads((Path(root) / FILE).read_text()).get("plugins", list(PLUGINS)))
+    except (OSError, ValueError, AttributeError): return list(PLUGINS)
+
+
 def plugins_of(root, base=None):
     """What the project at root switches on, as (module, folder or None) pairs: its queuekeeper.json's plugins,
     or PLUGINS when it names none or there is no readable project. A folder is resolved against base, the
@@ -51,8 +57,7 @@ def plugins_of(root, base=None):
     that the run this process belongs to pinned (pins.held) is that run's checkout of it, so that every command of
     a run loads what the run started with. A pin set that is not what it says is
     pins.Unpinned."""
-    try: declared = plugins(json.loads((Path(root) / FILE).read_text()).get("plugins", list(PLUGINS)))
-    except (OSError, ValueError, AttributeError): declared = list(PLUGINS)
+    declared = declared_plugins(root)
     pinned = pins.held()
     pins.verify({name: pinned[name] for name in sibling_folders(root) if name in pinned} if pinned else None)
     return [(entry["module"], (pins.folder(entry["path"], pinned) or str((Path(base or root) / entry["path"]).resolve()))
@@ -60,11 +65,17 @@ def plugins_of(root, base=None):
             if isinstance(entry, dict) else (entry, None) for entry in declared]
 
 
-def load_project_plugins(folder):
+def load_project_plugins(folder, *, work=False, may_ask=False):
     """Load the plugins of the project in folder (plugins.load); a linked worktree's are found from its main
-    checkout."""
+    checkout. Those in a folder of the project's own load only when it runs the project's work or they are approved
+    (plugin_approval.left_out). Returns those left out."""
+    from . import plugin_approval
     from .git_state import main_checkout
-    hooks.load(plugins_of(folder, main_checkout(folder)))
+    skipped = plugin_approval.left_out(folder, declared_plugins(folder), work=work, may_ask=may_ask)
+    named = plugins_of(folder, main_checkout(folder))
+    hooks.LEFT_OUT[:] = [module for module, _ in skipped]
+    hooks.load(plugin_approval.without(named, skipped) if skipped else named)
+    return skipped
 
 
 # The key's name before #48. A project that still lists its plugins under it loads none of them.

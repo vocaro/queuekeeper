@@ -21,7 +21,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, config, disk, lane_results, lane_timing, offload_host, place_holder, processes, remote, resources
+from queuekeeper import cli, config, disk, lane_results, lane_timing, offload_host, place_holder, plugin_approval, processes, remote, resources
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import display, foreground
@@ -1155,6 +1155,7 @@ class CommandEnvironmentTests(unittest.TestCase):
                 "def register(): plugins.COMMAND_ENVIRONMENT.append(added)\n")
             (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example", "plugins": [
                 {"module": "examplekit.hooks", "path": "../kit/src/python"}]}))
+            plugin_approval.Approvals(root).keep([("examplekit.hooks", "../kit/src/python")], True)
             before, paths, seen = list(plugins.COMMAND_ENVIRONMENT), list(sys.path), []
 
             def restore():

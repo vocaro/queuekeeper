@@ -60,6 +60,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/failure_trace.py` | The search for the entry that brings a failure, by running only the failed test on parts of the batch |
 | `src/python/queuekeeper/agent_cli.py`, `agent_results.py`, `agent_logs.py`, `recovery.py` | Structured results, resumable log reads and recovery advice |
 | `src/python/queuekeeper/agent_setup.py`, `agent_hooks.py` | `qk agents`, which tells a project's agents how their work reaches main, through the queue or a pull request, and the Claude Code hooks it installs (`qk hook`) |
+| `src/python/queuekeeper/plugin_approval.py` | `qk plugins` and which of a project's own plugins a command may load ([plugins](#plugins)) |
 | `src/python/queuekeeper/pull_requests.py` | `qk pr check`, which runs lanes on a GitHub pull request merged with its base and posts each result as a `queuekeeper/LANE` commit status through `gh` |
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
 | `src/python/queuekeeper/worktree_links.py` | What a renamed or moved folder does to the links between worktrees and their repository: `qk doctor`'s findings, and the repair of Queuekeeper's own checkouts |
@@ -579,6 +580,14 @@ plugin registers commands, lane behavior and checks through the hooks in `plugin
 core never imports a plugin, and platform behavior stays in its plugin. A plugin that fails to
 load stops the run with exit 70 rather than running without it. The Mac desktop package's
 [environment providers](#trusted-providers) are a separate role, which no project registers.
+
+A plugin with a `path` is the project's code, so `config.load_project_plugins` asks
+`plugin_approval.left_out` first. A new core command that runs the project's work joins
+`plugin_approval.WORK`, and a plugin's joins `plugins.WORK`; any other must work with the project's
+own plugins left out. Code that deletes by a list such plugins add to, as runtime pins are, deletes
+nothing on it while `plugins.LEFT_OUT` names any. What a working command starts inherits
+`QUEUEKEEPER_PROJECT_WORK`, which names the project, and a dispatch its own variable, so nested and
+farm checkouts need no approval and leave no record.
 
 `queuekeeper-workspace.json` names each plugin's source folder and the plugins it `requires`; the
 architecture tests hold each plugin's imports to that list. `checkout.activate` puts every folder on

@@ -5684,6 +5684,41 @@ says nothing about signing over SSH. Never ask an owner for a password or put on
 command's arguments, an environment variable or a log. Partition lists, trust settings and
 certificates are the owner's to change; neither command touches them.
 
+### Approving a project's own plugins
+
+A plugin that `queuekeeper.json` gives a `path` is the project's own code, and loading it runs that
+code on your Mac. So that looking at a repository you just cloned runs nothing of it, `qk` loads
+such a plugin only when you run the project's work or have approved it:
+
+- **Commands that run the project's work** always load it: `qk run`, `admit`, `preflight`, `land`,
+  `pr check`, `unittest`, `queue add`, `remote run` and `remote admit`, a push through
+  `qk pre-push`, the queue's worker, and the commands of Queuekeeper's own plugins that test, build
+  or open the project, such as `qk apple xctest` and `qk apple app build`. They run the project's code anyway.
+  Using one also approves the plugin on that Mac, unless you refused it.
+- **Any other command**, such as `qk queue status` or `qk doctor`, asks at a terminal and
+  keeps your yes or no; Ctrl-C there ends the command. With no such answer within a minute, or where
+  nobody can answer, as for an agent or a script, it goes on without the plugin and says so on standard error; a background
+  reading, such as the dashboard's, does so silently. Commands and settings the plugin adds are then
+  missing, so a command that reads the project's settings may refuse them. `qk disk --delete` and
+  `qk doctor` then delete no simulator runtime, since the plugin may be what keeps one. `--help` and
+  `--version` never ask.
+
+```sh
+qk plugins          # list the project's own plugins and whether each is approved
+qk plugins allow    # approve them all
+qk plugins refuse   # never load them, except for the project's work
+```
+
+Work sent from another Mac loads the plugin and approves nothing. On a farm Mac that also runs `qk`
+itself, such as a scheduled `qk disk --delete`, run `qk plugins allow` there in the project's folder.
+
+An approval belongs to your account on one Mac. It covers one clone and its worktrees, and each
+plugin by its name and `path`, so a new entry is asked about again. **It does not check what the
+folder holds later.** When the plugin's folder is inside the project, checking out someone else's
+branch in the main checkout brings their version of it, and the next command runs that. Read such
+a branch in a linked worktree, whose plugins load from the main checkout. Plugins listed by name
+alone come with Queuekeeper and need no approval.
+
 ### Plugin folders beside a project
 
 A project's plugin may load from a folder beside it, named in `queuekeeper.json` as

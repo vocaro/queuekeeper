@@ -100,6 +100,16 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), "runtimes: fake: downloading\n")
 
 
+class LeftOutTests(unittest.TestCase):
+    def test_no_macs_runtimes_change_while_a_plugin_that_may_pin_one_is_left_out(self):
+        with patch.object(plugins, "LEFT_OUT", ["example_kit"]), patch.object(runtimes, "bring_runtimes") as bring, \
+                patch.object(runtimes, "runtime_lock") as lock, contextlib.redirect_stdout(StringIO()) as said:
+            self.assertEqual(runtimes.match_runtimes("fake", check=False), 1)
+        bring.assert_not_called()
+        lock.assert_not_called()
+        self.assertIn("example_kit", said.getvalue())
+
+
 class RegistrationTests(unittest.TestCase):
     def test_the_apple_plugin_answers_remote_setup_runtimes_once(self):
         calls = []
