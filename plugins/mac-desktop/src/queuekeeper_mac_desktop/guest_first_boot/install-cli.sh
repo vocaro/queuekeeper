@@ -10,12 +10,15 @@ license_accepted=@@LICENSE_ACCEPTED@@
 # the guest needs its operator. A guest without the folder works the same.
 status='/Volumes/My Shared Files/status'
 note() { if [[ -d $status && ! -L $status ]]; then printf '%s\n' "$$.$RANDOM" > "$status/$1" || true; fi; }
+# Each wait for a person is named as it starts, and `working` says that it ended.
 refuse() { note refused; echo "Refused: $1" >&2; exit 2; }
 mode=${1:-start}
 [[ $# == 0 || ( $# == 1 && ( $mode == --resume || $mode == --resume-standard-account ) ) ]] || refuse 'unknown setup option'
 [[ $(/usr/bin/id -u) == 0 && ${SUDO_USER:-} == qk-admin && $0 == "$media/install-cli.sh" &&
    $(/usr/sbin/sysctl -n hw.model) == VirtualMac* && -f "$media/install-cli.sh" && ! -L "$media/install-cli.sh" ]] ||
     refuse 'run the reviewed installer with sudo inside the dedicated virtual guest administrator account'
+note working
+[[ $license_accepted == 1 ]] || refuse 'the owner has not accepted the license of this Xcode archive; review a new plan'
 cd "$media"
 /usr/bin/shasum -a 256 -c <<'CHECKSUMS'
 @@CHECKSUMS@@
@@ -119,7 +122,9 @@ if [[ $mode == start && ( -e $journal || -L $journal ) ]]; then
     esac
     if [[ -n $continuation ]]; then
         printf 'Select 1 to continue or 2 to cancel, then press Return: '
+        note choice
         IFS= read -r choice </dev/tty || refuse 'no attended continuation selected'
+        note working
         [[ $choice == 1 ]] || refuse 'continuation cancelled; no completed step was reset'
         mode=$continuation
     fi
@@ -202,22 +207,9 @@ if [[ $phase == license-ready && $mode != --resume-standard-account ]]; then
     /usr/bin/codesign --verify --strict --deep -R '=anchor apple and identifier "com.apple.dt.Xcode"' "$xcode_app" ||
         refuse 'the checkpointed Xcode app does not have its expected valid Apple signature'
     "$xcode" -version || refuse 'the checkpointed Xcode executable is unavailable'
-    if [[ $license_accepted == 1 ]]; then
-        echo 'Accepting the Xcode license, which the owner accepted for this exact Xcode archive.'
-        "$xcode" -license accept </dev/null ||
-            refuse 'the owner-accepted Xcode license could not be applied; reopen this launcher to retry the reviewed license phase'
-    else
-        echo 'Review and accept Xcode license terms yourself if you agree: type agree at the end of the license.'
-        license_attempt=1
-        until "$xcode" -license </dev/tty; do
-            [[ $license_attempt -lt 3 ]] ||
-                refuse 'Xcode licensing did not finish; reopen this launcher to retry the reviewed license phase'
-            license_attempt=$((license_attempt + 1))
-            printf 'The license was not accepted. Select 1 to see it again or 2 to cancel, then press Return: '
-            IFS= read -r choice </dev/tty && [[ $choice == 1 ]] ||
-                refuse 'Xcode licensing did not finish; reopen this launcher to retry the reviewed license phase'
-        done
-    fi
+    echo 'Accepting the Xcode license, which the owner accepted for this exact Xcode archive.'
+    "$xcode" -license accept </dev/null ||
+        refuse 'the owner-accepted Xcode license could not be applied; reopen this launcher to retry the reviewed license phase'
     "$xcode" -runFirstLaunch ||
         refuse 'Xcode first launch did not finish; reopen this launcher to retry the reviewed license phase'
     "$xcode" -checkFirstLaunchStatus ||
@@ -400,7 +392,7 @@ if [[ $phase == tools-ready && $mode != --resume-standard-account ]]; then
     attempt=1
     while account_absent; do
         echo 'Creating the standard guest account. If macOS asks whether guest Terminal can administer this computer, click Allow.'
-        echo 'The installer waits up to 15 minutes for that answer; it never grants consent.'
+        echo 'After 15 minutes without that answer the guest shuts down. The installer never grants consent.'
         note consent
         outcome=0
         account_step create || outcome=$?
@@ -431,7 +423,9 @@ if [[ $phase == tools-ready ]]; then
     if [[ $mode == --resume-standard-account ]]; then
         # Run su as the non-root administrator, never as root. Require the
         # operator to authenticate as the dedicated standard guest account.
+        note password
         /usr/bin/sudo -u qk-admin /usr/bin/su qk-test -c /usr/bin/true || refuse 'standard account authentication failed; review its guest-only password'
+        note working
     fi
     if [[ -e $journal/account || -L $journal/account ]]; then
         private_file "$journal/account" && [[ $(/bin/cat "$journal/account") == "$facts" ]] || refuse 'partial guest account checkpoint changed'
