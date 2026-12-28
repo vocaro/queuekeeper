@@ -1458,9 +1458,10 @@ def unittest_arguments(command):
 
 
 def suite_key(arguments):
-    """What makes two runs of qk unittest (unittest_arguments) discover the same tests."""
+    """What makes two runs of qk unittest (unittest_arguments) discover the same tests and run them on the same Python."""
     top = arguments.top_level_directory
-    return os.path.normpath(arguments.start_directory), tuple(arguments.pattern or ()), top and os.path.normpath(top)
+    return (os.path.normpath(arguments.start_directory), tuple(arguments.pattern or ()), top and os.path.normpath(top),
+            arguments.python)
 
 
 def unittest_member(lanes, lane):

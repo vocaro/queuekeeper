@@ -95,6 +95,7 @@
     "queuekeeper.toolchains",
     "queuekeeper.trends",
     "queuekeeper.trial",
+    "queuekeeper.unittest_discovery",
     "queuekeeper.views",
     "queuekeeper.visibility",
     "queuekeeper.wait_history",

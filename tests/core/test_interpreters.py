@@ -2,7 +2,9 @@
 import contextlib
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,8 +12,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import cli, interpreters, parallel
+import host_isolation  # first, as every test module
+from queuekeeper import cli, function_map, interpreters, merge_queue, parallel
 
 QK = Path(__file__).resolve().parents[2] / "scripts/qk"
 SUITE = "import unittest\nclass Quick(unittest.TestCase):\n    def test_quick(self): {}\n"
@@ -116,6 +118,132 @@ class Lanes(unittest.TestCase):
                                       env={**environment, **inside}, capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(len(list((self.root / "results").glob("unittest/python-*.json"))), kept)
+
+
+# Writes the interpreter each process runs on, and uses a module that only the environment made for these tests has.
+PROJECT = """
+import json, os, pathlib, sys, unittest
+import only_here
+HERE = pathlib.Path(__file__).resolve().parent
+(HERE / f"loaded-{os.getpid()}.json").write_text(json.dumps([sys.prefix, sys.version.split()[0]]))
+class First(unittest.TestCase):
+    def test_one(self): self.assertEqual(only_here.VALUE, 1)
+    def test_two(self): pass
+class Second(unittest.TestCase):
+    def test_three(self): pass
+"""
+
+
+def another_python():
+    """A real Python that --python takes, of another version than this one when this Mac has one, else this one."""
+    folders = [*os.environ.get("PATH", "").split(os.pathsep), "/opt/homebrew/bin", "/usr/local/bin",
+               *map(str, Path.home().glob(".local/share/uv/python/*/bin"))]
+    for minor in range(interpreters.OLDEST[1], 30):
+        found = shutil.which(f"python3.{minor}", path=os.pathsep.join(folders))
+        if found and minor != sys.version_info[1]: return found
+    return sys.executable
+
+
+class ProjectPython(unittest.TestCase):
+    """qk unittest --python: the project's own interpreter discovers and runs the tests (vocaro/queuekeeper#721)."""
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        subprocess.run([another_python(), "-m", "venv", "--without-pip", str(cls.root / "env")], check=True, capture_output=True)
+        [packages] = (cls.root / "env/lib").glob("python3.*/site-packages")
+        (packages / "only_here.py").write_text("VALUE = 1\n")
+        cls.python = interpreters.chosen(str(cls.root / "env/bin/python"))
+
+    def setUp(self):
+        self.suite = self.root / self.id().rsplit(".", 1)[1]
+        self.suite.mkdir()
+        (self.suite / "test_a.py").write_text(PROJECT)
+
+    def run_suite(self, *arguments, python="env/bin/python", **variables):
+        done = subprocess.run([sys.executable, str(QK), "unittest", "--unadmitted", "-s", str(self.suite),
+                               *(["--python", python] if python else []), *arguments], cwd=self.root,
+                              env={"PATH": "/usr/bin:/bin", **variables}, capture_output=True, text=True)
+        return done.returncode, done.stderr + done.stdout
+
+    def loaded(self):
+        return [json.loads(path.read_text()) for path in self.suite.glob("loaded-*.json")]
+
+    def test_the_named_interpreter_discovers_and_runs_every_process_and_the_run_names_it(self):
+        results = self.suite / "results"
+        status, output = self.run_suite("--split", "class", "--fail-fast", **{parallel.RESULTS_VARIABLE: str(results)})
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.loaded(), [[str(self.root / "env"), self.python["version"]]] * 3)  # discovery, two classes
+        self.assertIn(f"\n{interpreters.SAID}{interpreters.words(self.python)}\nqueuekeeper unittest: 3 tests (0 skipped) in 2 "
+                      "processes", output)
+        self.assertEqual(interpreters.of_lane(results, ["qk"]), [self.python])
+
+    def test_without_the_option_the_tests_run_on_queuekeepers_own(self):
+        status, output = self.run_suite(python=None)
+        self.assertEqual((status, self.loaded()), (1, []), output)
+        self.assertIn("No module named 'only_here'", output)
+        self.assertIn(interpreters.SAID + interpreters.words(interpreters.own()), output)
+
+    def test_a_command_on_the_path_is_found_there(self):
+        status, output = self.run_suite(python="python", PATH=f"{self.root / 'env/bin'}:/usr/bin:/bin")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.loaded()[0][0], str(self.root / "env"))
+
+    def test_an_interpreter_that_cannot_run_the_tests_is_refused_before_any_module_loads(self):
+        for name, script in (("old", "printf 3.9.6"), ("other", "echo hello"), ("broken", "exit 4")):
+            host_isolation.executable(self.suite / name, f"#!/bin/sh\n{script}\n")
+        folder = self.suite.name
+        for python, why in ((f"{folder}/gone", f"no interpreter at {self.suite / 'gone'}"),
+                            ("no-such-python", "no such command on the PATH"),
+                            (f"{folder}/old", "it is Python 3.9.6, and qk unittest needs 3.12 or later"),
+                            (f"{folder}/other", "it did not say its version (exit 0)"),
+                            (f"{folder}/broken", "it did not say its version (exit 4)"),
+                            (f"{folder}/test_a.py", "it did not say its version")):
+            with self.subTest(python=python):
+                status, output = self.run_suite(python=python)
+                self.assertEqual(status, 127, output)
+                self.assertIn(f"queuekeeper unittest: --python {python}: {why}", output)
+                self.assertIn("; nothing ran\n", output)
+                self.assertEqual(self.loaded(), [])
+                self.assertNotIn("tests (", output)
+
+    def test_a_selection_and_a_module_that_does_not_import_read_as_on_queuekeepers_own(self):
+        status, output = self.run_suite("test_a.First.test_one")
+        self.assertEqual(status, 0, output)
+        self.assertIn("== test_a: OK (1 tests", output)
+        self.assertEqual(self.run_suite("test_a.Gone")[0], parallel.NO_TESTS)
+        (self.suite / "test_b.py").write_text("import nowhere\n")
+        status, output = self.run_suite("test_a.First.test_one")
+        self.assertEqual(status, 1, output)
+        self.assertIn("test_b failed to import in discovery, so it is not run", output)
+        self.assertIn("No module named 'nowhere'", output)
+
+    def test_a_discovery_that_ends_or_hangs_says_so(self):
+        (self.suite / "test_b.py").write_text("import os\nos._exit(0)\n")
+        status, output = self.run_suite()
+        self.assertEqual(status, 1, output)
+        self.assertIn("ended with status 0 before it listed the tests; nothing ran", output)
+        (self.suite / "test_b.py").write_text("import time\ntime.sleep(600)\n")
+        status, output = self.run_suite("--timeout", "2")
+        self.assertEqual(status, 3, output)
+        self.assertRegex(output, r"(?m)^Unmeasured: discovery on .* timed out after 2s, so no test ran$")
+
+    def test_the_function_map_is_recorded_on_it(self):
+        place = self.suite / "map.json"
+        status, output = self.run_suite("--record-map", str(place))
+        self.assertEqual(status, 0, output)
+        found = function_map.read(place)
+        self.assertEqual({name: entry["opaque"] for name, entry in found["classes"].items()},
+                         {"test_a.First": False, "test_a.Second": False})
+        self.assertIn("First.test_one", [function[1] for function in found["functions"]])
+
+    def test_the_commands_that_run_tests_again_keep_it(self):
+        words = ["-s", "tests", "--python", ".venv/bin/python"]
+        args = parallel.parse_unittest_args(words)
+        self.assertEqual(parallel.rerun(args, ["test_a"])[-5:], [*words, "test_a"])
+        lane = ["uv", "run", "--locked", "qk", "unittest", *words, "-j", "8", "--fail-fast"]
+        self.assertEqual(merge_queue.rerun_command(lane), [*lane[:-3], "-j", "1", "-v"])
+        # A run on another Python is no stand-in for this one.
+        self.assertNotEqual(merge_queue.suite_key(args), merge_queue.suite_key(parallel.parse_unittest_args(words[:2])))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Two supported versions can be installed beside each other, and which one a lane gets depends on who started it: a test
 that failed under one and passed alone under the other was recorded as flaky (vocaro/queuekeeper#700). Only what is
-known is said: `qk unittest` knows what it runs under, and a lane whose command Queuekeeper starts with its own Python
+known is said: `qk unittest` knows what it runs its tests on, its own or its --python's, and a lane whose command Queuekeeper starts with its own Python
 (config.launched) runs under that one. A lane whose command finds an interpreter of its own is left out.
 """
 import contextlib
@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 
 # Within a lane's results/, the file each `qk unittest` run of the lane writes, one for each process, as a lane's script
@@ -21,9 +23,41 @@ SAID = "python: "
 LOGGED = re.compile("^" + re.escape(SAID) + r"(\S+)[^\n]*\n(?=queuekeeper unittest: \d+ tests \()", re.M)
 
 
+# The oldest Python that --python takes: every option of qk unittest works on it. --record-map needs sys.monitoring, which
+# came with it, and the merge queue reads the test ids as unittest prints them since 3.11.
+OLDEST = (3, 12)
+# Prints an interpreter's version, in words that any Python can run.
+ASK = "import sys; sys.stdout.write(sys.version.split()[0])"
+# Seconds an interpreter may take to say its version: chosen, not measured, for a loaded Mac.
+ASK_LIMIT = 120
+
+
+def said(version):
+    """version, as OLDEST is, as people write it."""
+    return ".".join(map(str, version))
+
+
 def own():
     """The Python that runs this process: {"path", "version"}."""
     return {"path": sys.executable or None, "version": sys.version.split()[0]}
+
+
+def chosen(name):
+    """The Python that name, qk unittest's --python, means, as own gives it: the path name, from the working directory,
+    or a command on the PATH. The path is not resolved, as a virtual environment's python is a link by which it finds its
+    packages. ValueError says why there is none, or why the tests cannot run on it."""
+    path = os.path.abspath(os.path.expanduser(name)) if os.sep in name else shutil.which(name)
+    if path is None: raise ValueError("no such command on the PATH")
+    if not os.path.exists(path): raise ValueError(f"no interpreter at {path}")
+    try: asked = subprocess.run([path, "-c", ASK], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                errors="replace", timeout=ASK_LIMIT)
+    except (OSError, subprocess.SubprocessError) as error: raise ValueError(f"it did not say its version: {error}") from error
+    version = re.fullmatch(r"(\d+)\.(\d+)\S*", asked.stdout)
+    if asked.returncode or version is None:
+        raise ValueError(f"it did not say its version (exit {asked.returncode}), so it is no working Python")
+    if (int(version[1]), int(version[2])) < OLDEST:
+        raise ValueError(f"it is Python {asked.stdout}, and qk unittest needs {said(OLDEST)} or later")
+    return {"path": path, "version": asked.stdout}
 
 
 def words(python):
@@ -33,12 +67,13 @@ def words(python):
     return python["version"] + (f" ({re.sub(r'^/Users/(?!Shared/)[^/]+(?=/)', '~', path)})" if path else "")
 
 
-def keep(results):
-    """Leave the Python that runs this process in results, a lane's results folder. Nothing here fails the run."""
+def keep(results, python):
+    """Leave python, the one a qk unittest run's tests run on, in results, a lane's results folder. Nothing here fails the
+    run."""
     folder = Path(results) / FOLDER
     with contextlib.suppress(OSError):
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"python-{os.getpid()}.json").write_text(json.dumps(own()) + "\n")
+        (folder / f"python-{os.getpid()}.json").write_text(json.dumps(python) + "\n")
 
 
 def valid(found):
