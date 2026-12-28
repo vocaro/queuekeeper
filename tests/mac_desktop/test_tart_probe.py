@@ -70,7 +70,7 @@ def execute(guest, *, recipe=RECIPE):
 
 class Patience(unittest.TestCase):
     def test_a_busy_mac_gives_each_answer_longer_but_never_past_the_deadline(self):
-        for factor, left, least, most in ((1, 1000, 10, 10), (30, 1000, 300, 300), (30, 50, 40, 50)):
+        for factor, left, least, most in ((1, 1000, 60, 60), (30, 3000, 1800, 1800), (30, 50, 40, 50)):
             allowed = []
             provider = Mock()
 
@@ -83,6 +83,16 @@ class Patience(unittest.TestCase):
                 tart_attempt.TartAttempts.verify_guest(provider, {}, {"recipe": RECIPE}, 5000.0 + left)
                 self.assertTrue(allowed)
                 self.assertTrue(all(least <= seconds <= most for seconds in allowed), allowed)
+
+    def test_a_command_the_guest_does_not_answer_is_named(self):
+        provider = Mock()
+
+        def answer(attempt, record, args, **options):
+            if args[0].endswith("/xcodebuild"): raise TimeoutError("isolated transport was interrupted or timed out")
+            return subprocess.CompletedProcess(args, 0, Guest(AGREEING)(*args).encode(), b"")
+        provider.guest.side_effect = answer
+        with self.assertRaisesRegex(TimeoutError, "did not answer xcodebuild"):
+            tart_attempt.TartAttempts.verify_guest(provider, {}, {"recipe": RECIPE}, time.monotonic() + waiting.stretched(60))
 
 
 class ProbeContract(unittest.TestCase):

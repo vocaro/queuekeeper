@@ -19,6 +19,8 @@ from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_
 INPUT_PART = 16 * 1024 * 1024
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
+# A VM that has just started answers slowly, above all when Xcode's tools start for the first time.
+ANSWER_LIMIT = 60
 OWNER_FILE = 'qk-owner.json'
 
 
@@ -382,8 +384,9 @@ class TartAttempts:
 
     def verify_guest(self, attempt, record, deadline):
         recipe = record['recipe']
-        def read(*args, timeout=10):
-            result = self.guest(attempt, record, args, timeout=patience(timeout, deadline), canceled=processes.requested)
+        def read(*args, timeout=ANSWER_LIMIT):
+            try: result = self.guest(attempt, record, args, timeout=patience(timeout, deadline), canceled=processes.requested)
+            except TimeoutError: raise TimeoutError(f'the Tart guest did not answer {Path(args[0]).name}: interrupted or timed out') from None
             if result.returncode:
                 if 'baseline-probe' in args[1:]: raise ValueError(tart_runner.refusal(result.stderr))
                 raise ValueError('approved Tart guest runner or tool unavailable')
