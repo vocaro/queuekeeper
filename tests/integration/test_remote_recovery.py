@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -499,6 +500,16 @@ class RemoteRecoveryTests(RemoteCase):
 
     @without_toolkit
     def test_a_lane_that_ignores_the_stop_at_its_bound_is_killed(self):
+        self.ignoring_a_stop(offload_host._overran.set)
+
+    @without_toolkit
+    def test_a_lane_that_ignores_a_stop_once_its_connection_ended_is_killed(self):
+        # As when its dispatcher died and the watcher asked for the stop (vocaro/queuekeeper#723).
+        with patch.object(offload_host, "_detached_at", None):
+            self.ignoring_a_stop(lambda: setattr(offload_host, "_detached_at", time.monotonic()))
+
+    def ignoring_a_stop(self, unattended):
+        """Stop a step whose command ignores SIGTERM, after unattended() says that nobody waits for it."""
         self.addCleanup(offload_host._stop.clear)
         self.addCleanup(offload_host._overran.clear)
         directory = Path(self.temp.name)
@@ -508,7 +519,7 @@ class RemoteRecoveryTests(RemoteCase):
         def stop():
             deadline = time.monotonic() + stretched(60)
             while not ready.exists() and time.monotonic() < deadline: time.sleep(0.02)
-            offload_host._overran.set()
+            unattended()
             offload_host._stop.set()
         thread = threading.Thread(target=stop)
         thread.start()
@@ -663,8 +674,8 @@ class RemoteRecoveryTests(RemoteCase):
 
     @contextlib.contextmanager
     def resident(self, kill=True):
-        """A resident lane running on another Mac under a dispatcher in a process of its own, killed as a crash
-        kills it unless kill is false, and the lane's PID."""
+        """A resident lane running on another Mac under a dispatcher in a process of its own, killed with its
+        watcher unless kill is false, and the lane's PID."""
         marker = self.checkout(0) / ".build/resident.pid"
         dispatcher = subprocess.Popen([sys.executable, str(self.toolkit / "bin/qk"), "--project", str(self.project),
                                        "remote", "run", "resident"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -674,6 +685,8 @@ class RemoteRecoveryTests(RemoteCase):
             self.assertEqual(len(self.records()), 1)
             self.assertTrue(Path(os.environ["FAKE_GATE"] + ".warm-push-guard").exists(), "the run took no admission")
             if kill:
+                # Its watcher too, as a restart of this Mac ends both, which leaves the run to what comes later.
+                self.reap(*self.watchers())
                 dispatcher.kill()
                 dispatcher.communicate(timeout=stretched(60))
             yield lane, dispatcher
@@ -682,6 +695,90 @@ class RemoteRecoveryTests(RemoteCase):
             if dispatcher.poll() is None: dispatcher.kill()
             dispatcher.communicate()
             if lane is not None: self.all_ended(self.runner())
+
+    def sender_tree(self, dispatcher):
+        """The PIDs of dispatcher and of every process descended from it on this Mac, as its parent PIDs say now:
+        what a connection's stand-in for ssh (DROPPER) started belongs to another Mac, and is left out."""
+        listed = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,args="], capture_output=True, text=True, check=True)
+        rows = [line.split(None, 2) for line in listed.stdout.splitlines()]
+        found, look = [], [dispatcher.pid]
+        while look:
+            pid = look.pop()
+            found.append(pid)
+            command = next((row[2] for row in rows if int(row[0]) == pid and len(row) > 2), "")
+            if "drop.py" not in command: look += [int(row[0]) for row in rows if int(row[1]) == pid]
+        return found
+
+    def stop_task(self, dispatcher):
+        """Stop dispatcher as Claude Code stops a task: SIGTERM to every process descended from its shell, ssh among
+        them, then SIGKILL 1.5 s later (vocaro/queuekeeper#723)."""
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            for pid in self.sender_tree(dispatcher):
+                with contextlib.suppress(ProcessLookupError): os.kill(pid, number)
+            if number == signal.SIGTERM: time.sleep(1.5)
+        return dispatcher.communicate(timeout=stretched(60))[0].decode()
+
+    def watchers(self):
+        """The PIDs of the watchers of this test's dispatches (remote.watch_dispatcher), which name their records."""
+        listed = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
+        return [int(line.split(None, 1)[0]) for line in listed.splitlines()
+                if "remote.stop_when_dead" in line and str(remote.dispatch_records()) in line]
+
+    def test_a_sender_killed_soon_after_its_stop_still_stops_the_farm_mac_run(self):
+        # ssh ends with the SIGTERM, so only another connection can carry the stop, and the sender is killed before
+        # that one is made. No later dispatch or worker is there to find it dead.
+        with self.dropping(self.project / "never", FAKE_RECONNECT_SECONDS="5"), \
+                self.resident(kill=False) as (lane, dispatcher):
+            output = self.stop_task(dispatcher)
+            self.assertEqual(dispatcher.returncode, -signal.SIGKILL, output)
+            self.assert_stopped_and_slot_free(lane)
+            self.until(lambda: not self.records() and not self.watchers(), "the watcher ended")
+
+    def test_a_watcher_goes_on_until_the_farm_mac_can_be_reached(self):
+        away = Path(self.temp.name) / "away"
+        ssh = self.tools / "ssh"
+        real = ssh.rename(self.tools / "ssh-there")
+        ssh.write_text(f'#!/bin/sh\n[ -e {shlex.quote(str(away))} ] && echo asked >> {shlex.quote(str(away))} && exit 255\n'
+                       f'exec {shlex.quote(str(real))} "$@"\n')
+        host_isolation.executable(ssh)
+        with self.dropping(self.project / "never"), self.resident(kill=False) as (lane, dispatcher):
+            away.touch()
+            dispatcher.kill()
+            dispatcher.communicate(timeout=stretched(60))
+            self.until(lambda: away.read_text().count("asked") >= 2, "the watcher tried again")
+            os.kill(lane, 0)
+            self.assertEqual(len(self.records()), 1)
+            away.unlink()
+            self.assert_stopped_and_slot_free(lane)
+            self.until(lambda: not self.records() and not self.watchers(), "the watcher ended")
+
+    def test_a_watcher_leaves_the_run_of_a_sleeping_sender_alone(self):
+        # A Mac that sleeps stops its processes where they are, and its connection drops: the run goes on.
+        with self.dropping(self.project / "never"), self.resident(kill=False) as (lane, dispatcher):
+            connection = [pid for pid in self.sender_tree(dispatcher) if pid != dispatcher.pid]
+            os.kill(dispatcher.pid, signal.SIGSTOP)
+            for pid in connection: os.kill(pid, signal.SIGKILL)
+            time.sleep(stretched(3))
+            os.kill(lane, 0)
+            self.assertEqual((len(self.records()), len(self.watchers())), (1, 1))
+
+    def test_a_dispatch_that_ends_by_itself_leaves_no_watcher(self):
+        started, watch = [], remote.watch_dispatcher
+        def counted(*arguments):
+            started.append(arguments)
+            return watch(*arguments)
+        with patch.object(remote, "watch_dispatcher", counted):
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
+        self.assertEqual(len(started), 1)
+        self.until(lambda: not self.watchers(), "the watcher ended")
+
+    @without_toolkit
+    def test_a_watcher_that_cannot_start_is_said_and_stops_no_dispatch(self):
+        with patch.object(remote.subprocess, "run", side_effect=OSError("no more processes")), \
+                contextlib.redirect_stderr(StringIO()) as error:
+            self.assertIsNone(remote.watch_dispatcher(Path("/record.json"), 60))
+        self.assertIn("nothing watches this dispatch", error.getvalue())
 
     def test_the_next_dispatch_stops_a_dead_dispatchers_run_and_frees_its_slot_and_admission(self):
         with self.resident() as (lane, _):

@@ -166,12 +166,14 @@ NAP = ("import os, pathlib, sys, time; name = sys.argv[1]; print(name, 'started'
 # Mac's standard input is its end of the connection closing. A connection that collects a run adds a
 # line to the file FAKE_CONNECTIONS names, and is refused with FAKE_NO_RECONNECT, as another Mac no
 # longer reachable refuses it; first, FAKE_KILL_RUNNER names a checkout's slot lock, whose holder,
-# offload_host.py, is killed, as a restart of another Mac would end it.
+# offload_host.py, is killed, as a restart of another Mac would end it. FAKE_RECONNECT_SECONDS is how long such a
+# connection takes to be made.
 DROPPING_SSH = """#!/bin/sh
 case "$*" in
     *'"work": ['*) exec "$FAKE_PYTHON" "$FAKE_DROPPER" "$@" ;;
     *'{"reattach": {"root"'*)
         [ -n "$FAKE_CONNECTIONS" ] && echo reattach >> "$FAKE_CONNECTIONS"
+        [ -n "$FAKE_RECONNECT_SECONDS" ] && sleep "$FAKE_RECONNECT_SECONDS"
         if [ -n "$FAKE_KILL_RUNNER" ] && [ ! -e "$FAKE_KILL_RUNNER.killed" ]; then
             "$FAKE_PYTHON" -c "import json, os, sys, time; pid = json.load(open(sys.argv[1]))['pid']; os.kill(pid, 9)
 while True:

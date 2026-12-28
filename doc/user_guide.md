@@ -5567,7 +5567,17 @@ worktree goes. Each removal is named on standard error.
 Once the sender has acknowledged a run's journal, a run without a device lease can continue on
 the other Mac if your Mac sleeps or the connection drops. The sender reconnects to collect the
 same run's result. This also applies to `qk remote admit --foreground` without a device lease.
-Stopping a run here asks the other Mac to stop it, including on reconnection.
+Stopping a run here asks the other Mac to stop it, including on reconnection. That holds even if
+the sender is killed before it can ask, as when a stopped task gets SIGKILL soon after SIGTERM: a
+small process that `qk` starts beside each such run notices at once and asks instead. If the other
+Mac can be reached, it is asked within 30 seconds of the sender's end. The run then ends as any
+stopped run does, usually within seconds. One that still has not ended five minutes after it was
+asked is killed, so the run is over about six minutes after the sender at the latest. If the other
+Mac cannot be reached, the process keeps trying, at least every 45 seconds, for as long as the run
+could last there. If that process ends too, as when this Mac restarts, the next dispatch or
+merge queue worker started here asks. Neither your Mac's sleep nor a dropped connection counts as
+the sender's end.
+
 A run with a device lease, or whose journal was never acknowledged, stops when its connection
 ends or the sender is silent past its bound. A device-leased dispatch has a live withdrawal control
 endpoint and keeps no journal for replay.
