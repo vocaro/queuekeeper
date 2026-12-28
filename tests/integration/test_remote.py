@@ -907,6 +907,19 @@ class RemoteTests(RemoteCase):
                 self.assertEqual(cli.provisioned_here(self.project, settings, "gate", {}, False, directory), status)
                 self.assertIn(f"gate not run on this Mac: its provision lane gave no verdict here (exit {status})",
                               said.getvalue())
+        # What held this Mac is said, as its admission noted it.
+        def declined(command, **options):
+            Path(os.environ[offload_host.DECLINED]).write_text("it waits behind a whole-host lane\n")
+            return resources.BUSY
+        with patch.object(processes, "run", declined), contextlib.redirect_stderr(StringIO()) as said:
+            self.assertEqual(cli.provisioned_here(self.project, settings, "gate", {}, False, directory), resources.BUSY)
+        self.assertIn("here (exit 75): it waits behind a whole-host lane; what qk run said", said.getvalue())
+        self.assertNotIn(offload_host.DECLINED, os.environ)
+        # A command that ran and exited 75 itself failed to provision (vocaro/queuekeeper#711).
+        self.provision_with("raise SystemExit(75)")
+        status, output, error = self.run_here("--here", "gate")
+        self.assertEqual(status, remote.MISCONFIGURED, output + error)
+        self.assertIn("could not provision its checkout: the provision lane exited 75 in ", error)
 
     def test_buildhost_on_a_lane_or_group_is_refused_before_anything_runs_on_either_mac(self):
         # historical issue 58 removed it. A checkout that still gives it, true to send a lane there or

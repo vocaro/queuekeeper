@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import lane_report, lane_results, offload_host, remote
+from queuekeeper import lane_report, lane_results, offload_host, remote, resources
 from queuekeeper_mobile import devices
 import host_isolation
 from test_support import apple_host
@@ -555,6 +555,42 @@ class RemoteResultTests(RemoteCase):
         self.assertTrue((results / "run.log").exists())
         self.assertFalse((results / "lanes").exists())
         self.assertFalse((there / "lanes/right.log").exists())
+
+    def test_a_provision_lane_that_no_admission_took_there_is_a_busy_mac_and_one_that_ran_is_not(self):
+        """vocaro/queuekeeper#711: `qk remote run` waits in that Mac's queue, first with the provision lane."""
+        self.impatient_toolkit()
+        with self.busy_mac():
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, resources.BUSY, output + error)
+        self.assertRegex(error, r"queuekeeper: not run: fake did not take it: its heavy-work queue cannot take the lane "
+                                r"now: Resource queue busy on .+")
+        self.assertNotIn(remote.UNPROVISIONED, error)
+        # Nothing ran there, so no dispatch says that it did.
+        self.assertIsNone(remote.dispatched(self.project, "check", 0))
+        # The control: with nothing installed, it passes once that Mac is free.
+        status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
+        # Its command's own 75 is a failure to provision, as any other status is.
+        for ends in (4, resources.BUSY):
+            with self.subTest(ends=ends):
+                self.provision_with(f"raise SystemExit({ends})")
+                status, output, error = self.qk("remote", "run", "check")
+                self.assertEqual(status, 2, output + error)
+                self.assertIn(f"fake could not provision its checkout: the provision lane exited {ends} in ", error)
+                self.assertIn("to fix it, give fake what provisioning needs", error)
+
+    def test_a_part_of_a_self_provision_lane_that_no_admission_took_is_a_busy_mac_too(self):
+        self.impatient_toolkit()
+        self.provision_with("import os, subprocess, sys; os.makedirs('.build', exist_ok=True); "
+                            "open('.build/provisioned', 'w').close(); raise SystemExit(subprocess.run([sys.executable, "
+                            "os.environ['QUEUEKEEPER_ROOT'] + '/bin/qk', 'admit', '--timeout', '1', '--', 'true']).returncode)",
+                            resource="self")
+        with self.busy_mac():
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, resources.BUSY, output + error)
+        self.assertIn("cannot take the lane now: Resource queue busy on ", error)
+        status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
 
     def test_a_stalled_direct_or_group_lane_returns_unmeasured_and_retains_its_observations(self):
         # The real ps sampler has its own independent control. Here deterministic samples isolate

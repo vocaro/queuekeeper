@@ -739,6 +739,23 @@ class RemoteCase(unittest.TestCase):
             holder.wait(timeout=stretched(60))
             holder.stdout.close()
 
+    def impatient_toolkit(self, seconds=2):
+        """Have the toolkit that is sent wait seconds for an admission in place of its 90 minutes, on whichever Mac runs
+        it: nothing patched in this process reaches them."""
+        source = self.toolkit / "src/python/queuekeeper/remote.py"
+        text, now = source.read_text(), f"\nOVERFLOW_TIMEOUT = {remote.OVERFLOW_TIMEOUT}\n"
+        self.assertEqual(text.count(now), 1)
+        source.write_text(text.replace(now, f"\nOVERFLOW_TIMEOUT = {seconds}\n"))
+        commit_all(self.toolkit)
+
+    def provision_with(self, code, **settings):
+        """Make the project's provision lane run code, and commit it."""
+        path = self.project / "queuekeeper.json"
+        project = json.loads(path.read_text())
+        project["lanes"]["provision"] = {"command": [sys.executable, "-c", code], **settings}
+        path.write_text(json.dumps(project, indent=2))
+        commit_all(self.project)
+
     def waiting_there(self):
         """The requests waiting in the other Mac's queue, which its admission keeps."""
         try: queue = json.loads((Path(os.environ["FAKE_SLOTS"]) / resources.QUEUE).read_text())

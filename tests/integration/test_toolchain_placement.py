@@ -180,9 +180,11 @@ class ToolchainPlacement(RemoteCase):
         self.assertEqual(status, remote.MISCONFIGURED, output + error)
         self.assertIn("tools: tool:", error)
 
-    def test_a_provision_lane_that_got_no_admission_there_is_no_fault_of_that_mac(self):
+    def test_a_provision_lane_that_ran_and_failed_there_stops_the_lane_whatever_its_exit(self):
         self.tool("there")
-        for ends, status, words in ((resources.BUSY, resources.BUSY, "is busy: the provision lane got no admission there"),
+        # A command's own 75 is no missing admission (vocaro/queuekeeper#711).
+        for ends, status, words in ((resources.BUSY, remote.MISCONFIGURED, "could not provision its checkout: the provision "
+                                                                           "lane exited 75"),
                                     (3, remote.MISCONFIGURED, "could not provision its checkout"),
                                     (4, remote.MISCONFIGURED, "could not provision its checkout")):
             with self.subTest(ends=ends):
@@ -193,6 +195,30 @@ class ToolchainPlacement(RemoteCase):
                 self.assertEqual(found, status, output + error)
                 self.assertIn(words, error)
         self.assertEqual(self.gates(), [])
+
+    def test_the_queue_blames_no_change_and_stops_trying_while_the_only_mac_is_busy(self):
+        """vocaro/queuekeeper#711: each round ends with no verdict, as many as the queue allows."""
+        self.tool("there")
+        self.impatient_toolkit()
+        self.settings["queue"]["noVerdictRuns"] = 2
+        git(self.project, "switch", "-q", "-C", "main", "origin/main")
+        self.provision_with("pass")
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        settings["queue"] = self.settings["queue"]
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings))
+        commit_all(self.project)
+        git(self.project, "push", "-q", "origin", "main")
+        self.change("good")
+        with self.busy_mac():
+            self.assertEqual(self.land("good", rounds=8), ["failed"], self.said.getvalue())
+        [entry] = mq.Queue(self.project).all()
+        self.assertTrue(entry["noVerdict"], entry)
+        self.assertIn("in 2 runs in a row, the last with exit 75", self.said.getvalue())
+        self.assertNotIn(remote.UNPROVISIONED, self.said.getvalue())
+        self.assertEqual(self.gates(), [])
+        # The control: the same change lands once that Mac is free.
+        self.assertEqual(self.land("good", rounds=8), ["landed"], self.said.getvalue())
+        self.assertEqual(set(self.gates()), {"there"})
 
     def test_the_owner_keeps_a_projects_a_toolchains_or_a_lanes_work_off_a_mac(self):
         self.tool("here", "there")
