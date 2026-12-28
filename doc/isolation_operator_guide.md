@@ -223,11 +223,12 @@ qk farm vm setup cli-v1 --host worker --delete-candidate qk-base-NAME --apply PL
 
 The plan lists the VM, its size, its staging folder, and its private record and password files. Applying it
 deletes them, which cannot be undone. It refuses a VM that Queuekeeper did not make for this profile, that is
-running or open in any program, that is quarantined, or that a profile runs tests from. Tart itself and other
-VMs stay. If the profile's recipe names the VM, set its `template` to null before restoring another.
+running or open in any program, or that a profile runs tests from. For a VM that was quarantined as evidence of an
+interrupted setup, the plan says so, so note anything you still need from it first. Tart itself and other VMs stay. If the profile's recipe names the VM, set its `template` to null before restoring another.
 
-Guest qualification supplies a baseline for the later execution provider. Isolated
-lanes continue to exit 78 until that provider can enforce the whole lane boundary.
+Once a baseline is qualified, a lane that asks for its profile
+[runs in a disposable copy](user_guide.md#running-a-command-line-lane-in-a-disposable-vm). Until then, such a lane
+exits 78.
 
 ### Preparing the packaged command-line runner
 
@@ -712,9 +713,10 @@ Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/5
 
 ## Qualifying a guest desktop
 
-Desktop execution is opt-in and has only been tested with synthetic runners. Keep it
-unavailable until the operator completes the comparison below for
-[#569](https://github.com/vocaro/queuekeeper/issues/569). Queuekeeper supplies the
+Desktop execution is opt-in. An ordinary app profile, whose `desktop.mode` is `ui`, has run real tests:
+on macOS 27.3 a test typed into TextEdit and read the text back, each time in a new disposable copy with
+nobody clicking ([record](isolation_qualification.md#desktop-tests-in-a-disposable-vm)). The special
+`books` and `picker` modes refuse every run. Queuekeeper supplies the
 supervisor and optional protected [guest login service](developer_guide.md#guest-desktop-runner).
 The Tart guest agent is a transport. It cannot establish an actual login guard.
 The parent takes ordinary physical admission. Leave its foreground settings alone.
@@ -1019,6 +1021,11 @@ Record the measured and unknown facts separately, with sanitized evidence and
 confirmed clone disposal after each independent test. Bring the results back to
 #586 before proposing any alternate assurance or qualification behavior.
 
+### Compare a guest desktop with a physical Mac
+
+This comparison is optional. It needs none of the experiment above and does not share its approval: ask the
+owner for the test Mac and a time window.
+
 Use disposable test equipment and a dedicated standard login with a synthetic home.
 First qualify a disconnected command lane. Then repeat the following checks on a
 dedicated physical test Mac and in a fresh disposable clone with the same OS build,
@@ -1044,6 +1051,8 @@ only sanitized results.
 4. Keep hardware timing, physical audio output, display hardware and device checks
    native. Never infer these capabilities from speech text or a virtual display.
    Leave any unsupported combination disabled.
+
+### Build the instrumented picker app
 
 The optional instrumented picker app can be built for review without installing
 or invoking it. From the toolkit checkout, create a private artifact directory and
@@ -1077,12 +1086,15 @@ the forbidden privacy changes or grants, so the packaged native picker refuses
 reservation. Record the unsupported result in the physical comparison rather
 than installing a permissive helper.
 
-For a successful comparison, set `gui` to true and `network` to `none` in the
+### Approve and qualify a desktop recipe
+
+Set `gui` to true and `network` to `none` in the
 [baseline recipe](#preparing-and-qualifying-a-tart-baseline). Add a `desktop` object
-with the actual measurements and comparison ID. For example,
+with the display's size, the test login's `uid` and, in `comparison`, a label under which you keep your record. For
+example,
 
 ```json
-{"mode": "books", "bundle": "com.apple.iBooks", "uid": 501,
+{"mode": "ui", "bundle": "com.apple.TextEdit", "uid": 502,
  "width": 1440, "height": 900, "comparison": "pilot-1"}
 ```
 
@@ -1092,14 +1104,14 @@ and an empty grant list. Give each scenario a distinct profile and template. Set
 matching host budget and `template`, then qualify the stopped template on each parent.
 
 ```sh
-qk farm vm add books-ui-v1 --host worker --tart-template books-base --gui --os macos-15.4 --toolchain xcode-16.3
-qk farm vm setup books-ui-v1 --host worker --from-template books-base --plan
-qk farm vm setup books-ui-v1 --host worker --from-template books-base --apply PLAN_ID
-qk doctor --isolation --host worker --profile books-ui-v1 --probe
+qk farm vm add textedit-v1 --host worker --tart-template textedit-base --gui --os macos-15.4 --toolchain xcode-16.3
+qk farm vm setup textedit-v1 --host worker --from-template textedit-base --plan
+qk farm vm setup textedit-v1 --host worker --from-template textedit-base --apply PLAN_ID
+qk doctor --isolation --host worker --profile textedit-v1 --probe
 ```
 
 Setup and the explicit probe exercise the scenario in disposable clones. Use a heavy
-command lane with `"isolation": {"kind": "clean-vm", "profile": "books-ui-v1"}`,
+command lane with `"isolation": {"kind": "clean-vm", "profile": "textedit-v1"}`,
 `"foreground": true`, `"display": true` and `"unlockedScreen": true`. For a freshly provisioned
 profile, add `"mode": "fresh-provisioning"` to `isolation`. List `queuekeeper_mac_desktop` in the
 project's `plugins`, because `display` is that plugin's setting. The profile

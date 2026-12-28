@@ -1084,7 +1084,12 @@ class Baselines:
         if not name.startswith("qk-base-"): return pending("only a VM that Queuekeeper made, named qk-base-, can be deleted")
         data = self.registry.read()
         if data.get("baselineSetups"): return pending("a baseline setup is unresolved; review --recover-setup --plan first")
-        if name in data.get("baselineQuarantines", {}): return pending("the candidate is quarantined as evidence")
+        quarantine = data.get("baselineQuarantines", {}).get(name)
+        if quarantine:
+            if quarantine["profile"] != profile: return pending(f"the candidate is quarantined for profile {quarantine['profile']}")
+            restart = farm_restart.read_journal()
+            if restart and restart.get("setup") == quarantine["journalId"] and restart["state"] == "requested":
+                return pending("the restart that led to its quarantine is not verified yet; finish it with qk farm restart")
         if any(item["provider"] == "tart" and item["source"] == name
                and (item.get("verifiedAt") or item.get("baselineId") or item["leases"] or item.get("doctorReplacement"))
                for item in data["registrations"]):
@@ -1094,7 +1099,9 @@ class Baselines:
         path, record = self.vm(name), self.origin_path(name)
         # Without its VM, the record is what an interrupted deletion left.
         if path.exists() or path.is_symlink():
-            if not self.managed_origin(name, profile): return pending("no private record proves that Queuekeeper made this VM for this profile")
+            if quarantine:
+                if not self.still_preserved(name, quarantine): return pending("the VM or its record is not the one that was quarantined")
+            elif not self.managed_origin(name, profile): return pending("no private record proves that Queuekeeper made this VM for this profile")
         elif record.is_symlink() or (self.read_origin(name) or {}).get("profile") != profile:
             return dict(plan, action="ready", reason="no such candidate of this profile is here")
         try: users = self.users(name)
@@ -1112,6 +1119,8 @@ class Baselines:
             info = staging.lstat()
             if not self.bootstrap_owned(name, [info.st_dev, info.st_ino]):
                 return pending("the candidate's staging folder is not this account's private folder")
+            if quarantine and quarantine["preserved"]["staging"]["inode"] != info.st_ino:
+                return pending("the staging folder is not the one that was quarantined")
             plan["staging"] = [info.st_dev, info.st_ino]
         directory = self.registry.path.parent
         plan["files"] = [str(file) for file in (tart_bootstrap.desktop_password_path(directory, name),
@@ -1119,8 +1128,18 @@ class Baselines:
                          if file.exists() or file.is_symlink()]
         try: named = recipe_at(directory, profile).get("template") == name
         except (OSError, ValueError): named = False
-        return dict(plan, action="delete", installation=tool["installation"], reason="this cannot be undone"
+        if quarantine: plan["quarantine"] = quarantine["journalId"]
+        return dict(plan, action="delete", installation=tool["installation"],
+                    reason=("this VM was kept as evidence of an interrupted setup, and " if quarantine else "") + "this cannot be undone"
                     + ("; the profile's private recipe names this VM, so set its template to null before you restore another" if named else ""))
+
+    def still_preserved(self, name, quarantine):
+        """Whether a quarantined VM and its record are the objects that were set aside, by volume and inode."""
+        try: current = self.restart_evidence(name, staging=False)
+        except (OSError, ValueError): return False
+        kept = quarantine["preserved"]
+        return (kept.get("originDigest") == current["originDigest"]
+                and all(same_object(kept.get(key), current[key], unchanged=False) for key in ("candidate", "origin")))
 
     def delete_candidate(self, request):
         plan = self.deletion_plan(request)
@@ -1135,6 +1154,7 @@ class Baselines:
                 self.cli(plan["installation"], "delete", name)
                 if self.vm(name).exists() or self.vm(name).is_symlink(): raise ValueError("the VM's deletion could not be confirmed")
             if "staging" in plan: self.remove_bootstrap(name, plan["staging"])
+            if "quarantine" in plan: self.journal.end_quarantine(name, plan["quarantine"])
             # The record goes last: with it, an interrupted deletion can be planned again.
             for file in plan["files"]: Path(file).unlink(missing_ok=True)
         return self.deletion_plan(request)

@@ -59,7 +59,8 @@ peak memory and live instrumentation qualification remain outstanding.
 | Direct archive installation | Verified external installation; managed activation pending | Separate approved managed activation on disposable equipment |
 | Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS pending | Approved restore image provenance and attended setup on earlier compatible hardware |
 | Local clean-user | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
-| Guest desktop / Books / pre-consent picker | Pending | Pinned console runner, dedicated physical test session, separate approved templates and synthetic fixtures |
+| Guest desktop, ordinary app (`ui`) | Measured for TextEdit, [recorded below](#desktop-tests-in-a-disposable-vm) | None for the same combination; the comparison with a physical Mac was not made |
+| Guest desktop, special `books` and `picker` modes | Unsupported: both refuse every run | No supported way to read Books' whole library and sync settings, or macOS's undecided Documents consent |
 | Outbound VM networking, remote clean-user and spare pools | Unavailable | Separate implementation and qualification |
 
 ### Approved disconnected remote CLI comparison
@@ -116,6 +117,14 @@ volume had about 252.7 GiB available before restaging and 251.5 GiB after
 the workload comparison. Those snapshots include unrelated host activity.
 Peak usage attributable to these attempts and separate full-image verification,
 clone and boot timing were not measured.
+
+### Desktop tests in a disposable VM
+
+On 2026-12-27 the `ui` profile qualified on an Apple silicon Mac with macOS 27.3 in the guest, Tart 2.43.0 and the
+packaged runner `qk-cli-8`, disconnected from any network. A small synthetic project then typed into TextEdit with real
+key presses, corrected the text and read it back through Accessibility: 2 of 2 tests passed, and a control
+that expected the wrong text failed. Each run had its own copy of the VM, nobody clicked, and both copies were
+confirmed gone.
 
 For each attempted combination publish a comparison ID, date, toolkit revision,
 provider and runner versions, actual macOS/Xcode builds and architecture, test counts

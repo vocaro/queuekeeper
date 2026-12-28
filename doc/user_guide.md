@@ -4332,7 +4332,8 @@ and no unaccounted environment work. It preserves the candidate, origin and stag
 they are, records their quarantine, and releases the setup reservation. The preserved
 candidate cannot be qualified, registered for execution, used as an imported template
 or automatically removed. Prepare a separately approved new candidate before proceeding
-with qualification. Keep the old artifacts for operator review.
+with qualification. Keep the old artifacts for operator review. Once nobody needs them, delete them with
+`--delete-candidate`, as [after a failed setup](isolation_operator_guide.md#preparing-and-qualifying-a-tart-baseline).
 
 #### Confirming a VM after a restart
 
