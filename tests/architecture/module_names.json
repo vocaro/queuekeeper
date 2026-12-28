@@ -124,6 +124,7 @@
     "queuekeeper_apple",
     "queuekeeper_apple.app_builds",
     "queuekeeper_apple.app_registrations",
+    "queuekeeper_apple.app_stores",
     "queuekeeper_apple.apple_platform",
     "queuekeeper_apple.core_device",
     "queuekeeper_apple.derived_data",

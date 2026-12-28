@@ -762,7 +762,11 @@ class Disk(unittest.TestCase):
         (store / "derived/mac").mkdir(parents=True)
         old = time.time() - 3 * 86400
         for path in (store / "derived/mac", store / "kept/mac/abc/Demo.app"): os.utime(path, (old, old))
-        host = SimpleNamespace(home=home, now=time.time(), min_idle=86400)
+        main = home / "Development/demo"
+        main.mkdir(parents=True)
+        git(main, "init", "-q")
+        (main / "queuekeeper.json").write_text(json.dumps(project()))
+        host = SimpleNamespace(home=home, now=time.time(), min_idle=86400, development=main.parent, run=subprocess.run)
         items = apple_disk.app_builds(host, disk.Usage([]), disk.Sizes(measure=False))
         self.assertEqual([(Path(item.path).relative_to(store).as_posix(), item.status) for item in items],
                          [("kept", disk.KEPT), ("derived/mac", disk.CANDIDATE)])
