@@ -799,6 +799,37 @@ class NoVerdict(Fixture):
     def test_host_fault_beside_an_unknown_no_verdict_attempt_is_left_unclassified(self):
         self.assertNotIn("failureKind", self.settle_fault(every_attempt=False))
 
+    def test_a_missing_tool_at_the_limit_holds_the_queue_and_sends_nothing_back(self):
+        """vocaro/queuekeeper#682: the entry waits, the hold names the Mac and the fix, and once the tool is there and
+        the queue resumed the entry lands."""
+        config = self.config()
+        config["plugins"] = ["queuekeeper_apple"]
+        config["queue"]["noVerdictRuns"] = 2
+        fault = "swift failed for a tool its Mac lacks. " + "Install it with `stand-in --install`, in full. " * 9 + "The end"
+        config["lanes"]["gate"]["command"] = ["python3", "-c", (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            f"if not Path({str(self.status)!r}).exists(): sys.exit(0)\n"
+            f"Path(os.environ['QUEUEKEEPER_RESULTS_DIR'], 'missing-toolchain-fault.txt').write_text({fault!r})\n"
+            "sys.exit(1)\n")]
+        self.status.touch()
+        self.publish(config)
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(identifier)["state"], "queued", said.getvalue())
+        self.assertIn("run 1 of at most 2: unmeasured: swift failed for", said.getvalue())
+        self.assertEqual(events.read(mq.Queue(self.repo).directory, kinds=["entry.failed"]), [])
+        held = mq.Queue(self.repo).held()
+        self.assertTrue(held.startswith(f"for a session, not the owner: gate could not run a tool on this Mac "
+                                        f"({offload_host.mac_name()}), in the last of 2 runs without a verdict: "), held)
+        self.assertIn(fault, held)
+        self.assertIn("no entry is sent back", held)
+        self.status.unlink()
+        with patch.object(mq.Queue, "start"), patch("builtins.print"): mq.resume(self.repo)
+        with patch("builtins.print"): self.work()
+        self.assertEqual(self.state(identifier)["state"], "landed")
+
     def test_remote_host_fault_requires_a_terminal_receipt_from_this_attempt_and_head(self):
         worker, _, receipt = self.stopped_worker()
         began = worker.lane_now[1]

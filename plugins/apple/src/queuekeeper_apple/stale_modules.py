@@ -7,7 +7,8 @@ lane's own `xcodebuild` or `swift`, however its script calls it by name and wher
 output, runs through main: a failed run whose output has that message removes the module-cache folder
 the message names, inside the checkout the lane runs in, and runs once more. It never runs a third time.
 A failed run that could not spawn a tool from a Metal Toolchain mount macOS has since replaced is handled
-the same way, by stale_toolchain (vocaro/queuekeeper#281).
+the same way, by stale_toolchain (vocaro/queuekeeper#281). One that says the Metal Toolchain is missing is not run
+again: missing_toolchain records it as the Mac's fault (vocaro/queuekeeper#682).
 
 While a build tool runs, its wrapper has loaded all it runs then, so the Queuekeeper checkout it was started from may
 move under it. Run from a main checkout, such as the shared one other projects' lanes reach it through, it registers
@@ -29,7 +30,7 @@ import sys
 import threading
 import time
 
-from . import stale_packages, stale_toolchain
+from . import missing_toolchain, stale_packages, stale_toolchain
 from .shims import ROOT_VARIABLE, SHIMS, environment  # noqa: F401 -- environment is read here too
 
 STALE_MODULE = "has been modified since the module file"
@@ -42,8 +43,8 @@ RECORD = "stale-modules.log"
 # What a wrapped run says when it rebuilds, which qk apple simulator-tests reads as handled already.
 NOTICE = "queuekeeper: STALE MODULES"
 MARKER = b"queuekeeper_apple import stale_modules"
-# The words of the output lines a failed run is judged by: a stale module's and a failed spawn's.
-WATCHED = (STALE_MODULE.encode(), stale_toolchain.SPAWN.encode())
+# The words of the output lines a failed run is judged by: a stale module's, a failed spawn's and a missing toolchain's.
+WATCHED = (STALE_MODULE.encode(), stale_toolchain.SPAWN.encode(), missing_toolchain.WORDS.encode())
 # Where a checkout records the processes its follow of origin/main passes over, under its Git directory, in the form
 # queuekeeper.restartable reads (FOLDER, passed): {"pid", "started" as `ps -o lstart=` says, "what"}.
 PINS = "queuekeeper-restartable"
@@ -128,7 +129,8 @@ def pinned(tool, folder):
 
 def attempt(command):
     """Run command with its output passed through as it comes, and return its status, 128 + N for signal N, and
-    the lines of its output that have one of WATCHED."""
+    the lines of its output that have one of WATCHED. Once a test has started, a line that says the Metal Toolchain is
+    missing is a test's, and is left out (missing_toolchain)."""
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     # The tool shares this process group, so a stop sent to the group reaches it once, by itself. SIGTERM and
     # SIGHUP sent to this process alone are passed on, a second one being harmless; SIGINT is not, since a build
@@ -136,7 +138,7 @@ def attempt(command):
     forwarded = {number: signal.signal(number, lambda received, _frame: process.send_signal(received))
                  for number in (signal.SIGTERM, signal.SIGHUP)}
     forwarded[signal.SIGINT] = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    errors, lock = [], threading.Lock()
+    errors, lock, tested = [], threading.Lock(), threading.Event()
 
     def copy(stream, descriptor):
         tail, open_ = b"", True
@@ -149,6 +151,7 @@ def attempt(command):
                     open_ = False
             lines = (tail + chunk).split(b"\n")
             tail = lines.pop()
+            if not tested.is_set() and any(map(missing_toolchain.STARTED.match, lines)): tested.set()
             matched = [line.decode(errors="replace") for line in lines if watched(line)]
             if matched:
                 with lock: errors.extend(matched)
@@ -163,6 +166,7 @@ def attempt(command):
         for reader in readers: reader.join()
     finally:
         for number, handler in forwarded.items(): signal.signal(number, handler)
+    if tested.is_set(): errors = [line for line in errors if missing_toolchain.WORDS not in line]
     return (128 - status if status < 0 else status), "\n".join(errors)
 
 
@@ -205,6 +209,7 @@ def main(tool, arguments):
     if not errors: return status
     gone = stale_toolchain.mounts(errors)
     if gone: return toolchain(tool, command, gone, root, status)
+    if missing(tool, status, errors): return status
     if STALE_MODULE not in errors or not root: return status
     removed = folders(errors, root, os.getcwd())
     if not removed:
@@ -216,9 +221,21 @@ def main(tool, arguments):
         "more")
     with pinned(tool, kept): status, again = attempt(command)
     say(f"{NOTICE}: the rerun of {tool} ended with status {status}" +
-        (", the same error again, so it is not run a third time" if status != 0 and again else ""))
+        (", the same error again, so it is not run a third time" if status != 0 and STALE_MODULE in again else ""))
     record(tool, removed, status)
+    missing(tool, status, again)
     return status
+
+
+def missing(tool, status, errors):
+    """Whether tool's build, which ended with status and errors, failed because its Mac reports the Metal Toolchain
+    missing, after recording that as the Mac's fault (missing_toolchain.record_fault)."""
+    said = missing_toolchain.error(errors) if status else None
+    if said is None: return False
+    words = missing_toolchain.fault(tool, said)
+    say(f"{missing_toolchain.NOTICE}: {words}")
+    missing_toolchain.record_fault(words)
+    return True
 
 
 def toolchain(tool, command, gone, root, status):
@@ -244,4 +261,6 @@ def toolchain(tool, command, gone, root, status):
         words = stale_toolchain.fault(tool, still, root, removed)
         say(f"{stale_toolchain.NOTICE}: {words}")
         stale_toolchain.record_fault(words)
+    else:
+        missing(tool, status, again)
     return status

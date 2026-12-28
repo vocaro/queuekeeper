@@ -275,6 +275,18 @@ def host_faulted(lane, status, receipt, results):
     return words
 
 
+def group_faulted(status, members, faults):
+    """Why a group that ended with status is unmeasured for its Mac's fault alone, or None: every one of members, its
+    lanes' receipts by name, that is unmeasured has its reason in faults, {lane: what host_faulted gave}. The reason
+    has a kind when they all have that one."""
+    unmeasured = [name for name, member in members.items() if member.get("status") == lane_results.UNMEASURED]
+    if status != lane_results.UNMEASURED or not unmeasured or any(name not in faults for name in unmeasured): return None
+    words = "; ".join(dict.fromkeys(faults[name] for name in unmeasured))
+    kinds = {getattr(faults[name], "kind", None) for name in unmeasured}
+    kind = kinds.pop() if len(kinds) == 1 else None
+    return plugins.HostFault(words, kind) if kind else words
+
+
 def system_crashed(lane, status, receipt, results, log, began):
     """What shows that a run of lane that ended with status, which began at began, an epoch time, failed only because
     a device's system process crashed, as a plugin corroborated it, or None, after saying so
@@ -3060,7 +3072,7 @@ def perform(argv, report, *, start_project=None):
                 # runs each lane to its end to compare with a failure seen side by side (vocaro/queuekeeper#256).
                 fail_fast = bool(lane.get("failFast")) and not args.serial
                 if fail_fast: receipt["failFast"] = True
-                said_moved = []
+                said_moved, faults = [], {}
                 def execute(on_stop=None):
                     def work():
                         # Each lane's own sandbox, made for the tree the group reads, its profile in the group's directory.
@@ -3090,6 +3102,9 @@ def perform(argv, report, *, start_project=None):
                                       file=sys.stderr, flush=True)
                             results = directory / "results" / name
                             status, _ = judge(member, status, log, results=results)
+                            # Unmeasured for its Mac's fault, as it would be alone (vocaro/queuekeeper#682).
+                            if (words := host_faulted(name, status, {}, results)) is not None:
+                                faults[name], status = words, lane_results.UNMEASURED
                             if status == 0 and not extra:
                                 found = lane_record.measure(log, results)
                                 held_to_history(root, name, member,
@@ -3291,6 +3306,11 @@ def perform(argv, report, *, start_project=None):
                     locked = next((member["screenAfter"] for member in receipt.get("lanes", {}).values()
                                    if "screenAfter" in member), None)
                     unmeasured_screen(args.lane, receipt, locked)
+                faulted = group_faulted(result, receipt.get("lanes", {}), faults)
+                if faulted is not None:
+                    if isinstance(faulted, plugins.HostFault): receipt["hostFaultKind"] = faulted.kind
+                    concluded(result, unmeasured=[faulted], error=faulted, hostFault=True)
+                    return result
                 concluded(result)
                 return result
             # A command that never started says nothing of the code it would have run (vocaro/queuekeeper#108).

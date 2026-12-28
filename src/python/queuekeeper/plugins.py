@@ -30,6 +30,8 @@ class HostFault(str):
 
 
 HOST_BUILD_CACHE = "host-build-cache"
+# A tool that has to be installed on the Mac: a merge queue whose runs end so holds instead of sending entries back.
+HOST_MISSING_TOOL = "host-missing-tool"
 
 
 # Each () -> {variable: value}: what the environment holds while a command runs.
@@ -47,7 +49,8 @@ SANDBOX_REFUSALS = []
 SANDBOX_NESTED = []
 # Each (results) -> why a failed run was its Mac's fault, as text or a HostFault with a recognized kind, or None.
 # The result comes from what the lane's commands left in its results folder. The Apple plugin names a build plan
-# that kept a Metal Toolchain mount macOS has since replaced (vocaro/queuekeeper#281).
+# that kept a Metal Toolchain mount macOS has since replaced (vocaro/queuekeeper#281),
+# and a build that reported the Metal Toolchain missing (vocaro/queuekeeper#682).
 HOST_FAULTS = []
 # Each (results) -> {"passed", "failed", "skipped", "unmeasured"}, the tests in the per-device results a plugin keeps at
 # any depth of a run's results folder, or None when those hold none; an expected failure counts as passed. The files'
