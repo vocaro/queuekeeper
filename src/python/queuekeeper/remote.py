@@ -76,7 +76,7 @@ import zlib
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
 from . import count_history, toolchains, toolchain_plan, toolchain_safety, worktree_links
 from . import placement
-from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, needed_toolchains, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
+from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, load as load_config, needed_labels, needed_toolchains, queuekeeper_at, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
 from .resources import BUSY, FREE_WAIT
 # The decisions placement makes, under the names callers and tests have always used here.
@@ -3830,6 +3830,10 @@ def main(root, config, args):
     kind += command_label_arguments(labels)
     if args.timeout is not None:
         kind += ["--timeout", str(args.timeout)]
+    # The caller chose another Mac, so the command goes there all the same (vocaro/queuekeeper#716).
+    if names := caller_variables(config, command):
+        print(f"queuekeeper: the command goes to another Mac, but {read_from_shell(names)}. Give a value that holds there "
+              "in the command: `qk remote admit -- env NAME=VALUE COMMAND`", file=sys.stderr, flush=True)
     held = plugins.DEVICES.lease(list(asked.devices), asked.device_owner, command, root=root,
                                  budget=args.time_limit, commits=asked.commits)
     work = ["admit", *kind, "--", *command]
@@ -4580,6 +4584,54 @@ def local_environment(environment=None):
     return plugins.local_environment(environment)
 
 
+def left_of_shell(words, environ):
+    """What a command whose words start with these gets of the variables in environ: all but those that an env among the
+    words sets, which travel with the command, or takes away."""
+    names = [Path(word).name for word in words]
+    if "env" not in names: return environ
+    kept, rest = dict(environ), iter(words[names.index("env") + 1:])
+    for word in rest:
+        if word in ("-", "-i"): kept.clear()
+        elif word == "-u": kept.pop(next(rest, None), None)
+        elif not word.startswith("-"):
+            name, given, _ = word.partition("=")
+            if not given: break
+            kept.pop(name, None)
+    return kept
+
+
+def caller_variables(config, command):
+    """The names of the variables that the plugin's runner command starts reads from this shell and would lack on
+    another Mac (plugins.CALLER_VARIABLES), or []. A runner is found after any launcher of Queuekeeper's, and what it
+    reads is in the settings of the project its --project names, by its path from here, else in config. One that a
+    script starts, as in `sh -c`, is not seen."""
+    for runner, reads in plugins.CALLER_VARIABLES.items():
+        at = queuekeeper_at(command, *runner)
+        if at is None: continue
+        before = command[:at + 1 - len(runner)]
+        option, _, project = before[-1].partition("=")
+        if before[-2:-1] == ["--project"]: option, project = before[-2:]
+        if option == "--project":
+            try: config = load_config(project)
+            except (OSError, ValueError): return []
+        return reads(config, left_of_shell(before, os.environ))
+    return []
+
+
+def read_from_shell(names):
+    # Names alone: a value can be a secret.
+    return f"it reads {', '.join(names)} from this shell, whose variables do not go to another Mac"
+
+
+def kept_for_variables(config, command):
+    """Why command, a runner's started by hand or one after `qk admit --`, stays on this Mac for the variables it reads
+    from the shell (caller_variables), or None. Without them on another Mac, a test that skips itself for want of one
+    would count as passed (vocaro/queuekeeper#703, #716)."""
+    names = caller_variables(config, command)
+    return (f"{read_from_shell(names)}. To let it run on either, give a value that holds on both in the command: "
+            "`qk admit -- env NAME=VALUE COMMAND`") if names else None
+
+
 # How a command's output says an executable was not found, each form with the name in group 1: Python's
 # FileNotFoundError, zsh's `command not found: X`, bash's `X: command not found` and env's `env: X: No such file or
 # directory`. Only a bare name counts: a path, or a message about a file, says nothing of a missing tool.
@@ -4637,7 +4689,7 @@ def first_command(root, config, command, kind, *, labels=()):
     here (plugins.kept_here), such as a simulator by its identifier, or a hardware UDID (devices.named), all of
     which are this Mac's, a path of this Mac's
     alone (local_paths) or a file Git ignores (ignored_inputs), or when this Mac's environment sets TEST_RUNNER_ variables or DEVELOPER_DIR
-    (local_environment); a device goes
+    (local_environment), or a variable that the runner it starts reads from the shell (kept_for_variables); a device goes
     to another Mac only under a reservation `qk remote admit --device` carries. kind is
     --exclusive or --model, if either, and --time-limit when the command has a limit of its own.
 
@@ -4664,7 +4716,8 @@ def first_command(root, config, command, kind, *, labels=()):
         refused = (f"it names the hardware UDID {', '.join(named)}, which another Mac uses only under a "
                    "reservation `qk remote admit --device` carries from here")
     else:
-        refused = local_paths(command, top) or ignored_inputs(command, top, directory) or local_environment()
+        refused = (local_paths(command, top) or ignored_inputs(command, top, directory) or local_environment()
+                   or kept_for_variables(config, command))
     # Another Mac's admission takes it now or declines it, as `qk run --if-free` does a lane. There it runs
     # where it was sent, since it runs for the Mac that sent it (DISPATCHER).
     work = ["admit", *kind, *command_label_arguments(labels), "--if-free", "--", *command]

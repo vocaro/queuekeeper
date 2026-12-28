@@ -759,6 +759,83 @@ class RemoteAdmitTests(RemoteCase):
             status, output, error = self.admit_in(self.project, "--", *probe)
         self.assertEqual((status, self.ran_in()), (0, self.checkout(0).resolve()), output + error)
 
+    @contextlib.contextmanager
+    def reading_the_shell(self):
+        """The variables a runner of a plugin's, `qk example cargo`, reads from the shell: one the project's name
+        begins, a stand-in for a plugin's own setting. The shell sets EXAMPLE_FONTS. Yields the commands that
+        were offered to another Mac, none of which runs."""
+        offered = []
+        def make(offer):
+            if offer.refused is None: offered.append(offer)
+            offer.status = offer.refused or 0
+        reads = lambda config, environ: sorted({f"{config['name'].upper()}_FONTS"} & environ.keys())
+        with patch.object(plugins, "CALLER_VARIABLES", {("example", "cargo"): reads}), \
+                patch.object(remote.Offer, "make", make), patch.dict(os.environ, {"EXAMPLE_FONTS": "a-secret"}):
+            yield offered
+
+    def refusal(self, *command):
+        """Why another Mac is not offered command, or None where it is."""
+        offer = remote.first_command(self.project, config.load(self.project), list(command), [])
+        return offer.refused
+
+    def test_admit_keeps_here_a_runner_that_reads_a_variable_from_the_shell_and_names_it(self):
+        """vocaro/queuekeeper#716: written after `qk admit --`, such a runner went to another Mac without it."""
+        tool = Path(self.temp.name) / "tools"
+        tool.mkdir()
+        host_isolation.executable(tool / "qk", "#!/bin/sh\necho 'the runner ran here'\n")
+        with self.reading_the_shell() as offered, \
+                patch.dict(os.environ, {"PATH": f"{tool}{os.pathsep}{os.environ['PATH']}"}):
+            status, output, error = self.admit_in(self.project, "--", "qk", "example", "cargo", "test")
+        self.assertEqual((status, offered), (0, []), output + error)
+        self.assertIn("it reads EXAMPLE_FONTS from this shell, whose variables do not go to another Mac", error)
+        self.assertIn("`qk admit -- env NAME=VALUE COMMAND`", error)
+        self.assertNotIn("a-secret", output + error)
+        receipt = json.loads((self.project / ".build/queuekeeper/admit/source.json").read_text())
+        self.assertIn("EXAMPLE_FONTS", receipt["hereBecause"])
+        self.assertNotIn("a-secret", receipt["hereBecause"])
+
+    def test_admit_finds_such_a_runner_however_its_command_is_written(self):
+        runner = ("example", "cargo", "test")
+        self.enterContext(contextlib.chdir(self.project))
+        with self.reading_the_shell():
+            for before in (["qk"], ["python3", "scripts/qk"], ["bin/qk"], ["qk", "--project", "."],
+                           ["python3", "scripts/qk", "--project=."], ["env", "OTHER=1", "qk"], ["nice", "qk"],
+                           ["env", "-u", "OTHER", "python3", "scripts/qk"]):
+                with self.subTest(before): self.assertIn("it reads EXAMPLE_FONTS", self.refusal(*before, *runner) or "")
+            # What the command gives travels with it, and what it takes away is not read.
+            for before in (["env", "EXAMPLE_FONTS=large", "qk"], ["/usr/bin/env", "OTHER=1", "EXAMPLE_FONTS=", "qk"],
+                           ["env", "-u", "EXAMPLE_FONTS", "python3", "scripts/qk"], ["env", "-i", "PATH=/bin", "qk"]):
+                with self.subTest(before): self.assertIsNone(self.refusal(*before, *runner))
+            for other in (["qk", "example", "list"], ["cargo", "test"], ["qk"]):
+                with self.subTest(other): self.assertIsNone(self.refusal(*other))
+            with patch.dict(os.environ):
+                del os.environ["EXAMPLE_FONTS"]
+                self.assertIsNone(self.refusal("qk", *runner))
+
+    def test_admit_reads_what_such_a_runner_takes_from_the_project_its_command_names(self):
+        (self.project / "sub").mkdir()
+        (self.project / "sub/queuekeeper.json").write_text(json.dumps(
+            {"schemaVersion": 1, "name": "Sub", "lanes": {}}))
+        self.enterContext(contextlib.chdir(self.project))
+        named = ("qk", "--project", "sub", "example", "cargo")
+        with self.reading_the_shell():
+            self.assertIsNone(self.refusal(*named))
+            with patch.dict(os.environ, {"SUB_FONTS": "1"}):
+                self.assertIn("it reads SUB_FONTS from", self.refusal(*named))
+            # One that cannot be read says nothing of the command, which fails by itself.
+            self.assertIsNone(self.refusal("qk", "--project", "missing", "example", "cargo"))
+
+    def test_remote_admit_warns_of_a_variable_such_a_runner_reads_and_goes_there(self):
+        with self.reading_the_shell(), patch.object(remote, "execute", return_value=0) as execute, \
+                patch.object(remote, "brought_back", side_effect=lambda root, sent, status, **_: status):
+            status, output, error = self.qk("remote", "admit", "--", "qk", "example", "cargo", "test")
+            self.assertEqual((status, execute.call_count), (0, 1), output + error)
+            self.assertIn("it reads EXAMPLE_FONTS from this shell, whose variables do not go to another Mac", error)
+            self.assertIn("`qk remote admit -- env NAME=VALUE COMMAND`", error)
+            self.assertNotIn("a-secret", output + error)
+            _, _, error = self.qk("remote", "admit", "--", "env", "EXAMPLE_FONTS=large", "qk", "example", "cargo", "test")
+            self.assertNotIn("EXAMPLE_FONTS from", error)
+
     def test_admit_runs_its_command_with_what_the_plugins_add_on_the_mac_that_runs_it(self):
         # A project's plugin names, for every command, a folder of its own checkout, as the toolkit's hooks name
         # its Swift package for XcodeGen (vocaro/queuekeeper#97). Each Mac sets it from its own checkout of the

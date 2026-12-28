@@ -634,7 +634,7 @@ CORE_RUNNERS = {("unittest",)}
 UNADMITTED = "--unadmitted"
 # The words that start one of RUNNERS -> variables(config, environ): the names of the variables set in environ that it
 # reads from the shell that starts it. A shell's variables do not go to another Mac, so while any is set, such a
-# command started by hand stays on this one (cli.runner_placement).
+# command stays on this one, started by hand (cli.runner_placement) or after `qk admit --` (remote.first_command).
 CALLER_VARIABLES = {}
 # The words that start each other command of a plugin's that runs the project's code, such as ("apple", "app", "build"). It loads
 # the project's own plugins as a lane does (plugin_approval.WORK holds the core's).
