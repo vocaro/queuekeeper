@@ -316,7 +316,7 @@ def open_target(recipe, endpoint, *, seconds=120):
         if result is not None and not result.returncode:
             if len(result.stdout) > desktop_service.LIMIT:
                 raise ValueError("protected desktop service answer exceeds its limit")
-            reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout))
+            reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout), "open")
             guest_desktop.require(reply, challenge=challenge)
             answer = reply.get("waiting")
             if answer == "nothing":
@@ -363,7 +363,7 @@ def verify_guest(recipe, endpoint):
         raise ServiceUnavailable("protected desktop service unavailable")
     if len(result.stdout) > desktop_service.LIMIT:
         raise ValueError("protected desktop service answer exceeds its limit")
-    reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout))
+    reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout), "status")
     guest_desktop.require(reply, challenge=challenge, protected=True, runnerSha256=recipe["runnerSha256"],
                           serviceSha256=service["serviceSha256"], bootstrapSha256=service["bootstrapSha256"],
                           pythonSha256=service["pythonSha256"], agentSha256=service["agentSha256"])
