@@ -916,7 +916,10 @@ class PassingTestsFailedGate(Fixture):
         self.assertIn(f"blaming {ids[1]} (Remove tests/test_two.py): gate ran too few tests, though every test it ran "
                       f"passed, and only {ids[1]} removes tests from its suite (2 test definitions, from "
                       "tests/test_two.py), which no rerun would change", log)
-        self.assertIn("Tests-Removed: gate", self.state(ids[1])["why"])
+        why = self.state(ids[1])["why"]
+        self.assertEqual(why.count("Tests-Removed: gate"), 1, why)
+        self.assertIn("No failed test is named", why)
+        self.assertNotIn("could not be determined", why)
         self.assertNotIn(": bisecting", log)
         self.assertNotIn("fail together", log)
         # The batch, then the other two at once.
@@ -1044,6 +1047,16 @@ class CountFellSinceBaselineGate(Fixture):
                 self.work_said()
                 self.assertEqual(self.state(entry)["state"], "failed")
                 self.assertIsNone(mq.Queue(self.repo).held())
+                # As vocaro/queuekeeper#718 saw it: no path that weighs the count blamed it, so the facts say it.
+                self.assert_says_the_count(entry)
+
+    def assert_says_the_count(self, identifier):
+        """The send-back of identifier, and the message of its `qk queue result --json`, give the count and the remedy."""
+        why = self.state(identifier)["why"]
+        self.assertIn("but the lane ran too few tests: gate executed 5296 tests, 18 fewer than the 5314", why)
+        self.assertIn("add the trailer `Tests-Removed: gate`", why)
+        self.assertNotIn("Which tests failed could not be determined", why)
+        self.assertEqual(agent_results.lookup(mq.Queue(self.repo), identifier)["failure"]["message"], why)
 
     def test_a_short_count_that_neither_main_nor_an_entry_removed_is_blamed_as_any_failure(self):
         self.main_takes(removes=False)
@@ -1052,6 +1065,7 @@ class CountFellSinceBaselineGate(Fixture):
         ids = self.queued("c", "short")
         log = self.work_said()
         self.assertEqual([self.state(i)["state"] for i in ids], ["landed", "failed"], log)
+        self.assert_says_the_count(ids[1])  # an entry that shared its round is told the same, once the bisect finds it
         self.assertNotIn("holding", log)
         self.assertIsNone(mq.Queue(self.repo).held())
 

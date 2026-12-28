@@ -1716,7 +1716,8 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
 
 A send-back's reason ends with the Mac's load, split into readings while the lane ran and while it
 waited, and for each failed test whether the entry's commits change its file, saying when a test's
-file could not be placed. For a preflight or docs lane, the worker reruns it on `origin/main` alone
+file could not be placed. When no failed test is named and the log says that a lane ran too few tests,
+the reason quotes that line with its remedy instead (`short_counts`, vocaro/queuekeeper#718). For a preflight or docs lane, the worker reruns it on `origin/main` alone
 and says whether `main` fails it too.
 
 ### Runs with no verdict
