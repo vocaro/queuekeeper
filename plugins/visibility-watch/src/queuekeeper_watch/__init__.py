@@ -52,12 +52,11 @@ def headline(state):
 
 
 def environment_lines(record, width):
-    name = "Clean user" if record.get("kind") == "clean-user" else "VM"
     status = {"running": "Testing", "disposing": "Verifying disposal", "released": "Disposal confirmed",
               "quarantined": "Cleanup quarantined, no verdict", "unconfirmed": "Cleanup uncertain",
               "blocked": "Earlier cleanup uncertain", "unavailable": "No capable executor"}.get(
                   record["state"], record["state"].capitalize())
-    parts = [f"{name} {record.get('profile', '')}"]
+    parts = [f"VM {record.get('profile', '')}"]
     if record.get("physicalHost"): parts.append("on " + record["physicalHost"])
     if record.get("profileRevision"): parts.append(f"generation {record['profileRevision']}")
     if record.get("fresh") is False: parts.append("Last seen")

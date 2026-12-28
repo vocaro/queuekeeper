@@ -158,8 +158,6 @@ class Isolated(Decision):
         for policy, expected in (("either", (None, True)), ("local", ((), True)), ("remote", (None, False))):
             self.assertEqual(placement.isolated_scope({}, needs, None, True, policy), expected)
         self.assertEqual(placement.isolated_scope({"here": "owner"}, needs, None, True, "either"), ((), True))
-        user = placement.lane_needs(lane("clean-user"), "run")
-        self.assertEqual(placement.isolated_scope({}, user, None, True, "local"), (None, True))
 
 
 if __name__ == "__main__":

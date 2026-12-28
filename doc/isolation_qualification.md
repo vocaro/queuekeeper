@@ -13,8 +13,6 @@ measured remote CLI comparison recorded below.
 | Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Pinned upstream archive and externally installed Tart executable verified; managed activation pending |
 | Packaged CLI runner and prepared candidate | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#584) | Strict and explicit fresh-provisioning paths, offline restore and preparation history, scoped diagnostics and disposable clone qualification use private fixtures; guest-wide account, data-protection key, privacy and all-console observations unavailable through the documented standard-login APIs. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits). |
 | Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | macOS 27 supervised native first boot measured; earlier compatible macOS and new setup-password rotation remain pending |
-| Local clean-user deployment | `mac_desktop.test_clean_user_deployment` and `mac_desktop.test_clean_users` (#585; staged package, simulated signer/service manager, guarded drain, interrupted installation/removal and replacement) | Signing, runtime provenance, launchd approval, real service startup and native retirement still require the disposable pilot |
-| Fresh account, isolation and retirement | `mac_desktop.test_clean_users` (#565, `5df95d9af259`, 5,190 gate passes) | Needs separately signed/deployed approved service and disposable unmanaged Mac; remote delivery and spares unavailable |
 | CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Remote-only disconnected pilot measured with the pinned runner; local execution and other contracts pending |
 | Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | Real mixed gate, interruption and bisection pending |
 | Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
@@ -30,7 +28,7 @@ measured remote CLI comparison recorded below.
 
 The #569 focused run passed 162 tests, zero skipped or unmeasured. It includes the
 native-only path, mixed worker routing with separate host receipts, the command-line
-boundary for both provider kinds with fresh attempt identities, all four local/remote
+boundary with fresh attempt identities (for VMs, and for the clean-user kind since removed), all four local/remote
 registration combinations, planner/doctor agreement, explicit interrupted export
 recovery, provider-specific faults, and parsing the published configuration examples
 against the isolation schema. This run used fake providers and private test directories.
@@ -58,12 +56,9 @@ peak memory and live instrumentation qualification remain outstanding.
 | Same CLI contract on sender and receiver | Measured for a remote-only fresh-provisioning policy | Additional contracts and placement combinations need separately approved pilots |
 | Direct archive installation | Verified external installation; managed activation pending | Separate approved managed activation on disposable equipment |
 | Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS pending | Approved restore image provenance and attended setup on earlier compatible hardware |
-| Local clean-user, macOS 27 or later | Unsupported | None. The service [cannot delete its accounts there](user_guide.md#clean-user-service-pilot) |
-| Local clean-user, earlier macOS | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
 | Guest desktop, ordinary app (`ui`) | Measured for TextEdit, [recorded below](#desktop-tests-in-a-disposable-vm) | None for the same combination; the comparison with a physical Mac was not made |
 | Guest desktop, special `books` and `picker` modes | Unsupported: both refuse every run | No supported way to read Books' whole library and sync settings, or macOS's undecided Documents consent |
-| Networking in a VM or clean user | Not offered | None. [Isolated lanes have no network](user_guide.md#isolated-lanes-have-no-network) |
-| Remote clean-user and spare pools | Unavailable | Separate implementation and qualification |
+| Networking in a VM | Not offered | None. [Isolated lanes have no network](user_guide.md#isolated-lanes-have-no-network) |
 
 ### Approved disconnected remote CLI comparison
 

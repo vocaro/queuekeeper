@@ -296,7 +296,10 @@ The [operator qualification matrix](isolation_qualification.md) records syntheti
 and outstanding live measurements. The [dedicated Mac pilot](isolation_operator_guide.md#qualifying-isolated-gates-on-dedicated-macs)
 uses the same registration, admission, execution and recovery interfaces as the routine gate.
 
-[Requiring a clean user or VM](user_guide.md#requiring-a-clean-user-or-vm) describes the contract.
+[Requiring a clean VM](user_guide.md#requiring-a-clean-vm) describes the contract.
+A VM is the only kind. A kind that gave each attempt a new account on the Mac itself was built and removed before
+any release. On macOS 27.3 it could not delete the accounts it made without Full Disk Access, which only a person
+can grant, and such an account still shares the Mac's system files and System keychain ([vocaro/queuekeeper#573](https://github.com/vocaro/queuekeeper/issues/573)).
 `isolation.declarations` checks the lane objects before `config.parse` imports any plugin.
 Keep these checks data-only. In particular, an ordinary group runs its members under one
 admission, and a quick check can bypass `qk run` entirely. `NOT_PREFLIGHT` also keeps a
@@ -413,7 +416,7 @@ Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transi
 
 `isolated_execution` is the trusted direct-run and queue path, called by `cli` before project pinning,
 startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit
-([trusted providers](#trusted-providers)). Both the clean-user and the Tart adapter are reached on
+([trusted providers](#trusted-providers)). The Tart adapter is reached on
 another Mac through the trusted remote transport. The ordinary remote program checks the incoming
 commit before running match probes, checkout setup or provision. The queue resolves effective
 requirements before starting project code, then starts the isolated supervisor from its own trusted
@@ -469,113 +472,6 @@ refused provider means no adapter: ordinary lanes run, and isolated ones are ref
 `core.test_providers` covers this with synthetic providers and a decoy package.
 `architecture.test_provider_loading` keeps provider names and the kind mapping in `providers.py`, and
 the [loader check](#dependency-directions) approves its two loads.
-
-### Clean-user service lifecycle
-
-`plugins/mac-desktop/src/queuekeeper_mac_desktop/clean_users.py` implements the local protocol
-client. The service is [not supported on macOS 27 or later](user_guide.md#clean-user-service-pilot).
-It uses a fixed root-owned Unix socket with kernel peer authentication. It is disabled in
-private admission namespaces and for other providers. Registration verification asks the service
-for an independently journaled disposable qualification. An available service has an approved
-pool generation, a bounded capacity and a profile contract. This initial path provisions on demand.
-
-`clean_user_service.Lifecycle` provides the service's durable one-time assignment, operation fence
-and independent private ledger. `Authority` admits the configured supervisor UID only, binding
-requests to the fixed receiving Mac, pool generation, journal lease, current owner token and attempt
-revision. Keep the service's policy, installation and ledger outside project-controlled paths and
-outside the supervisor's write authority. The service-side database is the source of the generated
-account name and assignment. A lost provisioning reply cannot trigger a second claim. A partial
-create may remain quarantined and charged. An exact recovered incarnation can be retired by the
-normal recovery path. `serve_connection` implements a bounded-length versioned JSON protocol.
-The deployment must bind the fixed socket, set connection deadlines and enforce the operation
-limits on its native driver, including cancellation and loss of the peer.
-
-The optional native pilot driver in `clean_user_mac.py` is part of the operator-reviewed
-service deployment. No signed service, installer or actual accounts are included. It implements
-`provision`, `observe`, `run`, `probe`, `quiesce`, `collect`, `retire` and its separately journaled
-`qualify`. The driver must durably bind generated account names to directory UUIDs and UIDs before
-setting up any home, and compare those facts plus home inode, owner, groups, generation and private
-marker on every mutation. It must ensure the UID is unique, standard, non-privileged, token-free,
-non-volume-owning, non-protected and has no login session. Never accept the supplied workload as
-an executable, account name or deletion path. Only launch the installed trusted bootstrap as the
-assigned actual standard identity, with no inherited descriptors, environment or credentials.
-`clean_user_guest` checks the real/effective identity, directory-service home and home inode before
-staging, then enters the exact toolkit copy with the ordinary guest execution context.
-
-Before collecting evidence the driver fences all job processes and non-GUI login services for the
-assigned UID, verifies session absence and quiescence, and collects only `isolated_execution.EXPORTS`
-using the bounded regular-file checks. Immediately before retirement recheck every account guard,
-including the directory UUID, home inode, symlink and current group/token state. Verify the exact
-account and private home are both absent and that no outstanding operation can recreate them. If
-any observation fails, preserve the ledger and hold admission for explicit recovery. Used accounts
-are never returned to a fresh pool.
-
-The native pilot uses a reserved UID range, local directory records with disabled authentication,
-`sysadminctl` retirement with the home retained until its inode is checked, and a fixed non-GUI
-runner started with only the assigned effective identity. It refuses managed machines and
-uncertain login or APFS state. An interrupted retirement with only part of the account removed
-requires operator reconciliation; the ledger and charge stay in place.
-
-Apple documents automatic secure token and APFS volume ownership grants, including when a managed
-host has a bootstrap token. A native service must establish that these are absent and refuse when it
-cannot prove them. Evaluate the supported System Settings and `sysadminctl` account lifecycle for
-the target macOS version. A raw directory-service deletion by name is insufficient. For service
-installation, review Apple's signed [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)
-and [secure token and volume ownership](https://support.apple.com/guide/deployment/use-secure-and-bootstrap-tokens-dep24dbdcf9e/web)
-guidance. Perform native validation only in the [operator-approved pilot](user_guide.md#clean-user-service-pilot).
-
-The pilot service entry point is `clean_user_service.serve_installed`. The optional
-`clean_user_deployment.py` tool stages and verifies the archive and installs the fixed
-LaunchDaemon, isolated Python bootstrap and toolkit in `/Library/QueuekeeperCleanUsers`.
-See the [package and approval walkthrough](user_guide.md#package-and-approve-the-local-service).
-The archive signature must match an independently trusted public key fingerprint. The
-root-controlled launcher uses the installed Python with `-I -S -B` and only the packaged
-source paths. Root-owned files are checked against the deployment receipt before serving. It must provide root-only
-`/private/var/db/queuekeeper-clean-users/ledger` and `native` directories, a root-controlled `homes`
-directory traversable by the assigned accounts, and the mode-0600 policy at
-`/Library/Preferences/org.queuekeeper.clean-users.json`. The policy pins the physical parent,
-supervisor UID and socket group, exact registry file, installed toolkit and disjoint dedicated UID
-range. A pool is enabled explicitly and has a random 32-hex generation and a numeric capacity.
-For example, this is the shape of the policy (replace the sample identifiers and versions with
-those of the disposable installation):
-
-```json
-{
-  "parentId": "AAAA-1",
-  "supervisorUID": 501,
-  "supervisorGroup": 20,
-  "registry": "/Users/worker/Library/Application Support/queuekeeper/environments.json",
-  "toolkit": "/Library/QueuekeeperCleanUsers/toolkit",
-  "uidMin": 60000,
-  "uidMax": 60999,
-  "pools": {
-    "cli-tests": {
-      "enabled": true,
-      "generation": "0123456789abcdef0123456789abcdef",
-      "capacity": 2,
-      "contract": {
-        "version": 1, "os": "macos-26.2", "toolchain": "python-3.14.2",
-        "runnerProtocol": 1, "network": "none", "gui": false
-      }
-    }
-  }
-}
-```
-
-The pilot driver refuses an OS/Python contract mismatch, uses a fixed Seatbelt network policy,
-and runs a disposable probe before qualification. Match the QK registration capacity to the
-service pool. The reserved UID range is consumed once for each account, including a probe, and
-retired UID records remain in the private ledger. Exhaustion requires explicit operator review.
-Do not remove a UID record, qualification intent or stale socket as a shortcut to reuse. After a
-partial native mutation, compare the current directory record, exact UUID, UID, home inode and
-live processes with both service journals before deciding an independent recovery action.
-
-The automated `mac_desktop.test_clean_users` suite drives synthetic identities, an isolated private
-ledger and fake service. It performs no native user or privilege operations. The native driver has not been exercised against actual account services. The packaging tests exercise synthetic files and a simulated signature verifier. The service
-fence excludes deployment mutations during requests, and draining blocks new claims while
-permitting existing retirement and recovery. Removal preserves the native UID reservation
-history. Actual signing, service deployment and real-Mac qualification require separate
-operator review.
 
 ### Plugins
 
@@ -5290,7 +5186,7 @@ For isolated work, `GateWatch` records the request and dispatch before delivery.
 includes the same opaque dispatch, validated like an attempt ID. `views.gate_environment` matches
 that dispatch and any known parent and attempt before consulting job identity for older readings.
 A new dispatch cannot adopt a late observation by lane alone. A selected parent without an observed
-lease is still awaiting confirmation. VM and clean-user attempts stay separate. Only the VM links
+lease is still awaiting confirmation. The VM links
 to a Farm guest. Neither pane reads a provider. A gate’s optional `environment` is a text and a link.
 The pane flattens that text into facts only for a matching repository and session gate. The scoped
 lists may also contain `finished` rows for up to three recent isolated entries.

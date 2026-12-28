@@ -104,25 +104,25 @@ class Registry(PrivateMac):
         self.assertEqual(self.registry.read()["registrations"], [])
         self.assertEqual(self.provider.original["id"], "private-identity")
 
-    def test_user_pool_and_vm_can_share_a_name_and_neither_source_is_deleted(self):
+    def test_two_profiles_are_kept_apart_and_neither_source_is_deleted(self):
         self.add()
-        self.provider.original.update(ownership="managed", id="pool-id")
-        key = ("users", VM[1])
-        self.registry.change("add", *key, dict(DEFINITION, ownership="managed", source="private-pool"))
+        self.provider.original.update(ownership="managed", id="other-id")
+        key = ("tart", "cli-v1")
+        self.registry.change("add", *key, dict(DEFINITION, ownership="managed", source="private-other"))
         self.assertEqual(len(self.registry.read()["registrations"]), 2)
         token = self.registry.reserve(*key, 2, CONTRACT)
         self.registry.change("pause", *key)
         with self.assertRaisesRegex(ValueError, "active"): self.registry.change("remove", *key)
         self.registry.finish(token, confirmed=True)
         self.registry.change("remove", *key)
-        self.assertEqual(self.provider.original["id"], "pool-id")
-        self.assertEqual(self.state()["provider"], "tart")
+        self.assertEqual(self.provider.original["id"], "other-id")
+        self.assertEqual(self.state()["profile"], VM[1])
 
     def test_concurrent_writers_preserve_other_profiles_and_only_one_wins_a_duplicate(self):
         start = threading.Barrier(6)
         def register(profile):
             start.wait(timeout=10)
-            try: host.EnvironmentRegistry().change("add", "users", profile, DEFINITION)
+            try: host.EnvironmentRegistry().change("add", "tart", profile, DEFINITION)
             except ValueError as error: return str(error)
         with ThreadPoolExecutor(max_workers=6) as pool:
             errors = list(pool.map(register, ["one", "two", "dup", "three", "dup", "four"]))
@@ -209,9 +209,9 @@ class Commands(PrivateMac):
             self.assertFalse(self.here.exists())
             self.assertIn("pending", self.add("here"))
             with patch.object(isolated_execution, "provider_for", side_effect=AssertionError("qualification requires explicit verify")):
-                self.assertIn("pending", self.qk("users", "add", "cli-v1", "--pool", "private", "--host", "here"))
-            listed = json.loads(self.qk("users", "list", "--json"))
-            self.assertEqual([r["profile"] for r in listed["hosts"][0]["registrations"]], ["cli-v1"])
+                self.assertIn("pending", self.qk("vm", "add", "cli-v1", "--tart-template", "private", "--host", "here"))
+            listed = json.loads(self.qk("vm", "list", "--json"))
+            self.assertEqual({r["profile"] for r in listed["hosts"][0]["registrations"]}, {VM[1], "cli-v1"})
             self.assertNotIn("private", json.dumps(listed))
             self.assertIn("tart books-ui-v1", self.qk("list", "--environments"))
             self.assertEqual(json.loads(self.qk("list", "--json")), {"macs": [], "deviceRecord": None})

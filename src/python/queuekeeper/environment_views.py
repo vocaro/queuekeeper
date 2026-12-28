@@ -54,7 +54,7 @@ def observed(host, inventory, now):
     placement = inventory.get("placement") or {}
     if not isinstance(placement, dict): raise ValueError("invalid environment budget")
     if placement.get("error"): placement = {**placement, "error": "environment resource budget unavailable"}
-    profiles, pools = [], []
+    profiles = []
     keys = set()
     for item in inventory["registrations"]:
         probe = item.get("probe")
@@ -63,9 +63,6 @@ def observed(host, inventory, now):
         if (provider, profile) in keys: raise ValueError("duplicate environment profile")
         keys.add((provider, profile))
         if probe in ("verified", "failed", "stale"): item["probe"] = probe
-        if provider == "users":
-            pools.append(item)
-            continue
         _, refusal = remote.environment_candidate({"environments": inventory, "environmentPlacement": placement},
                                                   "Mac", {"kind": "clean-vm", "profile": profile, "mode": offload_host.environment_mode(item["contract"])},
                                                   parent_id=parent)
@@ -75,11 +72,10 @@ def observed(host, inventory, now):
         profiles.append({**item, "state": state, "registrationState": item["state"],
                          "reason": str(refusal).removeprefix(f"Mac's clean-vm:{profile}: ") if refusal else None,
                          "parentId": parent, "next": "qk doctor --check-only" if item["uncertain"] else "qk farm vm list --json" if refusal else None})
-    attempts, users, ids = [], [], set()
+    attempts, ids = [], set()
     raw_attempts = inventory.get("attempts")
     if not isinstance(raw_attempts, list): raise ValueError("missing attempt journal")
     for item in raw_attempts:
-        group = attempts if item.get("provider") == "tart" else users
         identifier = item["id"]
         if not offload_host.attempt_id(identifier) or identifier in ids or item["state"] not in offload_host.ATTEMPT_STATES:
             raise ValueError("invalid environment attempt")
@@ -91,18 +87,17 @@ def observed(host, inventory, now):
                 type(slot) is not int or slot < 0 for slot in item["slots"]): raise ValueError("invalid attempt charge")
         job = {key: value for key, value in (item.get("job") or {}).items()
                if key in ("repository", "round", "lane") and offload_host.environment_label(value)}
-        group.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
-                         **{key: item[key] for key in ("admission", "request", "dispatch") if offload_host.attempt_id(item.get(key))},
-                         **({"mode": offload_host.FRESH_MODE} if item.get("mode") == offload_host.FRESH_MODE else {}),
-                         **({"systemKeychain": offload_host.SYSTEM_KEYCHAIN_POLICY}
-                            if item.get("systemKeychain") == offload_host.SYSTEM_KEYCHAIN_POLICY else {}),
-                         "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
-                         "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
+        attempts.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
+                            **{key: item[key] for key in ("admission", "request", "dispatch") if offload_host.attempt_id(item.get(key))},
+                            **({"mode": offload_host.FRESH_MODE} if item.get("mode") == offload_host.FRESH_MODE else {}),
+                            **({"systemKeychain": offload_host.SYSTEM_KEYCHAIN_POLICY}
+                               if item.get("systemKeychain") == offload_host.SYSTEM_KEYCHAIN_POLICY else {}),
+                            "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
+                            "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
     count, used = placement.get("vmCount"), placement.get("vmInUse")
     capacity = {"limit": count, "used": used} if all(type(n) is int and n >= 0 for n in (count, used)) else None
     return age({"parentId": parent, "observedAt": at, "state": "observed", "profiles": profiles,
-                "attempts": attempts, "capacity": capacity,
-                **({"userAttempts": users, "userPools": pools} if users or pools else {})}, now)
+                "attempts": attempts, "capacity": capacity}, now)
 
 
 def requirement(value):
@@ -129,7 +124,6 @@ def gate(hosts, found, repository, round_, peers=()):
     request = requirement(found.get("environment"))
     identifier, dispatch = found.get("environmentAttempt"), found.get("environmentDispatch")
     exact = identifier or dispatch
-    user = request and request.kind == "clean-user"
     # An environment that names no known kind is looked for among the VM waiters.
     provider = providers.BY_KIND[request.kind if request else "clean-vm"]
     matches, waiting, profiles = [], [], []
@@ -140,9 +134,9 @@ def gate(hosts, found, repository, round_, peers=()):
         inventory = host.get("environmentView") or {}
         fresh = inventory.get("state") == "observed"
         if request and fresh:
-            profiles.extend((host, profile) for profile in inventory.get("userPools" if user else "profiles", [])
+            profiles.extend((host, profile) for profile in inventory.get("profiles", [])
                             if profile["profile"] == request.profile and request.matches(profile.get("contract")))
-        for attempt in inventory.get("userAttempts" if user else "attempts", []):
+        for attempt in inventory.get("attempts", []):
             if attempt["state"] == "released": continue
             if identifier and identifier != attempt["id"] or dispatch and dispatch != attempt.get("dispatch"): continue
             if found.get("environmentParent") and found["environmentParent"] != attempt["parentId"]: continue
@@ -181,9 +175,9 @@ def gate(hosts, found, repository, round_, peers=()):
         profile, capacity = waiting[0]
         if not request or request.profile == profile:
             reason = "Awaiting admission"
-            if not user and capacity and capacity["used"] >= capacity["limit"]:
+            if capacity and capacity["used"] >= capacity["limit"]:
                 reason = "The physical Mac's VM limit is full"
-            return {**(request._asdict() if request else {"kind": "clean-user" if user else "clean-vm", "profile": profile}),
+            return {**(request._asdict() if request else {"kind": "clean-vm", "profile": profile}),
                     "state": "waiting", "reason": reason}
     if not request: return None
     result = {**request._asdict(), "state": "waiting"}

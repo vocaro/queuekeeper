@@ -164,7 +164,7 @@ and what landed or came back below main. Under it, **Testing now** shows each ru
 and **Waiting** lists what comes next, in order, with when each may land. New arrivals tested on top of the
 current batch are labeled **Testing ahead**.
 
-For an [isolated lane](doc/user_guide.md#requiring-a-clean-user-or-vm), follow the requested profile,
+For an [isolated lane](doc/user_guide.md#requiring-a-clean-vm), follow the requested profile,
 parent Mac and attempt from admission through disposal. Select a live VM in **Now** to find it on
 **Farm**. After disposal, **Activity** and **Logs** keep the profile generation and attempt reference.
 Both conversation panes show your chat’s isolated work without a web server.

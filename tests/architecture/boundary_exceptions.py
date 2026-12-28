@@ -12,7 +12,7 @@ ALLOWED = (
     Listed(CLI, "queuekeeper.isolated_execution", "queuekeeper.cli",
            "guest_main is the process entry inside a provider-owned identity: it runs the lane through cli.main"),
     Listed(LOADER, "queuekeeper.providers", "module spec in _load",
-           "the trusted loader, before any project plugin: the toolkit's own clean-user adapter, from its file"),
+           "the trusted loader, before any project plugin: the toolkit's own VM setup commands, from their file"),
     Listed(LOADER, "queuekeeper.providers", "import_module in _load",
            "the same loader: the toolkit's own Tart adapter, once the import path is shown to give that file"),
     Listed(LOADER, "queuekeeper.plugins", "import_module in load",

@@ -144,8 +144,7 @@ PHASES = {"reserved": "Reserved", "preparing": "Preparing", "ready": "Ready", "r
 
 def environment(record, *, timings=False):
     """One line from the public gate or receipt, never from the current profile of a historical run."""
-    kind = "Clean user" if record.get("kind") == "clean-user" else "VM"
-    name = f"{kind} {record.get('profile', '')}".strip()
+    name = f"VM {record.get('profile', '')}".strip()
     state = record["state"]
     if state == "requested": return "Requested " + name
     if state == "waiting": name = "Waiting for " + name
@@ -197,7 +196,7 @@ def gate_tile(found, usual, round_, repository, several=False):
         tile["facts"] = [found["lane"]]
         tile["state"] = "waiting" if record["state"] == "waiting" else "running"
         tile["environment"] = {"text": environment(record), "link": environment_link(record, repository, found.get("log")),
-                               "label": "User" if record.get("kind") == "clean-user" else "VM"}
+                               "label": "VM"}
     elif found.get("lane") == "gate" and usual and number(began):
         low, high = usual["low"], usual["high"]
         tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,

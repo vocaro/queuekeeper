@@ -2334,7 +2334,7 @@ def command_parser(plugged):
     remote_run.add_argument("lane")
     for choice in (run, remote_run):
         choice.add_argument("--isolation", action="append", default=[], metavar="KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]",
-                            help="require clean-user or clean-vm with the named profile for this run. "
+                            help="require clean-vm with the named profile for this run. "
                             "All requirements must agree. No executor is available yet (exit 78).")
     kind = remote_admit.add_mutually_exclusive_group()
     kind.add_argument("--exclusive", action="store_true", help="hold every slot of another Mac")

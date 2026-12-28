@@ -23,7 +23,6 @@ PROOF = {"action": "restart", "parentId": "PARENT", "profile": "books", "journal
          "restartIdentity": {"volume": "synthetic"}}
 FILES = {
     "__init__.py": "",
-    "clean_users.py": "def available(): return 'own users'\n",
     "tart_attempt.py": "def available(): return 'own tart'\n",
     "tart_host.py": "",
     "tart_baseline.py": f"import json\nprint(json.dumps({PROOF!r}))\n",
@@ -72,14 +71,12 @@ class Fixture(unittest.TestCase):
 
 class Selection(Fixture):
     def test_each_provider_comes_from_the_toolkit(self):
-        self.assertEqual(execution.provider_for("users"), "own users")
         self.assertEqual(execution.provider_for("tart"), "own tart")
         self.assertEqual(providers.tart_setup_program(), self.own / "tart_host.py")
         self.assertEqual(providers.readiness_program(), self.own / "readiness.py")
 
     def test_a_projects_import_path_cannot_supply_a_provider(self):
         self.shadow()
-        self.assertEqual(execution.provider_for("users"), "own users")
         # The import path gives another package, so the adapter that must be imported as a member of it is refused.
         self.assertIsNone(execution.provider_for("tart"))
         self.assertEqual(providers.tart_setup_program(), self.own / "tart_host.py")
@@ -100,15 +97,15 @@ class Selection(Fixture):
         self.assertIsNone(execution.provider_for("tart"))
         self.assertFalse(self.ran.exists(), "a decoy provider ran")
 
-    def test_only_the_two_provider_names_select_anything(self):
-        for word in ("", "clean_users", "clean-user", "users/../tart_attempt", str(self.decoy), None, ["tart"]):
+    def test_only_the_provider_name_selects_anything(self):
+        for word in ("", "tart_attempt", "clean-vm", "users", "tart/../tart_attempt", str(self.decoy), None, ["tart"]):
             with self.subTest(word=word): self.assertIsNone(execution.provider_for(word))
 
     def test_the_environment_cannot_move_the_toolkit(self):
         with patch.dict(os.environ, {"QUEUEKEEPER_ROOT": str(self.decoy), "PYTHONPATH": str(self.decoy),
                                      "QUEUEKEEPER_CHECKOUTS_DIR": str(self.decoy)}):
             self.assertEqual(providers.installation(), self.own)
-            self.assertEqual(execution.provider_for("users"), "own users")
+            self.assertEqual(execution.provider_for("tart"), "own tart")
             self.assertNotIn(str(self.decoy), providers.child_path().split(os.pathsep))
 
     def test_missing_and_mismatched_installations_give_no_provider(self):
@@ -170,7 +167,7 @@ class Processes(Fixture):
     def test_the_vm_setup_commands_come_from_the_toolkits_file_or_are_not_there(self):
         def offered():
             parser = argparse.ArgumentParser()
-            farm.environment_arguments(parser.add_subparsers(), "vm", "tart", "--vm")
+            farm.environment_arguments(parser.add_subparsers())
             return "own-setup" in parser._subparsers._group_actions[0].choices["vm"].format_help()
         self.shadow()
         self.assertEqual(providers.vm_setup().__file__, str(self.own / "farm_vm.py"))
@@ -186,8 +183,8 @@ class Processes(Fixture):
 class SharedMapping(unittest.TestCase):
     """Every reader of a lane kind's provider takes it from providers.BY_KIND."""
     def test_the_mapping_is_the_isolation_kinds_and_their_providers(self):
-        self.assertEqual(providers.BY_KIND, {"clean-user": "users", "clean-vm": "tart"})
-        self.assertEqual(isolation.KINDS, ("clean-user", "clean-vm"))
+        self.assertEqual(providers.BY_KIND, {"clean-vm": "tart"})
+        self.assertEqual(isolation.KINDS, ("clean-vm",))
         self.assertEqual(set(providers.ADAPTERS), set(providers.BY_KIND.values()))
 
     def test_importing_it_loads_no_provider(self):
@@ -199,8 +196,9 @@ class SharedMapping(unittest.TestCase):
 
     def test_every_consumer_follows_the_shared_mapping(self):
         for swapped in (False, True):
-            mapping = {"clean-user": "tart", "clean-vm": "users"} if swapped else dict(providers.BY_KIND)
-            with patch.dict(providers.BY_KIND, mapping):
+            mapping = {"clean-vm": "other"} if swapped else dict(providers.BY_KIND)
+            with patch.dict(providers.BY_KIND, mapping), \
+                    patch.object(host, "environment_key", side_effect=lambda provider, profile: (provider, profile)):
                 for kind, provider in mapping.items():
                     with self.subTest(kind=kind, provider=provider): self.follows(kind, provider)
 
@@ -218,16 +216,14 @@ class SharedMapping(unittest.TestCase):
                                        {"environment": str(request), "lane": "ui"}, "reader", "r1")
         self.assertEqual(found["reason"], "Awaiting admission")
         # remote.py
-        survey = reading(HERE, kind)
+        survey = reading(HERE)
         for item in survey["environments"]["registrations"]:
             item["provider"], item["profile"] = provider, "books"
-            item["contract"] = dict(item["contract"], gui=False)   # a user pool may not offer GUI work
         item, _ = remote.environment_candidate(survey, "here", request._asdict())
         self.assertEqual(item and item["provider"], provider)
         # environment_doctor.py
-        with patch.object(remote, "isolated_placement", return_value=remote.EnvironmentPlacement([], [], [])), \
-                patch.object(execution, "local_provider_health"):
-            row, = environment_doctor.inspect_lanes({"lanes": lane(kind), "queue": {"lanes": ["run"]},
+        with patch.object(remote, "isolated_placement", return_value=remote.EnvironmentPlacement([], [], [])):
+            row, = environment_doctor.inspect_lanes({"lanes": lane(), "queue": {"lanes": ["run"]},
                                                      "schemaVersion": 1})
         self.assertEqual(row["provider"], provider)
         # isolation_receipts.py
@@ -237,7 +233,7 @@ class SharedMapping(unittest.TestCase):
                   "cleanup": "confirmed", "exitStatus": 0, "outcome": "passed",
                   "workload": {"lane": "run", "project": "c" * 40, "toolkit": "d" * 40}}
         self.assertTrue(isolation_receipts.verified(record, "run", request, "c" * 40))
-        other = next(value for value in ("tart", "users") if value != provider)
+        other = next(value for value in ("tart", "other") if value != provider)
         self.assertFalse(isolation_receipts.verified({**record, "provider": other}, "run", request, "c" * 40))
 
     def test_an_unknown_kind_keeps_each_readers_answer(self):

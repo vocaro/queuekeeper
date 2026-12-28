@@ -66,11 +66,10 @@ def declared(project):
 def requirement(where, value):
     if (not isinstance(value, dict) or not {"kind", "profile"} <= set(value) <= {"kind", "profile", "mode", "systemKeychain"}
             or value["kind"] not in KINDS):
-        raise Invalid(f"{where} needs kind (clean-user or clean-vm), profile and an optional verification mode")
+        raise Invalid(f"{where} needs kind (clean-vm), profile and an optional verification mode")
     mode = value.get("mode", offload_host.STRICT_MODE)
-    if mode not in (offload_host.STRICT_MODE, offload_host.FRESH_MODE) or (
-            mode == offload_host.FRESH_MODE and value["kind"] != "clean-vm"):
-        raise Invalid(f"{where}.mode needs strict, or fresh-provisioning for clean-vm")
+    if mode not in (offload_host.STRICT_MODE, offload_host.FRESH_MODE):
+        raise Invalid(f"{where}.mode needs strict or fresh-provisioning")
     profile = value["profile"]
     if not isinstance(profile, str) or len(profile) > 63 or not PROFILE.fullmatch(profile):
         raise Invalid(f"{where}.profile needs a name of up to 63 lowercase letters and digits with single "
@@ -137,10 +136,9 @@ def compatible(project, name, request, *, screen=False):
             budgets.passes_devices(words) for words in (command, lane.get("compileFirst", []))):
         raise Invalid(f"{where} cannot use physical devices. {SPLIT}")
     # A desktop VM can be freshly provisioned; which registration serves such a lane is judged when it is placed.
-    if (request.kind == "clean-user" or request.system_keychain) and (screen or any(lane.get(key) for key in
-                                                      ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):
-        kind = request.kind if request.kind == "clean-user" else "systemKeychain"
-        raise Invalid(f"{where} cannot use {kind} for GUI work. {SPLIT}")
+    if request.system_keychain and (screen or any(lane.get(key) for key in
+                                                  ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):
+        raise Invalid(f"{where} cannot use systemKeychain for GUI work. {SPLIT}")
     # The worker also runs a short light docs command and the toolkit docs check unadmitted, even
     # when queue.quick doesn't list them. Judge that route without the isolation key itself.
     ordinary = {key: value for key, value in lane.items() if key != "isolation"}
@@ -181,7 +179,7 @@ def declarations(project):
     for name, lane in lanes.items():
         if isinstance(lane, dict) and "isolation" in lane:
             found[name] = requirement(f"{name}.isolation", lane["isolation"])
-            if found[name].kind == "clean-vm" and vm_policy(project)["placement"] == "remote" and lane.get("here"):
+            if vm_policy(project)["placement"] == "remote" and lane.get("here"):
                 raise Invalid(f"{name}: local-only lane conflicts with remote VM placement")
             compatible(project, name, found[name])
     return found
@@ -201,7 +199,7 @@ def requirements(project, selected, policy, *, protected=None, additions=(), scr
     for name in selected:
         request = resolve(name, base.get(name), own.get(name), policy.get(name), *additions)
         if request:
-            if request.kind == "clean-vm" and effective_vm_policy(project, protected)["placement"] == "remote" and lanes.get(name, {}).get("here"):
+            if effective_vm_policy(project, protected)["placement"] == "remote" and lanes.get(name, {}).get("here"):
                 raise Invalid(f"{name}: local-only lane conflicts with remote VM placement")
             compatible(project, name, request, screen=screen)
             if protected and name in protected.get("lanes", {}):

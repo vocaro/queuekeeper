@@ -14,11 +14,11 @@ CORE = "src/python/queuekeeper"
 OWNER = CORE + "/providers.py"
 # offload_host.py stands alone on a Mac with no checkout, so it cannot import the owner.
 STANDALONE = CORE + "/offload_host.py"
-NAMES = ("queuekeeper_mac_desktop", "clean_users", "tart_attempt", "tart_host", "tart_baseline", "readiness.py")
+NAMES = ("queuekeeper_mac_desktop", "tart_attempt", "tart_host", "tart_baseline", "readiness.py")
 # Metadata that tells a project which plugin to list for a lane key. It loads nothing.
 METADATA = {(CORE + "/config.py", "queuekeeper_mac_desktop")}
-PROVIDERS = {"users", "tart"}
-KINDS = {"clean-user", "clean-vm"}
+PROVIDERS = {"tart"}
+KINDS = {"clean-vm"}
 
 
 def constants(*nodes):
@@ -82,12 +82,12 @@ class ProviderLoading(unittest.TestCase):
     def test_a_second_loader_or_mapping_is_named_with_the_alternative(self):
         module = CORE + "/farm.py"
         for source in ('program = root / "tart_host.py"', 'run([python, "-m", "queuekeeper_mac_desktop.tart_baseline"])',
-                       'code = f"from queuekeeper_mac_desktop.keychain import {name}"', 'path = folder / "clean_users.py"',
-                       'provider = "tart" if kind == "clean-vm" else "users"',
-                       'provider = {"clean-user": "users", "clean-vm": "tart"}.get(kind)',
+                       'code = f"from queuekeeper_mac_desktop.keychain import {name}"', 'path = folder / "tart_attempt.py"',
+                       'provider = "tart" if kind == "clean-vm" else None',
+                       'provider = {"clean-vm": "tart"}.get(kind)',
                        'provider = {"clean-vm": {"provider": "tart"}}[kind]', 'kind = {"tart": "clean-vm"}[provider]',
                        'provider = dict([("clean-vm", "tart")])[kind]',
-                       'provider = dict(zip(("clean-user", "clean-vm"), ("users", "tart")))[kind]',
+                       'provider = dict(zip(("clean-vm",), ("tart",)))[kind]',
                        'found = {kind: "tart" for kind in ("clean-vm",)}', 'chosen["clean-vm"] = "tart"',
                        'if kind == "clean-vm": provider = "tart"'):
             with self.subTest(source=source):
@@ -97,10 +97,10 @@ class ProviderLoading(unittest.TestCase):
         [message] = violations(module, 'def f(kind):\n    match kind:\n        case "clean-vm": return "tart"')
         self.assertIn(module + ":3", message)
         for source in ('provider = item["provider"]\nif provider == "tart": word = "vm"',
-                       'if kind == "clean-vm": word = "vm"', 'KINDS = ("clean-user", "clean-vm")',
+                       'if kind == "clean-vm": word = "vm"', 'KINDS = ("clean-vm",)',
                        'provider = providers.BY_KIND["clean-vm"]', 'words = {"tart": "virtual machine"}'):
             with self.subTest(source=source): self.assertEqual(violations(module, source), [])
-        self.assertEqual(violations(OWNER, 'ADAPTERS = {"users": "clean_users"}'), [])
+        self.assertEqual(violations(OWNER, 'ADAPTERS = {"tart": "tart_attempt"}'), [])
 
 
 if __name__ == "__main__":

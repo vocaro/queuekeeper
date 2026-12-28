@@ -23,30 +23,29 @@ class Placement(unittest.TestCase):
         return remote.isolated_placement(lanes, "run", read_here=lambda: here_reading, read_there=lambda _: there_reading,
                                          **options)
 
-    def test_each_kind_on_neither_either_and_both_parents_and_explicit_targets(self):
-        for kind in ("clean-user", "clean-vm"):
-            local, other = reading(HERE, kind), reading(PEER, kind)
-            for here, there, expected in ((FREE, FREE, []), (local, FREE, ["here"]),
-                                          (FREE, other, ["worker"]), (local, other, ["worker", "here"])):
-                with self.subTest(kind=kind, expected=expected):
-                    found = self.place(lane(kind), here, there)
-                    self.assertEqual([mac["name"] for _, _, mac, _ in found.ready], expected)
-                    self.assertEqual(found.status, 0 if expected else 78)
-                    self.assertEqual(self.place(lane(kind), here, there, hosts=()).status, 0 if "here" in expected else 78)
-                    self.assertEqual(self.place(lane(kind), here, there, target="worker", here=False).status,
-                                     0 if "worker" in expected else 78)
-            self.assertEqual(self.place(lane(kind, here="owner"), FREE, other).status, 78)
-            self.assertEqual(self.place(lane(kind), local, other, target="unregistered").status, 78)
+    def test_a_vm_on_neither_either_and_both_parents_and_explicit_targets(self):
+        local, other = reading(HERE), reading(PEER)
+        for here, there, expected in ((FREE, FREE, []), (local, FREE, ["here"]),
+                                      (FREE, other, ["worker"]), (local, other, ["worker", "here"])):
+            with self.subTest(expected=expected):
+                found = self.place(lane(), here, there)
+                self.assertEqual([mac["name"] for _, _, mac, _ in found.ready], expected)
+                self.assertEqual(found.status, 0 if expected else 78)
+                self.assertEqual(self.place(lane(), here, there, hosts=()).status, 0 if "here" in expected else 78)
+                self.assertEqual(self.place(lane(), here, there, target="worker", here=False).status,
+                                 0 if "worker" in expected else 78)
+        self.assertEqual(self.place(lane(here="owner"), FREE, other).status, 78)
+        self.assertEqual(self.place(lane(), local, other, target="unregistered").status, 78)
 
     def test_mixed_gate_planner_and_doctor_agree_with_each_parent_combination(self):
-        lanes = {"gate": {"command": ["test"]}, "account": lane("clean-user")["run"],
+        lanes = {"gate": {"command": ["test"]}, "install": {**lane()["run"], "isolation": {"kind": "clean-vm", "profile": "cli-v1"}},
                  "guest": lane()["run"]}
         project = config.parse(json.dumps({"schemaVersion": 1, "name": "pilot", "plugins": [],
                                            "lanes": lanes, "queue": {"lanes": list(lanes)}}))
 
         def combined(parent):
             vm = reading(parent)
-            vm["environments"]["registrations"] += reading(parent, "clean-user")["environments"]["registrations"]
+            vm["environments"]["registrations"].append({**vm["environments"]["registrations"][0], "profile": "cli-v1"})
             return vm
 
         for local, peer, names in ((FREE, FREE, set()), (combined(HERE), FREE, {"here"}),
@@ -55,7 +54,7 @@ class Placement(unittest.TestCase):
             with self.subTest(hosts=names), patch.object(host, "capacity", return_value=local), \
                     patch.object(remote, "capacity_there", return_value=peer):
                 rows = environment_doctor.inspect_lanes(project)
-                self.assertEqual({row["lane"] for row in rows}, {"account", "guest"})
+                self.assertEqual({row["lane"] for row in rows}, {"install", "guest"})
                 for row in rows:
                     found = remote.isolated_placement(lanes, row["lane"])
                     self.assertEqual({mac["name"] for _, _, mac, _ in found.ready}, names)
@@ -289,20 +288,6 @@ class ParentAdmission(AdmissionMac):
                 with resources.Admission("guest", environment=self.claim(self.first), timeout=0): self.fail("admitted")
         self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
         with resources.Admission("whole", whole_host=True, timeout=0): pass
-
-    def test_user_and_vm_share_memory_and_disk_but_users_need_no_vm_capacity(self):
-        user = self.add(("users", "cli-v1"))
-        updated = dict(BUDGET, memoryGiB=6)
-        self.policy.write_text(json.dumps(updated))
-        with resources.Admission("guest", environment=self.claim(self.first), timeout=0):
-            with patch.dict(os.environ):
-                os.environ.pop(resources.TOKEN)
-                with self.assertRaisesRegex(TimeoutError, "memory budget"):
-                    with resources.Admission("user", environment=self.claim(user), timeout=0): self.fail("admitted")
-        self.policy.write_text(json.dumps(dict(updated, vmCount=0)))
-        with resources.Admission("user", environment=self.claim(user), timeout=0):
-            found = host.environment_placement(self.registry.read())
-            self.assertEqual((found["vmInUse"], found["memoryInUseGiB"], found["diskReservedGiB"]), (0, 4, 8))
 
     def test_busy_environment_attempt_retains_its_arrival_and_releases_partial_claims(self):
         with resources.Admission("guest", environment=self.claim(self.first), timeout=0):

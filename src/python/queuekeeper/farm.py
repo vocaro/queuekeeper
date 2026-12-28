@@ -478,18 +478,12 @@ def list_environments(args):
     return 2 if found["problems"] else 0
 
 
-def environment_arguments(operations, name, provider, source):
-    command = operations.add_parser(name, help="register and list " + (
-        "VM profiles" if name == "vm" else "test-account pools"))
-    command.set_defaults(provider=provider)
+def environment_arguments(operations):
+    from . import providers
+    command = operations.add_parser("vm", help="register and list VM profiles")
+    command.set_defaults(provider="tart")
     actions = command.add_subparsers(dest="action", required=True)
-    if name == "vm":
-        from . import providers
-        if (vm_setup := providers.vm_setup()) is not None: vm_setup.arguments(actions)
-    else:
-        setup = actions.add_parser("setup", help="read the local clean-user deployment health and approval status")
-        setup.add_argument("--host", required=True, choices=("here",))
-        setup.add_argument("--json", action="store_true")
+    if (vm_setup := providers.vm_setup()) is not None: vm_setup.arguments(actions)
     listing = actions.add_parser("list", help="read the physical Macs without starting an environment")
     listing.add_argument("--host", help="only this farm Mac or here (default: all)")
     listing.add_argument("--json", action="store_true")
@@ -500,16 +494,15 @@ def environment_arguments(operations, name, provider, source):
         change.add_argument("profile")
         change.add_argument("--host", required=True, help="a farm Mac or here")
         if action != "add": continue
-        change.add_argument(source, dest="source", required=True, help="name on the receiving Mac")
+        change.add_argument("--tart-template", dest="source", required=True, help="name on the receiving Mac")
         change.add_argument("--contract-version", type=int, default=1)
         change.add_argument("--os", help="OS version identifier")
         change.add_argument("--toolchain", help="toolchain version identifier")
         change.add_argument("--runner-protocol", type=int, default=1)
-        change.add_argument("--network", choices=("none",), default="none", help="a VM or clean user has no network")
-        if name == "vm":
-            change.add_argument("--gui", action="store_true")
-            change.add_argument("--mode", choices=(offload_host.STRICT_MODE, offload_host.FRESH_MODE),
-                                default=offload_host.STRICT_MODE)
+        change.add_argument("--network", choices=("none",), default="none", help="a VM has no network")
+        change.add_argument("--gui", action="store_true")
+        change.add_argument("--mode", choices=(offload_host.STRICT_MODE, offload_host.FRESH_MODE),
+                            default=offload_host.STRICT_MODE)
         change.add_argument("--capacity", type=int, default=1, help="maximum simultaneous reservations")
         change.add_argument("--ownership", choices=("imported", "managed"), default="imported")
 
@@ -528,8 +521,8 @@ def change_environment(args):
     options = {"provider": provider, "profile": profile}
     if args.action == "add":
         contract = {"version": args.contract_version, "os": args.os, "toolchain": args.toolchain,
-                    "runnerProtocol": args.runner_protocol, "network": args.network, "gui": getattr(args, "gui", False)}
-        if getattr(args, "mode", offload_host.STRICT_MODE) == offload_host.FRESH_MODE:
+                    "runnerProtocol": args.runner_protocol, "network": args.network, "gui": args.gui}
+        if args.mode == offload_host.FRESH_MODE:
             contract["mode"] = args.mode
         options["definition"] = {"source": args.source, "ownership": args.ownership, "capacity": args.capacity,
                                  "contract": contract}
@@ -553,8 +546,7 @@ def main(argv):
     listing = operations.add_parser("list", help="the farm's Macs, in the order work is offered to them")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--environments", action="store_true", help="include here and read each Mac's environment registry")
-    environment_arguments(operations, "vm", "tart", "--tart-template")
-    environment_arguments(operations, "users", "users", "--pool")
+    environment_arguments(operations)
     adding = operations.add_parser("add", help="add the Mac an SSH destination reaches, after reaching it")
     adding.add_argument("ssh", metavar="DESTINATION", help="a ~/.ssh/config alias, a host name or USER@HOST")
     adding.add_argument("--name", help="what to call the Mac (default: the local host name it gives)")
@@ -617,17 +609,9 @@ def main(argv):
             print(keeper_line())
             return 0
         if trial.active(): raise ValueError(trial.refusal(f"qk farm {args.operation}"))
-        if args.operation == "users" and getattr(args, "action", None) == "setup":
-            from .isolated_execution import local_provider_health
-            health = local_provider_health("users")
-            health["next"] = ("register and explicitly verify a clean-user profile" if health["state"] == "available"
-                              else "review the clean-user deployment tool status and operator runbook")
-            if args.json: print(json.dumps(health, indent=2))
-            else: print(f"here clean-user service: {health['state']} — {health['reason']}; {health['next']}")
-            return 0 if health["state"] == "available" else 78
         if args.operation == "restart": return farm_restart.main(args)
         if args.operation == "_restart-receiver": return farm_restart.receive_main(args.request)
-        if args.operation in ("vm", "users"): return change_environment(args)
+        if args.operation == "vm": return change_environment(args)
         if args.operation == "add":
             mac, found = add(args.ssh, args.name, join=remote.join, here=offload_host.hardware_id())
             print(f"Added {line(mac)}")

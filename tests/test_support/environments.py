@@ -47,7 +47,7 @@ class PrivateMac(unittest.TestCase):
 
 COST = {"slots": 2, "memoryGiB": 4, "diskGiB": 8}
 BUDGET = {"vmCount": 1, "memoryGiB": 8, "diskMarginGiB": 10,
-          "profiles": {"tart:books-ui-v1": COST, "tart:other": COST, "users:cli-v1": COST}}
+          "profiles": {"tart:books-ui-v1": COST, "tart:other": COST, "tart:cli-v1": COST}}
 
 
 class AdmissionMac(PrivateMac):
@@ -135,16 +135,15 @@ FREE = {"slots": 4, "slotsMax": 6, "busy": [], "busyLimit": 80, "cpuBusy": 20,
         "labels": [], "screen": {"state": "locked"}}
 
 
-def lane(kind="clean-vm", **options):
-    return {"run": {"command": ["test"], "isolation": {"kind": kind,
-                    "profile": "books-ui-v1" if kind == "clean-vm" else "cli-v1"}, **options}}
+def lane(**options):
+    return {"run": {"command": ["test"], "isolation": {"kind": "clean-vm", "profile": VM[1]}, **options}}
 
 
-def reading(parent, kind="clean-vm", **changes):
-    provider, profile = (VM if kind == "clean-vm" else ("users", "cli-v1"))
+def reading(parent, **changes):
+    provider, profile = VM
     item = {"provider": provider, "profile": profile, "revision": 1, "ownership": "imported",
             "verifiedAt": "2026-12-19T00:00:00Z", "capacity": 1, "paused": False,
-            "contract": dict(CONTRACT, gui=provider == "tart"), "state": "ready", "inUse": 0, "uncertain": 0}
+            "contract": dict(CONTRACT, gui=True), "state": "ready", "inUse": 0, "uncertain": 0}
     placement = {**BUDGET, "version": 1, "vmInUse": 0, "memoryInUseGiB": 0, "memoryPressure": 1,
                  "diskReservedGiB": 0, "diskTotalGiB": 200, "diskFreeGiB": 100}
     return {**FREE, "environments": {"version": 1, "parentId": parent["id"], "revision": 1,
