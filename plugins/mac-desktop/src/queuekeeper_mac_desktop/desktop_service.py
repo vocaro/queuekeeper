@@ -44,9 +44,10 @@ SHA = re.compile(r"[0-9a-f]{64}")
 
 
 class Refused(ValueError):
-    """Only fixed, sanitized codes leave the protected broker."""
-    def __init__(self, code):
+    """Only fixed, sanitized codes leave the protected broker, and the names of processes that a test left running."""
+    def __init__(self, code, left=()):
         self.code = code
+        self.left = [re.sub(r"[^A-Za-z0-9 ._()-]", "?", name)[:60] for name in left][:3]
         super().__init__(code)
 
 
@@ -533,7 +534,7 @@ class Service:
         except Exception as error:
             self.latch(error.code if isinstance(error, Refused) else "work-interrupted")
             self.adapter.stop_work()
-            raise Refused(self.record["failure"]) from None
+            raise Refused(self.record["failure"], getattr(error, "left", ())) from None
 
 
 # Native boundary and protected socket transport. The service's key and journal
@@ -786,6 +787,10 @@ def unrelated(path, parent, parent_path):
                               and ".appex/Contents/MacOS/" in path)
 
 
+# How long what a test left running has to end by itself.
+SETTLE_SECONDS = 5
+
+
 class NativeAdapter:
     """Root-side process supervision; the helper performs console API operations."""
     def __init__(self, config):
@@ -795,6 +800,7 @@ class NativeAdapter:
         self.child = None
         self.work_group = None
         self.before = None
+        self.left = []
         self.incoming = bytearray()
         self.abandoned = set()
         self.lost = False
@@ -982,12 +988,12 @@ class NativeAdapter:
         return self.native(operation, fixture=book)
 
     def uid_processes(self):
-        """The test account's processes that a test could have started, each with its start time."""
+        """The paths of the test account's processes that a test could have started, by process and start time."""
         result = subprocess.run(["/bin/ps", "-axo", "uid=,pid=,ppid=,lstart=,comm="], capture_output=True,
                                 text=True, timeout=5, check=True)
         rows = [words for line in result.stdout.splitlines() if len(words := line.split(None, 8)) == 9]
         paths = {words[1]: words[8] for words in rows}
-        return {(int(pid), " ".join(started)) for uid, pid, parent, *started, path in rows
+        return {(int(pid), " ".join(started)): path for uid, pid, parent, *started, path in rows
                 if uid == str(self.uid) and not unrelated(path, parent, paths.get(parent))}
 
     def work(self, request, guard, emit, end):
@@ -1037,20 +1043,37 @@ class NativeAdapter:
             if pending or final is None or self.child.returncode != 0:
                 raise Refused("work-unconfirmed")
             status = 0 if source == PROBE else final.get("exitCode")
-            if not self.quiescent():
-                raise Refused("work-not-quiescent")
+            if not self.quiescent(guard):
+                raise Refused("work-not-quiescent", self.left)
             return {"exitCode": status, "quiescent": True}
 
-    def quiescent(self):
+    def leftovers(self):
+        """The names of what the test started and is still there."""
+        found = {Path(path).name for process, path in self.uid_processes().items() if process not in self.before}
+        try:
+            os.killpg(self.work_group, 0)
+        except ProcessLookupError:
+            return sorted(found)
+        except PermissionError:  # macOS says this of a group whose last processes have ended but are not yet gone.
+            pass
+        return sorted(found) or ["a process of the test's group"]
+
+    def quiescent(self, guard=lambda: None):
+        """Whether nothing that the test started runs any more. One look is not enough: while a process ends, macOS
+        lists it as "(name)" without its path, so one of its own looks like the test's."""
         if self.child is None:
             return self.before is None
         if self.child.poll() is None:
             return False
-        try:
-            os.killpg(self.work_group, 0)
-        except ProcessLookupError:
-            return self.uid_processes() <= self.before
-        return False
+        end = time.monotonic() + SETTLE_SECONDS
+        while True:
+            self.left = self.leftovers()
+            if not self.left:
+                return True
+            if time.monotonic() >= end:
+                return False
+            guard()
+            time.sleep(0.1)
 
     def stop_work(self):
         if self.child is not None and self.child.poll() is None:
@@ -1190,7 +1213,7 @@ def serve_connection(connection, service, config, *, peer=peer_uid):
             else:
                 emit(service.response(request, fields))
         else:
-            emit({"error": error.code})
+            emit({"error": error.code, **({"left": error.left} if error.left else {})})
     except (OSError, ValueError):
         service.latch("connection-interrupted")
 

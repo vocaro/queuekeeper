@@ -262,7 +262,11 @@ def signed_reply(recipe, reply, operation="work"):
         # The service answers with fixed words of its own, so one without a sentence here can be shown as it is.
         code = str(reply["error"])
         if len(code) > 60 or not re.fullmatch(r"[a-z]+(-[a-z]+)*", code): code = "unknown reason"
-        raise ValueError(f"guest desktop service refused the operation {operation}: " + reasons.get(code, code))
+        left = reply.get("left")
+        named = ([re.sub(r"[^A-Za-z0-9 ._()?-]", "?", name)[:60] for name in left[:3] if isinstance(name, str)]
+                 if isinstance(left, list) else [])
+        raise ValueError(f"guest desktop service refused the operation {operation}: " + reasons.get(code, code) +
+                         (": " + ", ".join(named) if named else ""))
     return reply
 
 

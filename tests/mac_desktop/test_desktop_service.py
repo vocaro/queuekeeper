@@ -1,5 +1,6 @@
 """Exercise the real protected broker against controlled console boundaries."""
 import hashlib
+import itertools
 import json
 import os
 import socket
@@ -238,13 +239,40 @@ class ServiceTest(unittest.TestCase):
                                     "/Contents/MacOS/CalendarWidgetExtension"),
                       (502, 406, 1, "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents"
                                     "/Extensions/SafariLinkExtension.appex/Contents/MacOS/SafariLinkExtension")):
-            with self.subTest(quiet=quiet): self.assertLessEqual(seen(quiet), before)
+            with self.subTest(quiet=quiet): self.assertLessEqual(seen(quiet).keys(), before.keys())
         for left in ((502, 501, 1, "/usr/bin/yes"), (502, 502, 1, "/System/Applications/Calculator.app/Contents/MacOS/Calculator"),
                      (502, 503, 300, "/System/Library/CoreServices/helper"), (502, 504, 1, broker.RELAY),
                      (502, 505, 1, "/Users/qk-test/a tool"),
                      (502, 506, 1, "/System/Volumes/Data/Users/qk-test/A.app/Contents/PlugIns/B.appex/Contents/MacOS/B"),
                      (502, 507, 1, "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari")):
-            with self.subTest(left=left): self.assertFalse(seen(left) <= before)
+            with self.subTest(left=left): self.assertFalse(seen(left).keys() <= before.keys())
+
+    def test_a_leftover_gets_a_moment_to_end_and_one_that_stays_is_named(self):
+        def adapter():
+            made = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
+            made.child, made.work_group, made.before = mock.Mock(**{"poll.return_value": 0}), 700, {(300, "start"): "/a"}
+            return made
+        gone, ending = {(300, "start"): "/a"}, {(300, "start"): "/a", (701, "start"): "(mdworker_shared)"}
+        stays = {**gone, (702, "start"): "/usr/bin/yes"}
+        for processes, groups, quiet, left in (
+                ([ending, gone], [ProcessLookupError] * 2, True, []),
+                ([gone] * 3, [None, PermissionError, ProcessLookupError], True, []),
+                ([stays] * 400, [ProcessLookupError] * 400, False, ["yes"]),
+                ([gone] * 400, [None] * 400, False, ["a process of the test's group"])):
+            looked, clock, guard = adapter(), itertools.count(), mock.Mock()
+            with self.subTest(left=left, processes=len(processes)), \
+                    mock.patch.object(looked, "uid_processes", side_effect=processes), \
+                    mock.patch.object(broker.os, "killpg", side_effect=groups), mock.patch.object(broker.time, "sleep"), \
+                    mock.patch.object(broker.time, "monotonic", side_effect=clock):
+                self.assertEqual((looked.quiescent(guard), looked.left), (quiet, left))
+                self.assertTrue(guard.called)
+        # A test that needs the screen's guard still ends at once when the guard refuses.
+        looked = adapter()
+        with mock.patch.object(looked, "uid_processes", return_value=stays), \
+                mock.patch.object(broker.os, "killpg", side_effect=ProcessLookupError), \
+                self.assertRaisesRegex(broker.Refused, "native-capture"):
+            looked.quiescent(mock.Mock(side_effect=broker.Refused("native-capture")))
+        self.assertEqual(broker.Refused("work-not-quiescent", ["a/b\n", "c", "d", "e"]).left, ["a?b?", "c", "d"])
 
     def test_a_clone_opens_its_target_before_a_test_and_says_what_it_waits_for(self):
         adapter = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
