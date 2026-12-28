@@ -61,6 +61,22 @@ class Previews(unittest.TestCase):
             with self.subTest(answer=answer), self.assertRaises(ValueError):
                 safety.upgrades_in(answer)
 
+    def test_what_an_install_would_download_is_named_by_kind(self):
+        step = {"label": "rust", "tool": "rustc", "provider": "brew", "argv": ["brew", "install", "rust"]}
+        self.assertEqual(safety.downloads(step, {}, run=self.brew(UPGRADE)),
+                         [["--formula", "rust", "libpsl", "llhttp", "libnghttp2"]])
+        self.assertEqual(safety.downloads(step, {}, run=self.brew("Warning: rust 1 is already installed\n")), [])
+        cask = {**step, "provider": "brew-cask", "argv": ["brew", "install", "--cask", "quarto"]}
+        self.assertEqual(safety.downloads(cask, {}, run=self.brew(
+            "==> Would install 1 cask:\nquarto\n==> Would install 2 dependencies for quarto:\na b\n")),
+            [["--cask", "quarto"], ["a", "b"]])
+        for answer in ("", "Something else\n"):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                safety.downloads(step, {}, run=self.brew(answer))
+        run = lambda args, env: subprocess.CompletedProcess(args, 0, "/cache/a--1\n", "Warning: b has no bottle")
+        self.assertEqual(safety.cached([["--formula", "a"]], {}, run=run), ["/cache/a--1"])
+        with self.assertRaisesRegex(ValueError, "b has no bottle"): safety.cached([["--formula", "a", "b"]], {}, run=run)
+
     def test_an_upgrade_needs_approval_and_names_who_uses_it_and_a_plain_install_does_not(self):
         step = {"label": "rust", "tool": "rustc", "provider": "brew", "argv": ["brew", "install", "rust"]}
         asked = safety.approval(snapshot(), step, {}, run=self.brew(UPGRADE))

@@ -6,15 +6,19 @@ import os
 from pathlib import Path, PurePosixPath
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
 
 LIMIT = 5400
+# For everything that one setup fetches before it takes the Mac. No other work waits for it.
+FETCH_LIMIT = 5400
 TRANSFER_LIMIT = 16 * 1024 * 1024
 
 
@@ -93,39 +97,194 @@ def extract(archive, target):
             raise ValueError(f"Unsafe archive member: {path.relative_to(target)} is a link to {leads_to}")
 
 
-def download(step):
-    """Stage on the destination volume; publish only a fully checked archive."""
+def free_destination(step):
     target = Path(step['directory']).expanduser()
     if target.exists() or target.is_symlink():
         raise ValueError(f"Destination already exists: {target}. The owner must inspect it before retrying")
     if target.parent.resolve() != target.parent:
         raise ValueError(f"Destination parent is not a canonical directory: {target.parent}")
-    with tempfile.TemporaryDirectory(prefix='.qk-download-', dir=target.parent) as temporary:
-        directory = Path(temporary)
+    return target
+
+
+def check_digest(archive, step):
+    with archive.open('rb') as saved:
+        if hashlib.file_digest(saved, 'sha256').hexdigest() != step['sha256'].lower():
+            raise ValueError('Download SHA-256 does not match the reviewed plan')
+
+
+def stage_download(step, deadline):
+    """Fetch and check the archive in a private folder on the destination volume, which the caller removes."""
+    directory = Path(tempfile.mkdtemp(prefix='.qk-download-', dir=free_destination(step).parent))
+    try:
         archive = directory / 'archive'
-        digest = hashlib.sha256()
         with urllib.request.urlopen(step['url'], timeout=30) as response, archive.open('xb') as saved:
             if not response.geturl().startswith('https://'):
                 raise ValueError('Download redirected away from HTTPS')
-            while chunk := response.read(1024 * 1024):
-                digest.update(chunk)
+            # read1 returns what has come, so that a slow server cannot outlast the deadline within one read.
+            while chunk := response.read1(1024 * 1024):
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"The time limit for fetching passed during the download of {step['url']}")
                 saved.write(chunk)
-        if digest.hexdigest() != step['sha256'].lower():
-            raise ValueError('Download SHA-256 does not match the reviewed plan')
-        payload = directory / 'payload'
-        payload.mkdir()
-        extract(archive, payload)
-        # macOS atomic no-replace rename, including an empty directory at the destination.
-        import ctypes
-        rename = ctypes.CDLL(None, use_errno=True).renamex_np
-        if rename(os.fsencode(payload), os.fsencode(target), 4) != 0:
-            raise OSError(ctypes.get_errno(), f"Could not publish {target}")
+        check_digest(archive, step)
+        return directory
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+
+
+def publish(step, directory):
+    """Install what stage_download left in directory: only a fully checked archive, and never over anything."""
+    target = free_destination(step)
+    check_digest(directory / 'archive', step)
+    payload = directory / 'payload'
+    payload.mkdir()
+    extract(directory / 'archive', payload)
+    # macOS atomic no-replace rename, including an empty directory at the destination.
+    import ctypes
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    if rename(os.fsencode(payload), os.fsencode(target), 4) != 0:
+        raise OSError(ctypes.get_errno(), f"Could not publish {target}")
+
+
+def download(step):
+    directory = stage_download(step, time.monotonic() + LIMIT)
+    try: publish(step, directory)
+    finally: shutil.rmtree(directory, ignore_errors=True)
+
+
+def run_fetch(argv, env, deadline):
+    """Run a command that only downloads, and stop it with every process it started at the deadline."""
+    argv = [os.path.expanduser(argv[0]), *argv[1:]]
+    with subprocess.Popen(argv, cwd=Path.home(), env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr,
+                          stderr=sys.stderr, start_new_session=True) as process:
+        try: status = process.wait(max(0, deadline - time.monotonic()))
+        except BaseException:
+            try: os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            raise
+    if status: raise subprocess.CalledProcessError(status, argv)
+
+
+def fetches(step):
+    """Whether setup can fetch what this step installs before it takes the Mac."""
+    return step.get('provider') in ('brew', 'brew-cask', 'download') or 'fetch' in step
+
+
+def fetch_step(step, env, safety, deadline, early):
+    """Fetch what step installs, and install nothing: {'staged': folder} for a download, {'files': the paths in
+    Homebrew's cache, or None where it cannot say} for Homebrew, {} for a command. early says that a tool named in
+    `after` is not installed yet: a step that cannot be fetched without it is {'deferred': why}, and fetches when it
+    installs."""
+    if step['provider'] == 'download':
+        parent = Path(step['directory']).expanduser().parent
+        if early and not parent.is_dir(): return {'deferred': f"{parent} does not exist yet"}
+        return {'staged': str(stage_download(step, deadline))}
+    if step['provider'] == 'command':
+        try: run_fetch(step['fetch'], env, deadline)
+        except (FileNotFoundError, subprocess.CalledProcessError) as error:
+            if early: return {'deferred': str(error)}
+            raise
+        return {}
+    try: selections = safety.downloads(step, env)
+    except ValueError as error:
+        if early: return {'deferred': str(error)}
+        selections = None
+    whole = ['--cask'] if step['provider'] == 'brew-cask' else ['--formula', '--deps']
+    for names in [[*whole, step['package']]] if selections is None else selections:
+        run_fetch(['brew', 'fetch', *names], env, deadline)
+    if selections is None: return {'files': None}
+    files = safety.cached(selections, env)
+    lost = [path for path in files if not os.path.exists(path)]
+    if lost: raise ValueError(f"Homebrew fetched something else than it would install: no {', '.join(lost)}")
+    return {'files': files}
+
+
+FAILURES = (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile)
+
+
+def fetch(plan, env, *, toolchains, safety, approved=False, limit=FETCH_LIMIT):
+    """Before the Mac is held, fetch what execute() will install, for the steps it will then run by the same rules.
+    Returns {'fetched': {LABEL/TOOL: fetch_step()'s record}, 'installs': [LABEL/TOOL, ...]}. If one cannot be fetched,
+    or a fetch command broke a tool, it keeps no download and returns the setup's result, and nothing is installed."""
+    deadline, snapshot, before = time.monotonic() + limit, safety.discover(plan, env), None
+    result, fetched, installs, states = {}, {}, [], {}
+
+    def failed(error, **more):
+        discard(fetched)
+        return {'passed': False, 'toolchains': result, 'error': f"{error}. Nothing was installed, and the Mac was not held", **more}
+
+    for step in plan['steps']:
+        label, name = step['label'], step['tool']
+        own = f'{label}/{name}'
+        configured = toolchains.environment({label: plan['toolchains'][label]}, env)
+        reading, prerequisites = toolchains.check_tool(step['verify'], configured), {
+            states[label, dependency] for dependency in step.get('after', [])}
+        if reading['verdict'] == 'ok':
+            states[label, name] = 'ok'
+            continue
+        states[label, name] = 'left'  # execute() says why, once it has checked again.
+        if 'left' in prerequisites or not step.get('provider') or step.get('needs') or safety.conflicts(snapshot, step): continue
+        early = 'to install' in prerequisites
+        if safety.approval(snapshot, step, env) and not approved:
+            # Homebrew may not know the package until the tool before it is installed.
+            if not (early and step['provider'] in ('brew', 'brew-cask')): continue
+            record = {'deferred': 'it needs approval as things are now'}
+        elif not fetches(step): record = None
+        else:
+            print(f'queuekeeper: fetching {own}', file=sys.stderr, flush=True)
+            command, failure = step['provider'] == 'command', None
+            if command and before is None: before = safety.state(snapshot, env, toolchains.verify_each)
+            try: record = fetch_step(step, safety.homebrew(configured), safety, deadline, early)
+            except FAILURES as error: failure = error
+            if command:
+                after = safety.state(snapshot, env, toolchains.verify_each)
+                broken, changed = safety.broken(before, after), safety.changed(before, after)
+                if broken:
+                    return failed(f"Fetching {own} broke {', '.join(each['name'] for each in broken)}. Repair it on that "
+                                  "Mac before you repeat setup", broken=broken, upgraded=changed)
+                if changed:
+                    print(f"queuekeeper: installed packages changed while {own} was fetched, by its fetch command or by "
+                          f"other work: {safety.changes(changed)}", file=sys.stderr, flush=True)
+                before = after
+            if failure is not None:
+                result.setdefault(label, {})[name] = {**reading, 'action': 'not fetched', 'detail': str(failure)}
+                return failed(f'Could not fetch {own}')
+        if record is not None: fetched[own] = record
+        if record and 'deferred' in record:
+            print(f"queuekeeper: {own} is fetched only once the tools it comes after are installed, while setup holds the "
+                  f"Mac: {record['deferred']}", file=sys.stderr, flush=True)
+        states[label, name] = 'to install'
+        installs.append(own)
+    return {'fetched': fetched, 'installs': installs}
+
+
+def discard(fetched):
+    for record in fetched.values():
+        if 'staged' in record: shutil.rmtree(record['staged'], ignore_errors=True)
+
+
+def not_fetched(step, env, safety, fetched):
+    """Why this step must not install now, or None: it would download while it holds the Mac, or install something else
+    than was fetched, because the Mac changed in between."""
+    record = fetched.get(f"{step['label']}/{step['tool']}")
+    if record is None: return 'nothing was fetched for it'
+    if 'deferred' in record or record.get('files', None) is None: return None
+    files = {path for each in fetched.values() for path in each.get('files') or []}
+    try: missing = safety.unfetched(step, env, files)
+    except ValueError as error: return str(error)
+    return f"Homebrew would now install what was not fetched: {', '.join(missing)}" if missing else None
 
 
 def execute_provider(step, env, scripts):
+    """Install step. Its 'fetched' is what fetch_step() did for it beforehand; without it, or if that was deferred, a
+    download and a command's `fetch` run here first."""
+    record = step.get('fetched')
+    ready = record is not None and 'deferred' not in record
     if step['provider'] == 'download':
-        download(step)
+        if ready: publish(step, Path(record['staged']))
+        else: download(step)
         return
+    if 'fetch' in step and not ready: run_fetch(step['fetch'], env, time.monotonic() + LIMIT)
     argv = list(step['argv'])
     with tempfile.TemporaryDirectory(prefix='qk-toolchain-script-') as temporary:
         cwd = Path.home()
@@ -143,9 +302,11 @@ def execute_provider(step, env, scripts):
                        stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, check=True, timeout=LIMIT)
 
 
-def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider, approved=False):
+def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider, approved=False,
+            fetched=None):
     """Run under the receiver's exclusive admission. Fresh verification is the retry record. approved: the operator
-    accepts steps that upgrade installed packages or whose effects cannot be known."""
+    accepts steps that upgrade installed packages or whose effects cannot be known. fetched: what fetch() fetched, so
+    that nothing else is installed; without it each step fetches as it installs."""
     result = {}
     snapshot, before = safety.discover(plan, env), None
     for step in plan['steps']:
@@ -177,13 +338,20 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
             tools[name] = {**reading, 'action': 'refused',
                            'detail': f"{safety.explain(asked)}. Review it, then repeat with {safety.APPROVE}"}
             continue
+        if fetched is not None and fetches(step):
+            changed = not_fetched(step, safety.homebrew(configured), safety, fetched)
+            if changed:
+                tools[name] = {**reading, 'action': 'refused',
+                               'detail': f'The Mac changed after setup fetched: {changed}. Repeat setup to fetch again'}
+                continue
+            step = {**step, 'fetched': fetched[f'{label}/{name}']}
         packages = [*asked['dependents'], *(each['name'] for each in asked['upgrades'])] if asked else []
         if before is None or not set(packages) <= set(before['asked']):
             before = safety.state(snapshot, env, toolchains.verify_each, packages)
         failure = None
         try:
             provider(step, safety.homebrew(configured), scripts)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
+        except FAILURES as error:
             failure = str(error)
         reading = toolchains.check_tool(verify, configured)
         tools[name] = {**reading, 'action': 'installed' if failure is None and reading['verdict'] == 'ok' else 'failed'}
@@ -236,7 +404,7 @@ def install(root, host, names, revision, *, json_output=False, approved=False, k
     retry = shlex.join(['qk', 'remote', 'setup', *[word for name in names for word in ('--toolchain', name)],
                         '--host', host, '--rev', plan['revision'], *([toolchain_safety.APPROVE] if approved else [])])
     try:
-        completed = remote.ssh(host, command, input=data, capture_output=True, text=True, timeout=2 * LIMIT + 120)
+        completed = remote.ssh(host, command, input=data, capture_output=True, text=True, timeout=FETCH_LIMIT + 2 * LIMIT + 120)
         if completed.stderr:
             print(completed.stderr, file=sys.stderr, end='')
         if completed.returncode:
@@ -266,6 +434,8 @@ def install(root, host, names, revision, *, json_output=False, approved=False, k
                     print(f"  upgraded: {toolchain_safety.changes(reading['upgraded'])}")
                 if 'step' in reading:
                     step = reading['step']
+                    if 'fetch' in step:
+                        print(f"  Owner, on {host}, first: {shlex.join(step['fetch'])}")
                     if step['provider'] == 'script':
                         print(f"  Owner, on {host}, from the project at {plan['revision']}: {shlex.join(step['argv'])}")
                     elif 'argv' in step:
@@ -285,7 +455,8 @@ def install(root, host, names, revision, *, json_output=False, approved=False, k
 
 
 def receiver():
-    """Receive a bounded private payload, then use the receiving toolkit's normal admission."""
+    """Receive a bounded private payload, fetch without admission, since a download uses little of a Mac and a slot would
+    keep whole-host work off it, then install under the receiving toolkit's normal admission."""
     data = sys.stdin.buffer.read(TRANSFER_LIMIT + 1)
     if len(data) > TRANSFER_LIMIT:
         raise ValueError('Toolchain installation request is too large')
@@ -294,28 +465,58 @@ def receiver():
         stage = Path(temporary)
         for name in ('toolchains', 'toolchain_install', 'toolchain_safety'):
             (stage / f'{name}.py').write_text(request['modules'][name])
-        payload = stage / 'request.json'
-        payload.write_text(json.dumps(request['request']))
-        result = stage / 'result.json'
+        (stage / 'request.json').write_text(json.dumps(request['request']))
         checkout = Path(os.environ.get('QUEUEKEEPER_CHECKOUTS_DIR', str(Path.home() / 'Development'))) / 'queuekeeper'
         if not checkout.is_absolute():
             raise ValueError('Queuekeeper checkouts directory must be absolute')
-        command = [sys.executable, str(checkout / 'bin/qk'), '--project', str(checkout), 'admit', '--here', '--exclusive',
-                   '--time-limit', str(LIMIT), '--', sys.executable, str(stage / 'toolchain_install.py'), str(payload), str(result)]
-        completed = subprocess.run(command, cwd=checkout, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
+        # Admission names its command, which this keeps short enough to say what is installed.
+        launcher = stage / 'install-toolchain'
+        launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} toolchain_install.py install\n")
+        launcher.chmod(0o700)
+        output = {'stdin': subprocess.DEVNULL, 'stdout': sys.stderr, 'stderr': sys.stderr}
+        fetching = subprocess.run([sys.executable, str(stage / 'toolchain_install.py'), 'fetch'], cwd=checkout, **output)
+        if fetching.returncode or not (stage / 'fetched.json').is_file():
+            print(json.dumps({'passed': False, 'error': f'Fetching exited {fetching.returncode}. Nothing was installed, and '
+                                                        'the Mac was not held'}))
+            return
+        found = json.loads((stage / 'fetched.json').read_text())
+        if 'fetched' not in found:
+            print(json.dumps(found))
+            return
+        try:
+            command = [sys.executable, str(checkout / 'bin/qk'), '--project', str(checkout), 'admit', '--here', '--exclusive',
+                       '--time-limit', str(LIMIT), '--', './install-toolchain', described(request['request']['plan'], found['installs'])]
+            completed = subprocess.run(command, cwd=stage, **output)
+        finally: discard(found['fetched'])
+        result = stage / 'result.json'
         if not result.is_file() or completed.returncode:
             print(json.dumps({'passed': False, 'error': f'Receiver installation admission exited {completed.returncode}; recheck before retrying'}))
             return
         print(result.read_text())
 
 
+def described(plan, installs):
+    """What setup is about to install, for `qk admissions`: "PROJECT/LABEL: TOOL, TOOL"."""
+    said = []
+    for label in plan['toolchains']:
+        names = [name for each, _, name in (own.partition('/') for own in installs) if each == label]
+        said.append(f"{plan['project']}/{label}: {', '.join(names) or 'checking only'}")
+    return '; '.join(said)
+
+
 if __name__ == '__main__':
     import toolchains
     import toolchain_safety
 
-    request = json.loads(Path(sys.argv[1]).read_text())
-    report = execute(request['plan'], request['scripts'], os.environ, toolchains=toolchains, safety=toolchain_safety,
-                     approved=request['approved'])
-    actual = toolchains.verify_each(request['plan']['toolchains'], os.environ)
-    toolchains.keep(request['plan']['project'], request['plan']['revision'], actual, declarations=request['plan']['toolchains'])
-    Path(sys.argv[2]).write_text(json.dumps(report))
+    stage = Path(__file__).resolve().parent
+    request = json.loads((stage / 'request.json').read_text())
+    options = {'toolchains': toolchains, 'safety': toolchain_safety, 'approved': request['approved']}
+    if sys.argv[1] == 'fetch':
+        found = fetch(request['plan'], os.environ, **options)
+        (stage / 'fetched.json').write_text(json.dumps(found))
+    else:
+        fetched = json.loads((stage / 'fetched.json').read_text())['fetched']
+        report = execute(request['plan'], request['scripts'], os.environ, fetched=fetched, **options)
+        actual = toolchains.verify_each(request['plan']['toolchains'], os.environ)
+        toolchains.keep(request['plan']['project'], request['plan']['revision'], actual, declarations=request['plan']['toolchains'])
+        (stage / 'result.json').write_text(json.dumps(report))

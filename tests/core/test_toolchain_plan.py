@@ -36,6 +36,11 @@ class ToolchainPlans(unittest.TestCase):
         with patch.object(toolchain_plan, "committed", return_value=("Demo", "a" * 40, declarations)):
             plan = toolchain_plan.build(Path("/project"), "second", ["book"])
         self.assertEqual(plan["steps"][0]["needs"], ["administrator"])
+        tool.update(install=["example"], fetch=["sudo", "example", "--download"])
+        with patch.object(toolchain_plan, "committed", return_value=("Demo", "a" * 40, declarations)):
+            plan = toolchain_plan.build(Path("/project"), "second", ["book"])
+        self.assertEqual(plan["steps"][0]["needs"], ["administrator"])
+        self.assertIn("    fetch first: sudo example --download", toolchain_plan.lines(plan))
 
     def test_invalid_declarations(self):
         for tool, update in [
@@ -44,6 +49,10 @@ class ToolchainPlans(unittest.TestCase):
             ("quarto", {"package": "--help"}),
             ("tinytex", {"after": ["missing"]}),
             ("tinytex", {"install": "quarto install tinytex"}),
+            ("tinytex", {"fetch": "quarto fetch tinytex"}),
+            ("tinytex", {"fetch": ["bin/fetch"]}),
+            ("helper", {"fetch": ["curl"]}),
+            ("ffmpeg", {"fetch": ["curl"]}),
             ("archive", {"sha256": "abc"}),
             ("archive", {"url": "file:///private/tmp/file"}),
             ("helper", {"script": "../script"}),
@@ -54,6 +63,9 @@ class ToolchainPlans(unittest.TestCase):
             with self.subTest(tool=tool, update=update), self.assertRaises(ValueError):
                 config.parse(json.dumps(source))
         self.assertEqual(config.parse(json.dumps(declaration()))["toolchains"], declaration()["toolchains"])
+        source = declaration()
+        source["toolchains"]["book"]["tools"]["tinytex"]["fetch"] = ["~/bin/fetch", "tinytex"]
+        self.assertEqual(config.parse(json.dumps(source))["toolchains"], source["toolchains"])
 
     def test_plan_pins_source_and_only_requests_read_only_inventory(self):
         source = declaration()

@@ -1,12 +1,16 @@
-import host_isolation  # noqa: F401
+import host_isolation
 
 import contextlib
 import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
+import textwrap
+import time
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
@@ -234,3 +238,184 @@ class Installation(unittest.TestCase):
         self.assertFalse(request['approved'])
         self.assertEqual(request['scripts'], payload)
         self.assertEqual(request['plan']['known'], known)
+
+
+class FetchFirst(unittest.TestCase):
+    """What setup downloads before it holds the Mac (vocaro/queuekeeper#714). Stand-ins for brew, qk and the tools note
+    in `log` what ran, and whether admission was held then."""
+
+    BREW = """\
+        #!/bin/sh
+        cd {root}
+        new=$(cat version)
+        case "$1 $2" in
+        "install --dry-run") echo "==> Would install 1 formula:"; echo "rust $new (90MB)"
+            echo "==> Would install 1 dependency for rust:"; echo "libpsl 0.23" ;;
+        "--cache --formula") shift 2; for name; do echo "{root}/cache/$name--$new"; done ;;
+        "fetch --formula") echo "$HELD brew $*" >> log; [ ! -e broken ] || exit 1
+            shift 2; for name; do touch "cache/$name--$new"; done ;;
+        "install rust") echo "$HELD brew $*" >> log; touch rust ;;
+        "list --formula") ;;
+        *) echo "unexpected: $*" >&2; exit 9 ;;
+        esac
+        """
+    # Admission: it notes the label as `qk admissions` shows it, then runs the command as held.
+    QK = """\
+        import os, sys
+        command = sys.argv[sys.argv.index('--') + 1:]
+        assert sys.argv[3:6] == ['admit', '--here', '--exclusive']
+        with open(os.environ['LOG'], 'a') as log: print('admitted', *command, file=log)
+        for edit in os.environ.get('MEANWHILE', '').split(): open(edit, 'w').write('2.0')
+        os.execve(command[0], command, {**os.environ, 'HELD': 'held'})
+        """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        for name in ('bin', 'cache', 'queuekeeper/bin'): (self.root / name).mkdir(parents=True)
+        (self.root / 'version').write_text('1.0')
+        (self.root / 'log').touch()
+        (self.root / 'queuekeeper/bin/qk').write_text(textwrap.dedent(self.QK))
+        host_isolation.executable(self.root / 'bin/brew', textwrap.dedent(self.BREW).format(root=self.root))
+        self.env = {'PATH': f"{self.root / 'bin'}:/usr/bin:/bin", 'QUEUEKEEPER_CHECKOUTS_DIR': str(self.root),
+                    'HOME': str(self.root), 'LOG': str(self.root / 'log'), 'HELD': 'free',
+                    'HEAVY_SLOT_DIR': str(self.root / 'slots')}
+        self.tools = {}
+
+    def brew(self, **settings):
+        self.tools['rust'] = {'provider': 'brew', 'package': 'rust', 'argv': ['brew', 'install', 'rust'],
+                              'verify': {'path': str(self.root / 'rust')}, **settings}
+
+    def command(self, name='sdk', fetch='touch fetched', install='test -e fetched && touch sdk', **settings):
+        noted = lambda what, script: ['sh', '-c', f'cd {self.root} && echo "$HELD {what} {name}" >> log && {script}']
+        self.tools[name] = {'provider': 'command', 'fetch': noted('fetch', fetch), 'argv': noted('install', install),
+                            'verify': {'path': str(self.root / name)}, **settings}
+
+    def plan(self):
+        return {'project': 'demo', 'revision': 'abc', 'known': [], 'toolchains': {'build': {'tools': {
+                    name: {'verify': step['verify']} for name, step in self.tools.items()}}},
+                'steps': [{'label': 'build', 'tool': name, **step} for name, step in self.tools.items()]}
+
+    def fetch(self, approved=True, **options):
+        # A file, since a command that fetches writes to the descriptor of sys.stderr.
+        with (self.root / 'said').open('w') as said, contextlib.redirect_stderr(said):
+            return toolchain_install.fetch(self.plan(), self.env, toolchains=toolchains, safety=toolchain_safety,
+                                           approved=approved, **options)
+
+    def setup_there(self, approved=True, **variables):
+        """Run the receiving Mac's side of setup, and return its report and the lines of the log."""
+        modules = {name: Path(module.__file__).read_text() for name, module in (
+            ('toolchains', toolchains), ('toolchain_safety', toolchain_safety), ('toolchain_install', toolchain_install))}
+        source = modules['toolchain_install']
+        source = source[:source.rindex("\nif __name__ == '__main__':")] + '\nreceiver()\n'
+        done = subprocess.run([sys.executable, '-c', source], env={**self.env, **variables}, text=True, capture_output=True,
+                              input=json.dumps({'modules': modules, 'request': {
+                                  'plan': self.plan(), 'scripts': {}, 'approved': approved}}))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.said = done.stderr
+        return json.loads(done.stdout.splitlines()[-1]), (self.root / 'log').read_text().splitlines()
+
+    def test_downloads_run_before_the_mac_is_held_and_admission_names_the_tools(self):
+        self.brew()
+        self.command()
+        report, log = self.setup_there()
+        self.assertTrue(report['passed'], (report, self.said))
+        self.assertEqual(log, ['free brew fetch --formula rust libpsl', 'free fetch sdk',
+                               'admitted ./install-toolchain demo/build: rust, sdk', 'held brew install rust', 'held install sdk'])
+        # Again: nothing is fetched for what passes.
+        report, log = self.setup_there()
+        self.assertEqual(log[5:], ['admitted ./install-toolchain demo/build: checking only'])
+        self.assertTrue(report['passed'])
+
+    def test_a_failed_fetch_installs_nothing_and_never_asks_for_the_mac(self):
+        self.command()
+        self.brew()
+        (self.root / 'broken').touch()
+        report, log = self.setup_there()
+        self.assertFalse(report['passed'])
+        self.assertIn('Could not fetch build/rust. Nothing was installed', report['error'])
+        self.assertEqual(report['toolchains']['build']['rust']['action'], 'not fetched')
+        self.assertEqual(log, ['free fetch sdk', 'free brew fetch --formula rust libpsl'])
+
+    def test_another_version_than_was_fetched_is_refused_once_the_mac_is_held(self):
+        self.brew()
+        report, log = self.setup_there(MEANWHILE=str(self.root / 'version'))
+        self.assertFalse(report['passed'])
+        rust = report['toolchains']['build']['rust']
+        self.assertEqual(rust['action'], 'refused')
+        self.assertIn('would now install what was not fetched: rust--2.0, libpsl--2.0', rust['detail'])
+        self.assertNotIn('held brew install rust', log)
+
+    def test_a_fetch_command_needs_the_same_approval_and_never_runs_for_an_owner_step(self):
+        self.command()
+        found = self.fetch(approved=False)
+        self.assertEqual(found, {'fetched': {}, 'installs': []})
+        self.command(needs=['license'])
+        self.command('image', after=['sdk'])
+        self.assertEqual(self.fetch(), {'fetched': {}, 'installs': []})
+        self.assertEqual((self.root / 'log').read_text(), '')
+
+    def test_a_fetch_that_needs_a_tool_not_yet_installed_waits_for_it_under_the_hold(self):
+        self.brew()
+        self.command(fetch='test -e rust && touch fetched', after=['rust'])
+        report, log = self.setup_there()
+        self.assertTrue(report['passed'], (report, self.said))
+        self.assertEqual(log[1:], ['free fetch sdk', 'admitted ./install-toolchain demo/build: rust, sdk',
+                                   'held brew install rust', 'held fetch sdk', 'held install sdk'])
+        self.assertIn('build/sdk is fetched only once the tools it comes after are installed', self.said)
+
+    def test_a_fetch_command_that_breaks_a_tool_stops_setup(self):
+        (self.root / 'other').touch()
+        self.tools['other'] = {'verify': {'path': str(self.root / 'other')}}
+        self.command(fetch='rm other')
+        found = self.fetch()
+        self.assertFalse(found['passed'])
+        self.assertEqual([each['name'] for each in found['broken']], ['demo/build/other'])
+
+    def test_fetching_ends_at_its_time_limit_with_everything_it_started(self):
+        self.command(fetch='(sleep 4; touch late) & sleep 60')
+        began = time.monotonic()
+        found = self.fetch(limit=1)
+        self.assertFalse(found['passed'])
+        self.assertIn('timed out', found['toolchains']['build']['sdk']['detail'])
+        self.assertLess(time.monotonic() - began, 30)
+        time.sleep(4)
+        self.assertFalse((self.root / 'late').exists())
+
+    def test_a_download_is_staged_checked_and_only_then_published(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as package: package.writestr('bin/tool', 'x')
+        target = self.root / 'tool'
+        step = {'provider': 'download', 'url': 'https://example.invalid/tool.zip', 'directory': str(target),
+                'sha256': hashlib.sha256(data.getvalue()).hexdigest(), 'verify': {'path': str(target)}}
+        self.tools['tool'] = step
+        self.command(fetch='test ! -e broken')
+        def response(*args, **kwargs):
+            reply = io.BytesIO(data.getvalue())
+            reply.geturl = lambda: step['url']
+            return reply
+        staged = lambda: list(self.root.glob('.qk-download-*'))
+        with patch.object(toolchain_install.urllib.request, 'urlopen', side_effect=response) as opened:
+            # A later step's failure keeps no download.
+            (self.root / 'broken').touch()
+            self.assertFalse(self.fetch()['passed'])
+            self.assertEqual(staged(), [])
+            del self.tools['sdk']
+            self.assertIn('time limit', self.fetch(limit=-1)['toolchains']['build']['tool']['detail'])
+            self.assertEqual(staged(), [])
+            fetched = self.fetch()['fetched']
+            self.assertFalse(target.exists())
+            opened.reset_mock()
+            execute = lambda: toolchain_install.execute(self.plan(), {}, self.env, toolchains=toolchains,
+                                                        safety=toolchain_safety, fetched=fetched)
+            archive = staged()[0] / 'archive'
+            whole = archive.read_bytes()
+            archive.write_bytes(b'changed')
+            self.assertIn('SHA-256', execute()['toolchains']['build']['tool']['detail'])
+            archive.write_bytes(whole)
+            self.assertTrue(execute()['passed'])
+            opened.assert_not_called()
+        self.assertEqual((target / 'bin/tool').read_text(), 'x')
+        toolchain_install.discard(fetched)
+        self.assertEqual(staged(), [])

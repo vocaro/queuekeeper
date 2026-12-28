@@ -5007,7 +5007,8 @@ This is the contents of a named toolchain. Each tool still requires `verify`. A 
 its provider for verification alone. The `script` provider takes a project-relative `script`
 path, which must be an executable regular file tracked at the selected commit. The `download`
 provider requires an HTTPS URL, explicit version, SHA-256 digest and absolute or `~/`
-installation directory. The `command` provider takes an argv. Dependencies in `after` name
+installation directory. The `command` provider takes an argv, and may take a second one in `fetch` that
+[downloads beforehand](#downloading-before-the-mac-is-held). Dependencies in `after` name
 tools in the same toolchain and must be acyclic. Owner actions in `needs` can be
 `administrator`, `license` or `interactive`. A command that starts with `sudo` or `su`
 always requires the owner.
@@ -5027,8 +5028,10 @@ qk remote setup --toolchain book-tools --host NAME --rev COMMIT
 qk remote setup --check --toolchain book-tools --host NAME --rev COMMIT
 ```
 
-Setup holds an exclusive admission on the receiving Mac while it checks and installs the tools
-under the toolchain's paths. Verified tools are skipped. A failed prerequisite blocks its
+Setup first [downloads what it will install](#downloading-before-the-mac-is-held), while other work goes on. Then
+it holds an exclusive admission on the receiving Mac while it checks and installs the tools
+under the toolchain's paths. `qk admissions` names what it is installing there, such as
+`./install-toolchain my-project/book-tools: quarto, tinytex`. Verified tools are skipped. A failed prerequisite blocks its
 unverified dependents. A declared owner action prints the step and pinned resume command. After
 the owner action or an interruption, run the same pinned command again; fresh verification on the
 Mac determines which work remains. Setup exits 1 when a requirement fails, is blocked or needs
@@ -5038,7 +5041,7 @@ A script runs from private temporary staging with only its reviewed executable f
 declare its host prerequisites separately. Scripts and command steps must be reviewed for
 noninteractive, unprivileged execution. A download must be a ZIP or tar archive containing files,
 directories and symbolic links to something in the same archive, with an existing, canonical parent directory and an absent destination. Extraction
-is staged privately and published atomically after checking the SHA-256 digest; existing destinations
+is staged privately and published atomically after checking the SHA-256 digest again; existing destinations
 need owner inspection if they fail verification. A step that may change what other tools use
 [needs your approval](#shared-host-installer-safety). Setup leaves the account's login profile alone.
 
@@ -5055,6 +5058,49 @@ commands; missing evidence is reported as unverified. Check a changed declaratio
 before assigning its label. If a tool is installed in a standard directory outside the effective
 search path, add that directory to the toolchain's `paths` and repeat the checks.
 
+#### Downloading before the Mac is held
+
+An install can replace a compiler under a running build, so setup holds the whole Mac for it. A download cannot, so
+setup does it beforehand, without admission:
+
+| Step | What setup does before it holds the Mac |
+| --- | --- |
+| `brew`, `brew-cask` | Runs `brew fetch` for each package that Homebrew says it would install or upgrade, dependencies included. |
+| `download` | Fetches the archive into a private folder beside the destination and checks its SHA-256 digest. |
+| `command` with `fetch` | Runs the `fetch` command. |
+| `command` without `fetch`, `script` | Nothing. Whatever the step downloads, it downloads while setup holds the Mac. |
+
+If a download fails, or all of them together take longer than 90 minutes, setup exits 1. It has then installed
+nothing and never held the Mac. Setup fetches only for steps that it will install: not for a tool that passes its
+check, nor for a step that needs the owner or an approval you have not given.
+
+Other work runs between the download and the install, so setup checks everything again once it holds the Mac. It
+refuses a Homebrew step that would now install another version than was fetched. Run setup again to fetch that one.
+
+**Give a `command` step that downloads much a `fetch`.** It is an argv like `install`, runs from the home folder with
+the toolchain's paths, and needs `--allow-shared-changes` as the step itself does. It must only download, to a place
+that `install` then reads, and install nothing. It must also be safe to repeat, since setup runs it again if the
+install did not go through. For example, Android's `sdkmanager` downloads and installs in one step. Let it install into
+an SDK folder that nothing uses, then copy the package from there. Copy under another name and rename it last, so that
+an interrupted copy does not pass `verify`:
+
+```json
+"android-ndk": {
+  "provider": "command", "after": ["android-licenses"],
+  "fetch": ["sh", "-c", "mkdir -p Library/Caches/android-fetch && cp -R Library/Android/sdk/licenses Library/Caches/android-fetch/ && sdkmanager --sdk_root=\"$HOME/Library/Caches/android-fetch\" --install 'ndk;29.0.14206865'"],
+  "install": ["sh", "-c", "cd Library/Android/sdk && mkdir -p ndk && rm -rf ndk/.partial && ditto \"$HOME/Library/Caches/android-fetch/ndk/29.0.14206865\" ndk/.partial && mv ndk/.partial ndk/29.0.14206865"],
+  "verify": {"path": "~/Library/Android/sdk/ndk/29.0.14206865"}
+}
+```
+
+Setup fetches before it installs anything, so a `fetch` may run while a tool named in `after` is still missing. If the
+command then fails, setup runs it again once that tool is installed, while it holds the Mac, and says so. The same goes
+for a Homebrew package that Homebrew does not know yet, and a download whose parent folder does not exist yet. To keep
+such a download out of the hold, declare the tool it needs in a toolchain of its own and set that up first.
+
+After each `fetch` command, setup checks the tools of the Mac's projects as it does [after an
+install](#shared-host-installer-safety), and stops if the command broke one.
+
 #### Shared-host installer safety
 
 A Homebrew installation can upgrade a shared library and so break a tool that another project uses, even
@@ -5065,7 +5111,7 @@ it broke:
 | --- | --- |
 | `brew`, `brew-cask` that upgrades nothing installed | Runs it. |
 | `brew`, `brew-cask` that upgrades installed packages | Needs `--allow-shared-changes`. The plan names each package with both versions, and the installed packages that use it. |
-| `command`, `script` | Needs `--allow-shared-changes`, since what it changes cannot be known beforehand. |
+| `command`, `script` | Needs `--allow-shared-changes`, since what it changes cannot be known beforehand. That covers a command's `fetch`. |
 | `download` | Runs it. It adds one directory and replaces nothing. |
 | A download into a directory that another declared toolchain uses for a different download | Refuses it. Give it a directory of its own. |
 | A tool that another declared toolchain needs at another version, under the same command and with the same `paths` | Refuses it. Keep the versions apart with a download and `paths`. |

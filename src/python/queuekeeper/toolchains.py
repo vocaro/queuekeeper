@@ -27,6 +27,7 @@ INSTALL_FIELDS = {
     "download": {"url", "sha256", "version", "directory"},
     "command": {"install"}, "script": {"script"},
 }
+OPTIONAL_FIELDS = {"command": {"fetch"}}
 OWNER_ACTIONS = {"administrator", "license", "interactive"}
 
 
@@ -59,7 +60,7 @@ def validate_install(name, settings, tools):
     if expected is None:
         if extra:
             raise ValueError(f"{name} needs a provider for installation fields")
-    elif not expected <= extra or extra - (expected | {"provider", "needs"}):
+    elif not expected <= extra or extra - (expected | {"provider", "needs"} | OPTIONAL_FIELDS.get(provider, set())):
         raise ValueError(f"{name} must supply the fields for provider {provider}")
     after = settings.get("after", [])
     if (not isinstance(after, list) or not all(isinstance(item, str) and item in tools for item in after)
@@ -79,9 +80,10 @@ def validate_install(name, settings, tools):
                 raise ValueError(f"{name}.verify.version {wanted} is more than Homebrew's {settings['package']} promises: "
                                  "name a versioned package, such as node@26 for version 26, or use the download provider")
     if provider == "command":
-        command = settings["install"]
-        if not argv(command) or ("/" in command[0] and not absolute(command[0])):
-            raise ValueError(f"{name}.install needs an argv with a bare or absolute executable")
+        for field in ("install", "fetch"):
+            command = settings.get(field)
+            if field in settings and (not argv(command) or ("/" in command[0] and not absolute(command[0]))):
+                raise ValueError(f"{name}.{field} needs an argv with a bare or absolute executable")
     if provider == "script":
         script = settings["script"]
         if (not isinstance(script, str) or not script or "\0" in script or "\n" in script
