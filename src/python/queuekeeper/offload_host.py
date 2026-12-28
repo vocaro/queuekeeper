@@ -2924,25 +2924,31 @@ class BaselineJournal:
 
 def environment_reservations(maximum):
     """The durable physical CPU and model charges, even after the admission process lost its locks."""
+    return environment_charges(maximum)[:2]
+
+
+def environment_charges(maximum):
+    """environment_reservations' slots and model, and the records they are counted for, each (kind, name, record): a
+    `baselineSetup`, an unreleased `attempt`, or the `journal` itself, whose record says why it cannot be read
+    (vocaro/queuekeeper#691)."""
     directory = admission_directory()
     journalled = any((directory / marker).exists() for marker in (ENVIRONMENT_ATTEMPT_MARKER, BASELINE_SETUP_MARKER))
-    closed = (set(range(maximum)), True) if journalled else (set(), False)
-    if not (directory / ENVIRONMENTS).exists(): return closed
+    closed = lambda why: ((set(range(maximum)), True, [("journal", ENVIRONMENTS, {"why": why})]) if journalled
+                          else (set(), False, []))
+    if not (directory / ENVIRONMENTS).exists(): return closed("it is missing")
     try: data = EnvironmentRegistry().read()
-    except (OSError, ValueError): return closed
+    except (OSError, ValueError) as error: return closed(str(error))
+    charges = [("baselineSetup", name, setup) for name, setup in data.get("baselineSetups", {}).items()]
+    charges += [("attempt", name, item) for name, item in data.get("attempts", {}).items() if item["state"] != "released"]
     reserved, model = set(), False
-    for setup in data.get("baselineSetups", {}).values():
-        reserved.update(setup["slots"])
-        model = model or setup["model"]
-    for item in data.get("attempts", {}).values():
-        if item["state"] != "released":
-            reserved.update(item["slots"])
-            model = model or item["model"]
+    for _kind, _name, record in charges:
+        reserved.update(record["slots"])
+        model = model or record["model"]
     # A lower slotsMax must not turn a formerly occupied slot into free capacity.
     excess = sum(slot >= maximum for slot in reserved)
     reserved = {slot for slot in reserved if slot < maximum}
     reserved.update([slot for slot in range(maximum) if slot not in reserved][:excess])
-    return reserved, model
+    return reserved, model, charges
 
 
 def environment_slots(maximum):

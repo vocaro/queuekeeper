@@ -7,8 +7,8 @@ import time
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import environment_attempts as attempts, offload_host as host, processes, remote, resources
-from test_support.environments import AdmissionMac, Crash, LifecycleProvider, VM
+from queuekeeper import cli, environment_attempts as attempts, offload_host as host, processes, remote, resources
+from test_support.environments import COST, AdmissionMac, Crash, LifecycleProvider, VM
 
 HERE = {"name": "here", "ssh": None, "id": "AAAA-1"}
 
@@ -284,3 +284,147 @@ class Journal(AdmissionMac):
             with self.assertRaises(Crash): self.recover(attempt)
         self.assertEqual(self.recover(attempt)["state"], "released")
         self.assertEqual(host.environment_slots(6), set())
+
+
+class RefusedForRecords(AdmissionMac):
+    """A request refused only for slots, or the model, that the environment journal counts as held (#691)."""
+    RECOVER = "qk farm vm setup books-ui-v1 --host here --recover-setup --plan"
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(host, "mac_name", return_value="Mac-A"))
+        self.alive = self.enterContext(patch.object(host, "supervisor_alive", return_value=False))
+        # Every record here is counted for slots and the model that no process holds.
+        self.path = self.here / host.ENVIRONMENTS
+
+    def setup_record(self, slots=6, model=True):
+        host.BaselineJournal(self.registry).reserve(
+            "qk-base-books", "books-ui-v1", self.first["revision"], cost=COST, slots=slots, model=model,
+            storage="/private/fixture", network="none", image="synthetic", recipe="synthetic")
+
+    def guest(self):
+        claim = resources.EnvironmentClaim(self.registry, self.first, parent_id=self.registry.parent, dispatch="guest")
+        with resources.Admission("guest", environment=claim, timeout=0, exclusive=True):
+            claim.token = None
+        return claim.attempt_id
+
+    def refused(self, **options):
+        """What a request refused at once is told, and its withdrawn line."""
+        with patch.dict(os.environ):
+            os.environ.pop(resources.TOKEN, None)
+            with self.assertRaises(TimeoutError) as raised:
+                with resources.Admission("asked", timeout=0, **options): self.fail("admitted")
+        line = json.loads((self.here / resources.LOG).read_text().splitlines()[-1])
+        self.assertEqual((line["event"], line["outcome"]), ("withdrawn", "timed-out"))
+        return str(raised.exception), line
+
+    def test_a_dead_setups_record_is_named_with_its_recovery_command(self):
+        self.setup_record()
+        for options in ({}, {"exclusive": True}, {"whole_host": True}, {"width": 3}):
+            with self.subTest(**options):
+                said, line = self.refused(**options)
+                self.assertIn("; baseline setup (books-ui-v1) retains its host reservation; its supervisor is gone: "
+                              f"run `{self.RECOVER}` on Mac-A; waited 0s", said)
+                self.assertTrue(said.startswith("Resource queue busy on Mac-A: "), said)
+                self.assertEqual(line["environmentRecords"], [
+                    {"record": "baselineSetup", "name": "qk-base-books", "profile": "books-ui-v1",
+                     "slots": list(range(6)), "model": True, "supervisor": "gone", "recovery": self.RECOVER}])
+                self.assertEqual((line["wait"]["blockers"], line["wait"]["refusals"]),
+                                 ({"environmentRecord": 1}, {"model" if "exclusive" in options else "slots": 1}))
+        # The doctor gives the same words and command.
+        self.assertEqual(attempts.doctor(self.registry),
+                         [f"baseline setup (books-ui-v1) retains its host reservation; {self.RECOVER}"])
+
+    def test_the_session_on_the_mac_that_sent_the_work_is_shown_the_record_and_command(self):
+        self.setup_record()
+        said, _line = self.refused()
+        declined = self.base / "declined.json"
+        with patch.dict(os.environ, {host.DECLINED: str(declined)}): cli.record_admission_decline(said)
+        shown = host.declined_reason(declined)
+        self.assertIn("baseline setup (books-ui-v1)", shown)
+        self.assertIn(f"run `{self.RECOVER}` on Mac-A", shown)
+
+    def test_a_running_or_unknown_supervisor_is_named_without_the_command(self):
+        self.setup_record()
+        for alive, words, state in ((True, "its supervisor still runs", "running"),
+                                    (None, "whether its supervisor still runs is unknown", "unknown")):
+            with self.subTest(state):
+                self.alive.return_value = alive
+                said, line = self.refused()
+                self.assertIn(f"baseline setup (books-ui-v1) retains its host reservation; {words}; waited", said)
+                self.assertNotIn("recover-setup", said + json.dumps(line))
+                self.assertEqual(line["environmentRecords"][0]["supervisor"], state)
+                self.assertEqual(line["wait"]["blockers"], {"environmentRecord": 1})
+
+    def test_an_unreleased_guest_attempt_is_named_and_its_command_given_only_once_its_supervisor_is_gone(self):
+        self.alive.return_value = True
+        identifier = self.guest()
+        words = f"environment attempt {identifier} (books-ui-v1) is reserved; its reservation remains charged; "
+        said, line = self.refused()
+        self.assertIn(words + "its supervisor still runs; waited", said)
+        self.assertNotIn("--repair", said + json.dumps(line))
+        self.assertEqual([(record["record"], record["name"], record["supervisor"]) for record in line["environmentRecords"]],
+                         [("attempt", identifier, "running")])
+        self.assertEqual(line["wait"]["blockers"], {"environmentRecord": 1})
+        self.alive.return_value = False
+        said, line = self.refused()
+        command = "qk doctor --isolation --host here --provider tart --profile books-ui-v1 --repair"
+        self.assertIn(words + f"its supervisor is gone: run `{command}` on Mac-A", said)
+        self.assertEqual(line["environmentRecords"][0]["recovery"], command)
+
+    def test_a_journal_that_cannot_be_read_is_named_and_not_busy_slots(self):
+        self.setup_record()
+        for why, change in (("cannot read environments.json on this Mac", lambda: self.path.write_text("{")),
+                            ("it is missing", self.path.unlink)):
+            change()
+            for options, kind in (({}, "slots"), ({"whole_host": True}, "slots"), ({"model": True}, "model")):
+                with self.subTest(why, **options):
+                    said, line = self.refused(**options)
+                    self.assertIn(f"Resource queue busy on Mac-A: the environment journal of Mac-A, environments.json, cannot "
+                                  f"be read ({why}), so every slot and the model are counted as held; `qk doctor` on Mac-A "
+                                  "checks it; waited", said)
+                    self.assertNotRegex(said, "(is|are) busy")
+                    self.assertEqual(line["environmentRecords"],
+                                     [{"record": "journal", "name": "environments.json", "why": why}])
+                    self.assertEqual((line["wait"]["blockers"], line["wait"]["refusals"]),
+                                     ({"environmentRecord": 1}, {kind: 1}))
+
+    def test_the_model_counted_for_a_record_names_it(self):
+        self.setup_record(slots=1)
+        said, line = self.refused(model=True)
+        self.assertIn("the on-device model, one run at a time, is counted as held; baseline setup (books-ui-v1)", said)
+        self.assertEqual((line["wait"]["blockers"], line["wait"]["refusals"]), ({"environmentRecord": 1}, {"model": 1}))
+
+    def test_slots_that_running_work_holds_are_not_laid_to_a_record(self):
+        # The record's one slot is beyond the guaranteed ones, which work holds, and the CPU withholds the rest.
+        self.setup_record(slots=1, model=False)
+        data = json.loads(self.path.read_text())
+        data["baselineSetups"]["qk-base-books"]["slots"] = [5]
+        self.path.write_text(json.dumps(data))
+        for slot in range(4):
+            _slot, fd = resources.take_slot(self.here, slot + 1, start=slot)
+            self.addCleanup(os.close, fd)
+        with patch.object(resources, "cpu_busy", return_value=(99.0, 15.0)), patch.dict(os.environ, {"HEAVY_BUSY_LIMIT": "40"}):
+            for options in ({}, {"whole_host": True}):
+                with self.subTest(**options):
+                    said, line = self.refused(**options)
+                    self.assertNotIn("baseline setup", said)
+                    self.assertNotIn("environmentRecords", line)
+                    self.assertNotIn("environmentRecord", line["wait"]["blockers"])
+        # With the CPU quiet and slot 4 held too, only the record keeps a one-slot request from slot 5.
+        _slot, fd = resources.take_slot(self.here, 5, start=4)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(self.refused()[1]["wait"]["blockers"], {"environmentRecord": 1})
+
+    def test_a_record_that_cannot_be_named_still_leaves_the_refusal(self):
+        self.setup_record()
+        with patch.object(host, "supervisor_alive", side_effect=RuntimeError("no reading")):
+            said, line = self.refused()
+        self.assertRegex(said, r"^Resource queue busy on Mac-A: all 4 guaranteed slots are busy .*nothing ran$")
+        self.assertEqual((line["environmentRecords"], line["wait"]["blockers"]), ([{"error": "no reading"}], {"slots": 1}))
+
+    def test_a_waiting_request_reads_the_supervisor_once_a_minute(self):
+        self.setup_record()
+        with self.assertRaises(TimeoutError):
+            with resources.Admission("asked", timeout=0.2) as admission: self.fail(admission)
+        self.assertEqual(self.alive.call_count, 1)

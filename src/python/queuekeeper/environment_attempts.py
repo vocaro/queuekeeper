@@ -144,14 +144,28 @@ def recover(registry, identifier, *, timeout=60):
     return Attempt(registry, owner).dispose(timeout, abandoned=True)
 
 
+def charge_words(kind, record):
+    """A record that keeps its host reservation (offload_host.environment_charges), as the doctor's warnings and a
+    refused admission name it."""
+    if kind == "baselineSetup": return f"baseline setup ({record['profile']}) retains its host reservation"
+    return (f"environment attempt {record['id']} ({record['profile']}) is {record['state']}; "
+            "its reservation remains charged")
+
+
+def recovery_command(kind, record):
+    """The command that recovers such a record once its supervisor is gone, to run on the Mac that holds it."""
+    if kind == "baselineSetup": return f"qk farm vm setup {record['profile']} --host here --recover-setup --plan"
+    return (f"qk doctor --isolation --host here --provider {record['provider']} "
+            f"--profile {record['profile']} --repair")
+
+
 def doctor(registry, *, repair=False):
     """Report unresolved attempts; an opted-in provider uses the ordinary disposal path for repair."""
     warnings = []
     data = registry.read()
     for setup in data.get("baselineSetups", {}).values():
         if host.supervisor_alive(setup["owner"]) is not True:
-            warnings.append(f"baseline setup ({setup['profile']}) retains its host reservation; "
-                            f"qk farm vm setup {setup['profile']} --host here --recover-setup --plan")
+            warnings.append(f"{charge_words('baselineSetup', setup)}; {recovery_command('baselineSetup', setup)}")
     for item in data.get("attempts", {}).values():
         if item["state"] == "released": continue
         owner = item["owner"]
@@ -163,10 +177,8 @@ def doctor(registry, *, repair=False):
                 continue
             except (ValueError, Unconfirmed, OSError):
                 pass
-        warnings.append(f"environment attempt {item['id']} ({item['profile']}) is {item['state']}; "
-                        "its reservation remains charged pending confirmed recovery; "
-                        f"qk doctor --isolation --host here --provider {item['provider']} "
-                        f"--profile {item['profile']} --repair")
+        warnings.append(f"{charge_words('attempt', item)} pending confirmed recovery; "
+                        f"{recovery_command('attempt', item)}")
     return warnings
 
 

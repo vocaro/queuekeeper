@@ -48,6 +48,7 @@ BLOCKER_WORDS = {
     "guaranteedSlotsCpuAtLimit": "guaranteed slots busy (CPU at or over limit)",
     "guaranteedSlotsCpuUnknown": "guaranteed slots busy (CPU unread)",
     "extraSlots": "slots beyond the guaranteed ones busy",
+    "environmentRecord": "slots or the model counted for a VM setup or guest record",
 }
 LEGACY_BLOCKERS = {"slots": "slots (detail unrecorded)",
                    "wholeHost": "whole-host work (queued or running)",

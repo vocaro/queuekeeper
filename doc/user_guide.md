@@ -3700,6 +3700,26 @@ At most three are named, then "and N more". The reasons are:
 | `exclusive`, `wholeHost` | Exclusive or whole-host work queued ahead or running, or a wide lane's guaranteed slots kept for it; a one-slot request that may not backfill says why |
 | `stranded`, `guard` | An entry no running admission vouches for (see [Stuck admission entries](#stuck-admission-entries)) |
 
+A VM setup or a guest keeps a record of the slots it reserved in the Mac's `environments.json`. If its
+process dies, the record still counts as held slots, or as the model, though nothing runs in them. A
+request refused for such a record names it, and says whether the process that supervised it still runs:
+
+```text
+all 3 guaranteed slots are busy and so is every slot up to HEAVY_SLOTS_MAX=7 (...); baseline setup (books-ui) retains its host reservation; its supervisor is gone: run `qk farm vm setup books-ui --host here --recover-setup --plan` on studio
+```
+
+- For a guest it says `environment attempt ID (PROFILE) is STATE; its reservation remains charged`,
+  and the command is `qk doctor --isolation --host here ... --repair`.
+- `its supervisor still runs` means that the setup or guest is still at work, so there is nothing to
+  recover. If the supervisor cannot be checked, the message says that it is unknown. Neither comes
+  with a command. The check can be up to a minute old.
+- `the environment journal of MAC, environments.json, cannot be read (WHY), so every slot and the
+  model are counted as held` means that no record can be named. Run `qk doctor` on that Mac.
+
+The request's line in that Mac's `admissions.jsonl` lists the same records in `environmentRecords`, and
+its `wait.blockers` counts these refusals as `environmentRecord`, apart from slots that running work
+holds.
+
 Arrival order holds across kinds: an older one-slot request runs before a later whole-host or
 exclusive one. A lane offered to other Macs keeps its place here meanwhile. A lane run's label in
 these messages is its project and lane, such as `ExampleLibrary gate`; a `qk admit` request's is its
