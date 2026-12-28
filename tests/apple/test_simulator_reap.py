@@ -93,7 +93,7 @@ class ReapTests(unittest.TestCase):
         self.table[pid] = (parent, self.uid, start or ago(age), args)
 
     def listed(self, command):
-        if command == list(offload_host.ENVIRONMENTS):
+        if command == list(offload_host.PS_ENVIRONMENTS):
             own = {os.getpid(): (1, self.uid, ago(60), "python3 -m unittest")} if self.listed_self else {}
             return "".join(f"{pid:>6} {parent:>6} {uid:>5} {start} {args} {self.environments.get(pid, '')}\n"
                            for pid, (parent, uid, start, args) in {**own, **self.table}.items())

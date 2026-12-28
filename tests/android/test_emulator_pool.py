@@ -621,12 +621,14 @@ class Reaping(unittest.TestCase):
         self.entry = self.record.update(self.KEY, owner=self.OWNER, revision=self.entry["revision"], **changes)
 
     def listing(self, command, timeout):
-        self.assertEqual(command, list(emulator_pool.offload_host.ENVIRONMENTS))
+        self.assertEqual(command, list(emulator_pool.offload_host.PS_ENVIRONMENTS))
         rows = [(os.getpid(), os.getppid(), "python qk android emulator-pool reap PATH=/bin"), *self.other]
         if self.running: rows.append((self.EMULATOR, 1, f"qemu -avd {self.KEY} -port 5554"))
         return "\n".join(f"{pid} {parent} {os.getuid()} {self.start} {command}" for pid, parent, command in rows)
 
     def census(self, pids):
+        if pids == [self.HOLDER]:
+            return {self.HOLDER: self.start} if any(pid == self.HOLDER for pid, *_ in self.other) else {}
         self.assertEqual(pids, [self.EMULATOR])
         return {self.EMULATOR: self.start} if self.running else {}
 
@@ -694,6 +696,44 @@ class Reaping(unittest.TestCase):
         self.running, self.ports_closed = False, True
         self.assertIn("released after confirming", self.pool.reap()[0][0])
         self.assertEqual(self.killed, [])
+
+    def test_a_take_collects_a_killed_run_s_member_before_its_release_is_due_and_never_a_session_s(self):
+        # The session that started the run goes on, and a process of its names it in its environment.
+        self.running, self.ports_closed = False, True
+        self.other = [(900, 1, f"zsh CLAUDE_CODE_SESSION_ID={self.OWNER}")]
+        self.update(expectedReleaseBy=self.due(1))
+        self.pool.collect()
+        self.assertEqual(self.record.entry(self.KEY), self.entry)
+        self.update(**{devices.ALONE: True})
+        self.pool.collect()
+        recovered = self.record.entry(self.KEY)
+        self.assertEqual((recovered["state"], recovered["recovery"]["by"]), ("released", "emulator-pool take"))
+        self.assertEqual(self.killed, [])
+
+    def test_a_run_s_member_in_use_by_anything_is_neither_collected_nor_reaped_early(self):
+        said = []
+        self.pool.said = said.append
+        self.update(expectedReleaseBy=self.due(1), **{devices.ALONE: True})
+        def kept(why):
+            self.pool.collect()
+            if why: self.assertIn(why, said[-1])
+            self.assertIn(": kept: ", self.pool.reap()[0][0])
+            self.assertEqual(self.record.entry(self.KEY), self.entry)
+            self.assertEqual(self.killed, [])
+
+        kept("its emulator still runs")
+        self.running, self.ports_closed = False, True
+        for other, why in (((self.HOLDER, 1, "python qk android emulator-tests"), None),
+                           ((901, 1, f"qemu-system-aarch64 -avd {self.KEY}"), "PID 901 still names"),
+                           ((902, 1, f"adb -s {self.SERIAL} shell am instrument"), "PID 902 still names")):
+            with self.subTest(other=other):
+                self.other = [other]
+                kept(why)
+        self.other, self.ports_closed = [], False
+        kept("cannot be shown stopped")
+        self.ports_closed = True
+        with patch.object(emulator_pool.offload_host, "listing", return_value=None):
+            kept("process census could not verify")
 
     def test_a_renewed_reservation_moves_the_revision_before_any_stop(self):
         stop = self.pool._reap_stop

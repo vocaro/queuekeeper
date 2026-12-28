@@ -162,7 +162,7 @@ class Emulator:
         args = self.args
         if not args.pool: raise ValueError("name the emulator pool: emulatorPool in queuekeeper.json, or --pool")
         if not args.owner: raise ValueError(f"name the session: --owner, or {device_record.OWNER}")
-        pool = emulator_pool.Pool(args.pool, args.owner, logs=self.logs / "emulators", said=said)
+        pool = emulator_pool.Pool(args.pool, args.owner, logs=self.logs / "emulators", said=said, alone=True)
         purpose = f"qk android cargo {' '.join(args.cargo[:1])}"
         self.lease = pool.take(args.image, args.device, purpose=purpose, boot_timeout=args.boot_timeout)
         self.held.callback(pool.release, self.lease, outcome=f"Ran {purpose}")
@@ -187,7 +187,8 @@ class Emulator:
         parent, _, name = place.rpartition("/")
         if name != source.name: raise ValueError(f"{source} cannot be copied to {place}")
         self.make(parent)
-        adb.run(["push", str(source), parent + "/"], serial=self.lease.serial, timeout=COPY_TIMEOUT)
+        adb.run(["push", str(source), parent + "/"], serial=self.lease.serial, timeout=COPY_TIMEOUT,
+                stoppable=True)
 
     def make(self, folder):
         adb.shell(self.lease.serial, "mkdir", "-p", shlex.quote(folder))
@@ -238,7 +239,8 @@ def runners(folder, address):
 
 
 def run(command, environ, emulator, listener, address):
-    """Run command, Cargo's, and answer its runners until it ends; its status as a shell gives it."""
+    """Run command, Cargo's, and answer its runners until it ends; its status as a shell gives it. A stop of this
+    command ends Cargo and raises processes.Interrupted."""
     process = subprocess.Popen(command, env=environ)
 
     def ended():
@@ -246,6 +248,13 @@ def run(command, environ, emulator, listener, address):
         with contextlib.suppress(OSError), Client(address, "AF_UNIX") as mine: mine.send(None)
 
     threading.Thread(target=ended, daemon=True).start()
+    with adb.ended_by_stop(process, "Cargo"):
+        status = answered(process, emulator, listener)
+    return status if status >= 0 else 128 - status
+
+
+def answered(process, emulator, listener):
+    """Answer the runners of process, Cargo's, until it ends; its status."""
     try:
         while True:
             # A runner that was stopped before it asked, or before it read its answer, is Cargo's to report.
@@ -256,7 +265,7 @@ def run(command, environ, emulator, listener, address):
     finally:
         if process.poll() is None: process.terminate()
         status = process.wait()
-    return status if status >= 0 else 128 - status
+    return status
 
 
 def parse(argv, config):
@@ -302,7 +311,7 @@ def main(argv, project=None):
     logs.mkdir(parents=True, exist_ok=True)
     emulator = Emulator(args, root, wanted, logs)
     # In /tmp, since a socket's path has at most 104 bytes on macOS.
-    with tempfile.TemporaryDirectory(prefix="qk-cargo-", dir="/tmp") as folder:
+    with adb.stops_carried_out(), tempfile.TemporaryDirectory(prefix="qk-cargo-", dir="/tmp") as folder:
         address = f"{folder}/emulator"
         environ |= runners(Path(folder), address)
         try:

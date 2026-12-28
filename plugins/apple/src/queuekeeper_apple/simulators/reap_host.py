@@ -167,7 +167,7 @@ def accounted(item, environments, admissions, simulator=None):
     """What accounts for the owner of an entry release_hold would release early, or None when nothing does:
     a live admission, as the guard or the admission log records it, whose process or a descendant names the
     owner in its command line or environment; any other process of the account that does; or one that names
-    the device's UDID. environments is the table of an ENVIRONMENTS listing, and admissions the PIDs of live
+    the device's UDID. environments is the table of a PS_ENVIRONMENTS listing, and admissions the PIDs of live
     admissions. An owner that cannot be searched for, or a listing that shows no environment, accounts for
     it, so that only a search that could have found the owner releases the entry. simulator, the PID of the
     device's own launchd_sim while it still runs, is left out of the search for its UDID with its descendants,
@@ -224,7 +224,7 @@ def release_dead(found, entries, table, pools, listed, dry_run, stopping=None, *
         # Before its expected release, an entry goes only when nothing accounts for its owner, by a census that
         # can see each process's environment.
         try:
-            environments = host.process_table(listed(list(host.ENVIRONMENTS)))
+            environments = host.process_table(listed(list(host.PS_ENVIRONMENTS)))
             if not environments: raise host.ReapProblem("ps listed no processes with their environments")
             admissions, problem = live_admissions(environments), None
         except Exception as error:
@@ -306,7 +306,7 @@ def stale_hold(key, entry, table, udid, launchd, seen):
     later, gone = host.reservation_hold(key, entry, table, due_holds=False)
     if later is not None or gone is None: return hold, note
     try:
-        environments = host.process_table(seen(list(host.ENVIRONMENTS)))
+        environments = host.process_table(seen(list(host.PS_ENVIRONMENTS)))
         if not environments: raise host.ReapProblem("ps listed no processes with their environments")
         admissions = live_admissions(environments)
     except Exception as error:

@@ -3170,7 +3170,8 @@ progress, and the CPU of the emulator that runs them, and of everything it start
 uses CPU whether or not a test is stuck. A test that reports nothing for longer than the lane's bound is
 stopped, since the instrumentation reports only as each test starts and ends. Booting an emulator,
 installing and building count as they did. With several emulators in one lane, the lane is quiet only
-when every process still counted is, and no running kind or shard has reported.
+when every process still counted is, and no running kind or shard has reported. A stopped lane releases its
+emulators before it ends, which can take up to two minutes.
 
 The progress record's `lastProgress` says what last counted: when, the log if it changed (a test
 report file, such as an emulator's `KIND.log`, as well as the lane's own), the processes that used CPU,

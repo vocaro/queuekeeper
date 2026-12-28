@@ -15,6 +15,8 @@ emulator of its own, as the Apple plugin's simulator pool does.
   A boot that fails or passes its limit releases the member and tries another, once.
 - Releasing stops the emulator, confirms adb no longer lists it, and releases the reservation; when the stop cannot
   be confirmed, the reservation is kept for recovery, never released over a running emulator.
+- A run that is killed before it can release leaves its members reserved. The next take releases each whose run and
+  emulator are both shown to have ended (Pool.collect), without waiting for the reservation to expire.
 
 Each Mac has its own pool and record: an emulator runs on the Mac that started it.
 """
@@ -28,7 +30,7 @@ import re
 import sys
 import time
 
-from queuekeeper import offload_host
+from queuekeeper import offload_host, processes
 from queuekeeper.resources import process_start
 from queuekeeper_mobile import devices as device_record
 from queuekeeper_mobile.holds import TAKE_HOLD, Holds
@@ -131,11 +133,14 @@ class Pool(Holds):
     """The pool name, whose reservations owner holds in record."""
 
     def __init__(self, name, owner, *, record=None, folder=None, logs=None, said=None, hold=HOLD,
-                 retention=Retention(), deletions=None, clock=None, hold_log=None):
+                 retention=Retention(), deletions=None, clock=None, hold_log=None, alone=False):
+        """alone says that this process alone uses the members it takes, as a run's own pool does, so that one may be
+        released once this process has ended (device_record.ALONE); never for `qk android emulator-pool take`, whose
+        session holds a member once that command has ended."""
         if not name: raise ValueError("name the pool: --pool, or emulatorPool in queuekeeper.json")
         self.name, self.owner, self.hold, self.retention = word(name), owner, hold, retention
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.hold_log = hold_log
+        self.hold_log, self.alone = hold_log, alone
         self.record = record or device_record.Record()
         self.folder = Path(folder) if folder else avd.home()
         self.logs = Path(logs) if logs else self.folder.parent / "queuekeeper-emulator-logs"
@@ -162,6 +167,7 @@ class Pool(Holds):
         except OSError:
             start = None
         if start is not None: details[device_record.HOLDER] = {"pid": os.getpid(), "start": start}
+        if self.alone: details[device_record.ALONE] = True
         entry = self.record.reserve(key, owner=self.owner, revision=(current or {}).get("revision", 0),
                                     device=f"avd:{key}", purpose=purpose, release_by=self.release_by(),
                                     details=details)
@@ -170,6 +176,11 @@ class Pool(Holds):
     def _free(self, key, running):
         entry = self.record.entry(key)
         return key not in running and (entry is None or device_record.condition(entry) == "released")
+
+    @staticmethod
+    def _unless_stopped(what):
+        """Raise processes.Interrupted when a stop has arrived, so that a stopped run starts no more emulators."""
+        if processes.requested() is not None: raise processes.Interrupted(processes.requested(), f"while {what}")
 
     # The template.
     def template(self, image, device, *, purpose):
@@ -185,9 +196,13 @@ class Pool(Holds):
             except device_record.Refused as error:
                 # Another run warms it now, or copies it: wait for that to end, as a member's take waits for nothing.
                 raise device_record.Held(str(error)) from None
+
+        def sleep(seconds):
+            self._unless_stopped(f"{name} was held")
+            time.sleep(seconds)
         try:
             revision = device_record.await_template(ready_or_reserved, wait=TEMPLATE_BOOT_TIMEOUT + BOOT_TIMEOUT,
-                                                    poll=TEMPLATE_POLL, sleep=time.sleep, clock=time.monotonic)
+                                                    poll=TEMPLATE_POLL, sleep=sleep, clock=time.monotonic)
         except device_record.Held as error:
             raise TimeoutError(f"the template {name} stayed held: {error}") from None
         if revision is None: return name
@@ -282,9 +297,12 @@ class Pool(Holds):
              boot_timeout=BOOT_TIMEOUT, window=False, exclude=()):
         """A member of the kind, reserved, reset from the template unless keep_state, started and booted; its lease.
         A member whose boot fails is released and another tried, attempts in all."""
+        self._unless_stopped("taking an emulator")
+        self.collect()
         template = self.template(image, device, purpose=purpose)
         tried = set(exclude)
         for attempt in range(attempts):
+            self._unless_stopped("taking an emulator")
             lease = self._claim(image, device, template, purpose=purpose, keep_state=keep_state, exclude=tried)
             self.said(f"BOOT {lease.key}, limit {boot_timeout}s")
             started = time.monotonic()
@@ -359,6 +377,39 @@ class Pool(Holds):
             found.append((name, self.release(Lease(name, entry["revision"], entry.get("serial")), outcome=outcome)))
         return found
 
+    def collect(self):
+        """Release what runs that were killed left reserved in this pool: each member or template reserved by a run's
+        own pool (device_record.ALONE) whose holder, emulator and every process naming it have ended (_reap_check). It
+        stops nothing: one whose emulator still runs, or that cannot be checked, stays held. No failure here may stop
+        the take that asked."""
+        try:
+            entries = self.record.load()["devices"]
+            left = [(name, entry) for name, entry in sorted(entries.items())
+                    if name.startswith(self.name + "_") and entry.get("device") == f"avd:{name}"
+                    and entry.get(device_record.ALONE) is True and device_record.condition(entry) == "held"
+                    and self._holder_ended(entry)]
+        except (OSError, ValueError, RuntimeError) as error:
+            return self.said(f"what earlier runs left reserved could not be read: {error}")
+        for name, entry in left:
+            try:
+                if any(os.environ.get(key) for key in ADB_SERVER_OVERRIDES):
+                    raise device_record.Refused("the check needs the default local adb server")
+                booted, serial, _emulator = self._reap_check(name, entries)
+                if booted: raise device_record.Refused("its emulator still runs")
+                if self._reap_listed(serial): raise device_record.Refused(f"adb still lists {serial}")
+                self.record.recover(name, by="emulator-pool take", revision=entry["revision"],
+                                    verified="The run that held it and its emulator had ended")
+            except (OSError, ValueError, RuntimeError) as error:
+                self.said(f"{name}: kept, though the run that held it has ended: {error}")
+            else:
+                self.said(f"RELEASED {name}, which a run that has ended left reserved")
+
+    @staticmethod
+    def _holder_ended(entry):
+        holder = entry.get(device_record.HOLDER)
+        return (isinstance(holder, dict) and type(holder.get("pid")) is int
+                and offload_host.process_state(holder, offload_host.census([holder["pid"]])) == "ended")
+
     def reap(self, *, dry_run=False):
         """Report stale reservations of this pool. Stop only an emulator proved to be the recorded run. Then apply
         the retention policy when it is on and this is no dry run, or report what it would delete."""
@@ -385,7 +436,7 @@ class Pool(Holds):
                 else:
                     self._reap_stop(name, entry)
                     self.record.recover(name, by="emulator-pool reap", revision=entry["revision"],
-                                        verified="Expired reservation, recorded holder processes ended and emulator stopped")
+                                        verified="Recorded holder processes ended and emulator stopped")
                     said = "released after confirming its emulator stopped"
             except device_record.Refused as error:
                 results.append((f"{name}: kept: {error}", False))
@@ -414,13 +465,19 @@ class Pool(Holds):
         return avd.listed(self.folder)
 
     def _reap_check(self, name, entries):
-        """Whether the recorded emulator runs, with its observed serial and identity, or why it is kept."""
+        """Whether the recorded emulator runs, with its observed serial and identity, or why it is kept.
+
+        A reservation is kept until it expires and its emulator is REAP_AFTER old, and while any process names its
+        owner. A run's own (device_record.ALONE) needs none of that once its emulator has ended too: it held the member
+        only while it ran, and its session, which may go on for days, never did (vocaro/queuekeeper#683)."""
         entry = entries[name]
         if device_record.condition(entry) != "held" or entry.get("activeRun"):
             raise device_record.Refused("its reservation is active or needs attended recovery")
         due = device_record.moment(entry.get("expectedReleaseBy"))
+        alone, early = entry.get(device_record.ALONE) is True, None
         if due is None or due > datetime.now(timezone.utc):
-            raise device_record.Refused("its expected release has not passed or cannot be read")
+            early = "its expected release has not passed or cannot be read"
+            if not alone: raise device_record.Refused(early)
         serial, port = entry.get("serial"), entry.get("port")
         if type(port) is not int or port not in avd.PORTS or serial != f"emulator-{port}":
             raise device_record.Refused("its emulator serial and port cannot be verified")
@@ -441,8 +498,9 @@ class Pool(Holds):
         born = offload_host.born_of(emulator["pid"]) \
             if offload_host.same_process(emulator, process_start(emulator["pid"])) is not False else None
         if time.time() - (born or offload_host.started(emulator["start"])) < REAP_AFTER:
-            raise device_record.Refused("its recorded emulator is less than two hours old")
-        table = offload_host.process_table(offload_host.listing(list(offload_host.ENVIRONMENTS), REAP_QUERY_SECONDS))
+            early = early or "its recorded emulator is less than two hours old"
+            if not alone: raise device_record.Refused(early)
+        table = offload_host.process_table(offload_host.listing(list(offload_host.PS_ENVIRONMENTS), REAP_QUERY_SECONDS))
         own = table.get(os.getpid(), {})
         if "PATH=" not in own.get("args", ""):
             raise device_record.Refused("the process census could not verify which processes still use it")
@@ -450,11 +508,13 @@ class Pool(Holds):
         if any(offload_host.process_state(item, identities) != "ended" for item in holders):
             raise device_record.Refused("one of its recorded holder processes is still running")
         booted = offload_host.process_state(emulator, identities) == "running"
+        if booted and early: raise device_record.Refused(f"{early}, and its emulator still runs")
+        names = (name, serial) if alone and not booted else (name, serial, owner)
         for pid, process in table.items():
             if process["uid"] != os.getuid() or pid == os.getpid() or \
                     (booted and emulator["pid"] in offload_host.lineage(table, pid)):
                 continue
-            if any(word in process["args"] for word in (name, serial, owner)):
+            if any(word in process["args"] for word in names):
                 raise device_record.Refused(f"PID {pid} still names its AVD, serial or owner")
         if not booted and not self._reap_stopped(serial, emulator):
             raise device_record.Refused("its recorded process ended but its serial or ports cannot be shown stopped")

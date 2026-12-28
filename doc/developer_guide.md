@@ -3668,8 +3668,9 @@ command starts outlives it unseen.
   grace from its end, so that what started it can end too. It must end its own commands: those still
   running after it are signaled then. `qk apple simulator-tests --voiceover` does this, since a stop that
   reached its own `simctl` and `devicectl` left VoiceOver on and the simulator booted and reserved
-  (#545). Raising the grace alone would not help, because commands started after the stop are
-  signaled too.
+  (#545). `qk android emulator-tests` and `qk android cargo` do it too, to release their emulators
+  (#683). Raising the grace alone would not help, because commands started after the stop are signaled
+  too.
 
 **The final census.** A nonzero exit, a stop or a timeout counts only after a census. At each
 sample the supervisor records the process group and session (`os.getsid`, since `ps -o sess` prints

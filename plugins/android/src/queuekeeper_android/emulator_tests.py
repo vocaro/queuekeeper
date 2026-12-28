@@ -119,9 +119,9 @@ class Run(RunBase):
         """Install both APKs on serial; (test package, runner), or None after reporting why not."""
         app, test = built
         try:
-            adb.install(serial, app)
-            adb.install(serial, test, test=True)
-            listed = adb.shell(serial, "pm", "list", "instrumentation", timeout=60)
+            adb.install(serial, app, stoppable=True)
+            adb.install(serial, test, test=True, stoppable=True)
+            listed = adb.shell(serial, "pm", "list", "instrumentation", timeout=60, stoppable=True)
         except adb.Failed as error:
             self.finish(kind, 1, f"the APKs could not be installed: {error}")
             return None
@@ -149,7 +149,8 @@ class Run(RunBase):
 
     def instrument(self, kind, serial, package, runner, *, tests=(), log, extra=None, idle=()):
         """Run the instrumentation on serial, keeping its output in log as it streams; the run
-        (instrumentation.Run) and the exit status of adb, or None when it passed its limit.
+        (instrumentation.Run) and the exit status of adb, or None when it passed its limit. A stop of this run ends it
+        and raises processes.Interrupted.
 
         While it runs, the lane's stall monitor watches log, and leaves out the CPU of the processes of idle, the
         emulator's (emulator_processes), which runs on whether or not a test does (processes.reporting)."""
@@ -159,7 +160,8 @@ class Run(RunBase):
         # A line at a time, so that each test's report reaches the file, and the monitor, as it arrives.
         with log.open("w", buffering=1) as stream, processes.reporting(log, idle), \
                 subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                 errors="replace", env=sdk.environment()) as process:
+                                 errors="replace", env=sdk.environment()) as process, \
+                adb.ended_by_stop(process, f"{kind}'s tests"):
             expired = threading.Event()
             def stop():
                 expired.set()
@@ -185,7 +187,7 @@ class Run(RunBase):
             log = self.logs / "listing.log"
             words = instrumentation.command(package, runner, arguments={**self.args.arguments, "log": "true"})
             try:
-                text = adb.run(["shell", *words], serial=serial, timeout=LISTING_TIMEOUT).stdout
+                text = adb.run(["shell", *words], serial=serial, timeout=LISTING_TIMEOUT, stoppable=True).stdout
             except adb.Failed as error:
                 self.listing_failed = True
                 self.say(f"LISTING failed: {error}")
@@ -211,7 +213,7 @@ class Run(RunBase):
         """Take an emulator, run kind's tests or its shard's share on it, and release it."""
         args = self.args
         pool = emulator_pool.Pool(args.pool, args.owner, logs=self.logs / "emulators",
-                                  said=lambda text: self.say(f"POOL {kind}: {text}"))
+                                  said=lambda text: self.say(f"POOL {kind}: {text}"), alone=True)
         try:
             lease = pool.take(args.image, args.kinds[kind], purpose=f"qk android emulator-tests {kind}",
                               keep_state=args.keep_state, boot_timeout=args.boot_timeout)
@@ -241,7 +243,8 @@ class Run(RunBase):
                                           idle=emulator_processes(lease))
             self.result(kind, run, status, log, elapsed(started))
         finally:
-            pool.release(lease, outcome=f"Tested {kind}")
+            stopped = processes.requested() is not None
+            pool.release(lease, outcome=f"Stopped while testing {kind}" if stopped else f"Tested {kind}")
 
     def record(self, kind, lease, package, runner):
         """Run each test class of the app in an instrumentation of its own with JaCoCo on, and keep each one's
@@ -264,7 +267,7 @@ class Run(RunBase):
                 remote = f"qk-{name}"
                 try:
                     cleared = adb.run(["shell", "run-as", target, "rm", "-f", remote], serial=serial,
-                                      check=False).returncode == 0
+                                      check=False, stoppable=True).returncode == 0
                 except adb.Failed:
                     cleared = False
                 part = self.logs / f"{kind}-{index:04d}.log"
@@ -281,7 +284,7 @@ class Run(RunBase):
                     continue
                 try:
                     data = adb.run(["exec-out", "run-as", target, "cat", remote], serial=serial, text=False,
-                                   timeout=120).stdout
+                                   timeout=120, stoppable=True).stdout
                 except adb.Failed as error:
                     self.say(f"RECORD {test}: its coverage could not be read: {error}")
                     continue
@@ -442,7 +445,7 @@ def main(argv, project=None):
     rounds = [list(shards.parts(profiles, repeat=repeat + 1 if args.repeat > 1 else None,
                                 shard_count=args.shards if args.shards > 1 else None))
               for repeat in range(args.repeat)]
-    with ThreadPoolExecutor(max_workers=1) as builder:
+    with adb.stops_carried_out(), ThreadPoolExecutor(max_workers=1) as builder:
         run = Run(args, root)
         # Every round's parts, so that a series stopped early leaves those it did not reach unfinished.
         run.begin([label for parts in rounds for _, label, _ in parts],
