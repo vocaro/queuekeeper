@@ -32,9 +32,9 @@ SHA = re.compile(r"[0-9a-f]{64}")
 # What a killed setup can leave running (Baselines.setup_program), and how long each signal gets to end it, in seconds.
 GUEST_SERVICES = "/System/Library/Frameworks/Virtualization.framework/"
 # A person works through Setup Assistant in this boot, so it has no shorter limit for each step.
-ATTENDED_LIMIT = 7200
+ATTENDED_LIMIT = 3600
 ATTENDED_WARNING = ("this boot holds the whole Mac, and nothing else starts there, until you shut the candidate down, "
-                    f"for up to {ATTENDED_LIMIT // 3600} hours")
+                    f"for up to {ATTENDED_LIMIT // 60} minutes")
 FIRST_BOOT_PROGRAM = re.compile(r"/qk-first-boot-[^/]+/first-boot$")
 LEFTOVER_WAIT = 15
 RESTORE_READER = '''import Foundation
@@ -1370,7 +1370,7 @@ with left, right:
             except processes.Unconfirmed as error:
                 raise GuestStopUncertain("attended guest may still be running; reservation retained") from error
             except processes.TimedOut as error:
-                raise ValueError(f"attended setup reached its limit of {ATTENDED_LIMIT // 3600} hours while it waited for "
+                raise ValueError(f"attended setup reached its limit of {ATTENDED_LIMIT // 60} minutes while it waited for "
                                  "a person to finish in the guest and shut it down; the VM is stopped") from error
             except processes.Interrupted as error:
                 raise ValueError("attended setup ended without successful shutdown") from error

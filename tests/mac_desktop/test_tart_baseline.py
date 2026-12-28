@@ -533,7 +533,7 @@ class Baseline(PrivateMac):
         self.assertIn("socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)", argv[3])
         self.assertNotIn("--net-softnet", argv)
         self.assertNotIn("--no-graphics", argv)
-        self.assertEqual(boot.call_args.kwargs["timeout"], 7200)
+        self.assertEqual(boot.call_args.kwargs["timeout"], 3600)
 
     def provisioned_fixture(self):
         image = self.home / "approved.ipsw"
@@ -1281,8 +1281,8 @@ class Baseline(PrivateMac):
         candidate, _ = self.bootstrap_fixture()
         plan = self.plan(template=candidate, bootstrap=True)
         self.assertIn("holds the whole Mac", plan["reason"])
-        self.assertIn("up to 2 hours", plan["reason"])
-        for outcome, words in ((baseline.processes.TimedOut("fixture"), "limit of 2 hours while it waited for a person"),
+        self.assertIn("up to 60 minutes", plan["reason"])
+        for outcome, words in ((baseline.processes.TimedOut("fixture"), "limit of 60 minutes while it waited for a person"),
                                (baseline.processes.Interrupted(2, "fixture"), "without successful shutdown")):
             with self.subTest(words=words), patch.object(self.baselines, "operator_console", return_value=True), \
                     patch.object(baseline.processes, "run", side_effect=outcome), \
