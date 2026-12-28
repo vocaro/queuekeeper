@@ -5057,15 +5057,7 @@ interpreter and the failing module so the owner can make that module available t
 interpreter. These checks install no packages. As with verification commands, declare only
 imports suitable for read-only host checks.
 
-The standalone `--import MODULE` option of `qk remote setup` is deprecated. It still checks
-imports with the receiving Mac's login-shell `python3` and prints a migration warning.
-For example, replace:
-
-```sh
-qk remote setup --check --import json --import xml.etree --host NAME
-```
-
-with the following toolchain in `queuekeeper.json`:
+For example, declare this toolchain in `queuekeeper.json`:
 
 ```json
 {

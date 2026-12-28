@@ -298,8 +298,9 @@ def dropped_since(root, tag, present, names):
     released = set() if workspace is None else module_inventory.modules(tree.python(), json.loads(workspace))
     if listed is not None:
         held = json.loads(listed)
-        released |= set(held["modules"]) | set(held["forwarded"])
-    return sorted(released - present - set(names["modules"]) - set(names["forwarded"]))
+        # Up to 2.0.0 the inventory also held old names that led to moved modules.
+        released |= set(held["modules"]) | set(held.get("forwarded", {}))
+    return sorted(released - present - set(names["modules"]))
 
 
 def rewrite(root, references, version):
@@ -351,9 +352,9 @@ def bump(root, version, out=sys.stdout):
     if wanted <= parse(old):
         raise Refused(f"{version} is not greater than the current version {old}")
     present, names = inventory(WorkingTree(root))
-    gone = module_inventory.differences(present, names["modules"], names["forwarded"])
+    gone = module_inventory.differences(present, names["modules"])
     if gone:
-        raise Refused(f"{module_inventory.NAMES} holds names the tree does not; no release drops one:\n"
+        raise Refused(f"{module_inventory.NAMES} holds names the tree does not:\n"
                       + "\n".join(f"  {line}" for line in gone))
     added = module_inventory.unlisted(present, names)
     previous = previous_tag(root, "HEAD")
@@ -380,8 +381,8 @@ def bump(root, version, out=sys.stdout):
         print(f"Listed {len(added)} new module names in {module_inventory.NAMES}, which releases them:", file=out)
         for name in added: print(f"  {name}", file=out)
     if dropped:
-        print(f"Released in {previous}, and now gone with no forwarder or entry in the inventory. Before landing, restore "
-              f"each with a forwarder, or see that {CHANGELOG} says what to use instead ({module_inventory.GUIDE}):",
+        print(f"Released in {previous}, and now gone. Before landing, see that "
+              f"{CHANGELOG} says of each what to use instead ({module_inventory.GUIDE}):",
               file=out)
         for name in dropped: print(f"  {name}", file=out)
     print(f"Land it through the queue, then run `python3 tools/release.py publish {version}`:\n\n  {LAND}", file=out)
@@ -653,7 +654,7 @@ def check(root, out=sys.stdout):
     for reference in found: print(reference, file=out)
     tree = WorkingTree(root)
     present, names = inventory(tree)
-    problems += module_inventory.differences(present, names["modules"], names["forwarded"])
+    problems += module_inventory.differences(present, names["modules"])
     for name in module_inventory.unlisted(present, names):
         print(f"not yet in {module_inventory.NAMES}: {name} (bump lists it)", file=out)
     for problem in problems: print(f"problem: {problem}", file=out)

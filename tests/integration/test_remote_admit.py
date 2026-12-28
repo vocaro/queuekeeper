@@ -280,10 +280,10 @@ class RemoteAdmitTests(RemoteCase):
     def ran_in(self):
         return Path(self.ran.read_text().splitlines()[-1])
 
-    def test_admit_verify_sends_a_command_to_the_farm_mac_to_run_in_the_matching_directory(self):
+    def test_admit_sends_a_command_to_the_farm_mac_to_run_in_the_matching_directory(self):
         probe = self.probe()
         (self.project / "pkg/new.txt").write_text("uncommitted\n")
-        status, output, error = self.admit_in(self.project / "pkg", "--verify", "--", *probe)
+        status, output, error = self.admit_in(self.project / "pkg", "--", *probe)
         self.assertEqual(status, 0, output + error)
         self.assertEqual(self.ran_in(), (self.checkout(0) / "pkg").resolve())
         receipt = json.loads((self.project / ".build/queuekeeper/remote/admit/source.json").read_text())
@@ -292,13 +292,13 @@ class RemoteAdmitTests(RemoteCase):
                          (offload_host.mac_name(), str((self.checkout(0) / "pkg").resolve())))
         self.assertFalse((self.project / ".build/queuekeeper/admit").exists())
         # From the checkout's root it runs in the root there.
-        status, output, error = self.admit_in(self.project, "--verify", "--", *probe)
+        status, output, error = self.admit_in(self.project, "--", *probe)
         self.assertEqual(status, 0, output + error)
         self.assertEqual(self.ran_in(), self.checkout(0).resolve())
         # Another Mac that exclusive work holds has no spare capacity by its reading, so this Mac takes the
         # command at once, as it takes a lane.
         with self.busy_farm_mac():
-            status, output, error = self.admit_in(self.project / "pkg", "--verify", "--", *probe)
+            status, output, error = self.admit_in(self.project / "pkg", "--", *probe)
         self.assertEqual(status, 0, output + error)
         self.assertEqual(self.ran_in(), (self.project / "pkg").resolve())
         receipt = json.loads((self.project / ".build/queuekeeper/admit/source.json").read_text())
@@ -310,7 +310,7 @@ class RemoteAdmitTests(RemoteCase):
         # decision, 2026-11-17), here with more headroom than this Mac, which is over its own by further.
         shutil.rmtree(self.project / ".build/queuekeeper/admit")
         with patch.dict(os.environ, {"FAKE_BUSY_LIMIT": "0", "HEAVY_BUSY_LIMIT": "-1000"}):
-            status, output, error = self.admit_in(self.project / "pkg", "--verify", "--", *probe)
+            status, output, error = self.admit_in(self.project / "pkg", "--", *probe)
         self.assertEqual(status, 0, output + error)
         self.assertIn("remote: sending", error)
         self.assertEqual(json.loads((self.project / ".build/queuekeeper/remote/admit/source.json").read_text())["ranOn"],
@@ -380,12 +380,12 @@ class RemoteAdmitTests(RemoteCase):
         receipt = json.loads((build / "remote/admit/source.json").read_text())
         self.assertEqual(receipt["ranOn"], "fake")
 
-    def test_admit_verify_sends_a_command_whose_paths_hold_a_uuid_to_the_farm_mac(self):
+    def test_admit_sends_a_command_whose_paths_hold_a_uuid_to_the_farm_mac(self):
         # A session's scratchpad path holds its UUID (#116), which names no simulator, nor does one in another word.
         probe = self.probe()
         # Nor does one in a file path argument, as a word of its own outside simctl, or after another option (#142).
         scratchpad = f"/private/tmp/claude-501/-Users-owner-project/{DUO.lower()}/scratchpad/venv/bin/python"
-        status, output, error = self.admit_in(self.project, "--verify", "--", *probe, f"--run={DUO}-1",
+        status, output, error = self.admit_in(self.project, "--", *probe, f"--run={DUO}-1",
                                               f"{DUO}.xcresult", "--session", DUO, f"--build-id={DUO}")
         self.assertEqual(status, 0, output + error)
         self.assertEqual(self.ran_in(), self.checkout(0).resolve())
@@ -398,7 +398,7 @@ class RemoteAdmitTests(RemoteCase):
         self.assertIn(f"queuekeeper: running the command on this Mac: it names {scratchpad}, a path outside the checkout", error)
         self.assertNotIn("simulator", error)
 
-    def test_admit_verify_keeps_here_what_the_farm_mac_could_not_run_as_it_runs_here(self):
+    def test_admit_keeps_here_what_the_farm_mac_could_not_run_as_it_runs_here(self):
         probe = self.probe()
         (self.project / ".build/scratch").mkdir(parents=True)
         outside = Path(self.temp.name) / "elsewhere"
@@ -413,10 +413,9 @@ class RemoteAdmitTests(RemoteCase):
                  # A hardware UDID that no entry of this Mac's record holds, as #57 refuses it without --device.
                  (self.project, [f"platform=iOS,id={PHONE}"], f"it names the hardware UDID {PHONE}"),
                  (self.project, [], "fake cannot be reached")]
-        # Plain qk admit, which offers the command to another Mac first, and --verify, its synonym, alike.
-        for (directory, words, said), options in zip(cases, [["--verify"], *[[]] * (len(cases) - 1)]):
+        for directory, words, said in cases:
             with self.subTest(said), patch.dict(os.environ, {"FAKE_UNREACHABLE": "1"} if "reached" in said else {}):
-                status, output, error = self.admit_in(directory, *options, "--", *probe, *words)
+                status, output, error = self.admit_in(directory, "--", *probe, *words)
                 self.assertEqual(status, 0, output + error)
                 self.assertEqual(self.ran_in(), directory.resolve())
                 self.assertIn(f"queuekeeper: running the command on this Mac: {said}", error)
@@ -424,20 +423,18 @@ class RemoteAdmitTests(RemoteCase):
                 self.assertEqual(receipt["ranOn"], "this Mac")
                 self.assertIn(said, receipt["hereBecause"])
         self.assertFalse((self.home / remote.ROOT / "checkouts").exists())
-        # Nested in an admission, it runs inside it, here, with --verify or without.
-        for options in (["--verify"], []):
-            with self.subTest(nested=options):
-                inner = [sys.executable, str(self.toolkit / "bin/qk"), "admit", *options, "--", *probe]
-                status, output, error = self.admit_in(self.project, "--here", "--", "/bin/sh", "-c",
-                                                      f"exec {shlex.join(inner)} 2>/dev/null")
-                self.assertEqual(status, 0, output + error)
-                self.assertEqual(self.ran_in(), self.project.resolve())
-                self.assertFalse((self.home / remote.ROOT / "checkouts").exists())
+        # Nested in an admission, it runs inside it, here.
+        inner = [sys.executable, str(self.toolkit / "bin/qk"), "admit", "--", *probe]
+        status, output, error = self.admit_in(self.project, "--here", "--", "/bin/sh", "-c",
+                                              f"exec {shlex.join(inner)} 2>/dev/null")
+        self.assertEqual(status, 0, output + error)
+        self.assertEqual(self.ran_in(), self.project.resolve())
+        self.assertFalse((self.home / remote.ROOT / "checkouts").exists())
         # A misconfigured Mac stops it, and nothing runs here.
         shutil.rmtree(self.project / ".build/queuekeeper/admit")
         self.ran.unlink()
         with patch.dict(os.environ, {"FAKE_DENIED": "1"}):
-            status, output, error = self.admit_in(self.project, "--verify", "--", *probe)
+            status, output, error = self.admit_in(self.project, "--", *probe)
         self.assertEqual(status, remote.MISCONFIGURED, output + error)
         self.assertFalse(self.ran.exists())
         self.assertIn("then `qk admit --here`", error)
@@ -549,7 +546,7 @@ class RemoteAdmitTests(RemoteCase):
         self.assertIn("no verdict: fake lacks `quarto`", error)
 
     def test_plain_admit_goes_to_the_farm_mac_first_and_here_keeps_it_on_this_mac(self):
-        # The owner's decision, 2026-11-07: qk admit without --verify is offered as a lane is, another Mac first.
+        # The owner's decision, 2026-11-07: qk admit is offered as a lane is, another Mac first.
         probe = self.probe()
         status, output, error = self.admit_in(self.project, "--", *probe)
         self.assertEqual(status, 0, output + error)
@@ -579,9 +576,6 @@ class RemoteAdmitTests(RemoteCase):
         receipt = json.loads((self.project / ".build/queuekeeper/admit/source.json").read_text())
         self.assertTrue(receipt["hereBecause"].startswith("exclusive work holds fake: "), receipt)
         self.assertNotIn("build products", error)
-        # --here and --verify contradict each other.
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(StringIO()):
-            self.admit_in(self.project, "--here", "--verify", "--", *probe)
 
     def test_admit_keeps_here_a_command_that_names_a_path_of_this_macs_alone(self):
         probe = self.probe()

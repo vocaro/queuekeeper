@@ -6810,7 +6810,7 @@ def main(plan):
         unpinned = any("error" in pin for pin in pins.values())
         steps = [("provision", provision, checkout / ".build/queuekeeper/provision/run.log",
                   checkout)] if plan.get("provision") and not unpinned else []
-        # `qk admit --verify` runs its command in the checkout's directory that matches the sender's.
+        # `qk admit` runs its command in the checkout's directory that matches the sender's.
         steps.append(("work", [*qk, *plan["work"]], checkout / plan["log"] if plan.get("log") else None,
                       checkout / plan["subdirectory"] if plan.get("subdirectory") else checkout))
         # The lane's wait record (lane_wait) is shared by provision and work.

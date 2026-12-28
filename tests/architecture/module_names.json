@@ -28,7 +28,6 @@
     "queuekeeper.failure_trace",
     "queuekeeper.farm",
     "queuekeeper.farm_restart",
-    "queuekeeper.forwarding",
     "queuekeeper.function_map",
     "queuekeeper.function_recorder",
     "queuekeeper.gate_reuse",
@@ -254,32 +253,5 @@
     "queuekeeper_unity.settings",
     "queuekeeper_unity.unity_cli",
     "queuekeeper_watch"
-  ],
-  "forwarded": {
-    "queuekeeper_apple.leases": {
-      "to": "queuekeeper_mobile.leases",
-      "moved": "2026-11-18",
-      "until": "2027-02-18"
-    },
-    "queuekeeper_apple.reach": {
-      "to": "queuekeeper_mobile.reach",
-      "moved": "2026-11-18",
-      "until": "2027-02-18"
-    },
-    "queuekeeper_dashboard.repository": {
-      "to": "queuekeeper_sections.repository",
-      "moved": "2026-12-26",
-      "until": "2027-03-26"
-    },
-    "queuekeeper_dashboard.registry": {
-      "to": "queuekeeper_sections.registry",
-      "moved": "2026-12-26",
-      "until": "2027-03-26"
-    },
-    "queuekeeper_dashboard.now": {
-      "to": "queuekeeper_sections.now",
-      "moved": "2026-12-26",
-      "until": "2027-03-26"
-    }
-  }
+  ]
 }

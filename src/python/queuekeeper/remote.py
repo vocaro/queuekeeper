@@ -3744,14 +3744,14 @@ def main(root, config, args):
     if args.operation == "setup":
         named = getattr(args, "toolchain", None)
         revision = getattr(args, "rev", None)
-        declared = config.get("toolchains") and not (args.formulae or args.imports)
+        declared = config.get("toolchains") and not args.formulae
         json_output = getattr(args, "json", False)
         approved = getattr(args, "allow_shared_changes", False)
         if approved and (args.check or not named):
             raise ValueError(f"{toolchain_safety.APPROVE} goes with an install of declared toolchains: name them with --toolchain")
         if getattr(args, "plan", False):
-            if args.check or args.formulae or args.imports:
-                raise ValueError("--plan only reviews declared toolchains; omit --check, formulae and --import")
+            if args.check or args.formulae:
+                raise ValueError("--plan only reviews declared toolchains; omit --check and formulae")
             if approved: raise ValueError(f"{toolchain_safety.APPROVE} goes with an install; --plan says whether it is needed")
             return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
         if here and not args.check:
@@ -3759,15 +3759,15 @@ def main(root, config, args):
                              "or --plan, which shows the steps to run yourself")
         if here and not (named or revision or declared or json_output):
             raise ValueError(f"--host {args.host} checks declared toolchains only: declare them in queuekeeper.json, and "
-                             "omit formulae and --import")
+                             "omit formulae")
         if named or revision or declared or json_output:
-            if args.formulae or args.imports:
-                raise ValueError("Declared toolchain setup cannot be combined with formulae or --import")
+            if args.formulae:
+                raise ValueError("Declared toolchain setup cannot be combined with formulae")
             if args.check:
                 return check_declared_toolchains(root, host, named, revision, json_output=json_output)
             from . import toolchain_install
             return toolchain_install.install(root, host, named, revision, json_output=json_output, approved=approved)
-        return setup(host, args.formulae, args.imports or [], args.check, root=root)
+        return setup(host, args.formulae, args.check, root=root)
     asked = plugins.asked(args)
     if args.operation in ("run", "admit") and asked.devices:
         # Devices the owner declared go to a Mac that reaches them by a declared way: the one asked for, when it does,
@@ -4182,7 +4182,7 @@ def report_formula_versions(host, formulae, there):
             print(f"setup: warning: {formula} versions differ (this Mac {local}, {mac} {distant})", file=sys.stderr)
 
 
-def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
+def verify_script(formulae, siblings=(), checks=(), versioned=()):
     """One `ok` or `MISSING` line for each thing the gates need, read by a fresh login shell, as
     `qk remote` reads another Mac; exit 1 when anything is missing. checks are plugin probes whose
     output the caller checks. siblings are (name, clone) for each folder beside the project that its
@@ -4209,9 +4209,6 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
         else:
             probe = f"{formula_info(formula)} | {installed}"
         lines.append(f'if {probe}; then {found}; else echo "MISSING {formula}"; fail=1; fi')
-    for module in modules:
-        lines.append(f'if python3 -c "import {module}" >/dev/null 2>&1; then echo "ok      import {module}"; '
-                     f'else echo "MISSING import {module} in python3"; fail=1; fi')
     lines.append('checkout_root=${QUEUEKEEPER_CHECKOUTS_DIR:-"$HOME/Development"}')
     lines.append('case "$checkout_root" in /*) ;; *) echo "MISSING: QUEUEKEEPER_CHECKOUTS_DIR must be absolute"; exit 1 ;; esac')
     for name, clone, *origin in siblings:
@@ -4284,7 +4281,7 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
     return 0 if ready else 1
 
 
-def setup(host, named, modules, check, root=None):
+def setup(host, named, check, root=None):
     """Install what the gates use on another Mac, then check it as `qk remote` will see it.
     With check, also report installed versions of named formulae on both Macs and warn on differences.
     With root, it also checks that
@@ -4293,12 +4290,6 @@ def setup(host, named, modules, check, root=None):
     leaves to the owner (vocaro/queuekeeper#117)."""
     for name in named:
         if not FORMULA.match(name): raise ValueError(f"Not a Homebrew formula name: {name}")
-    for name in modules:
-        if not toolchains.MODULE.fullmatch(name): raise ValueError(f"Not a Python module name: {name}")
-    if modules:
-        print("queuekeeper: --import is deprecated; declare a toolchain verify with python and imports "
-              "and use qk remote setup --check --toolchain LABEL. See Declared toolchains in the user guide.",
-              file=sys.stderr)
     wanted = list(dict.fromkeys([*formulae(), *named]))
     if not check:
         # Line by line through this process, so a long brew install shows as it goes.
@@ -4315,7 +4306,7 @@ def setup(host, named, modules, check, root=None):
     siblings = [(name, sibling_clone(root, name), sibling_origin(root, name))
                 for name in sibling_folders(root)] if root else []
     versioned = tuple(dict.fromkeys(named)) if check else ()
-    script = verify_script(wanted, modules, siblings=siblings, checks=[probe for _, probe, _ in checks],
+    script = verify_script(wanted, siblings=siblings, checks=[probe for _, probe, _ in checks],
                            versioned=versioned)
     result = ssh(host, script, capture_output=True, text=True)
     status = 0 if result.returncode == 0 else 1

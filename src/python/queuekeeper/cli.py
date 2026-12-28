@@ -1475,9 +1475,6 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
     # Mac's, which the session holds within the owner's window. qk remote admit sends it there.
     work = plugins.asked(args)
     second = work.foreground and plugins.FOREGROUND.foreground_mac()
-    if work.foreground and args.verify:
-        raise ValueError("--verify never sends foreground work: send it to another Mac with "
-                         f"{shlex.join(['qk', 'remote', 'admit', *plugins.forwarded(args)])} -- COMMAND")
     if work.foreground and not second: plugins.FOREGROUND.require_foreground()
     # Nested work runs inside the admission it inherits, here.
     inherited = bool(os.environ.get(resources.TOKEN))
@@ -2239,8 +2236,7 @@ def command_parser(plugged):
     admission.add_argument("--label", action="append", metavar="NAME",
                          help="require a label on the Mac that runs the command, such as a toolchain "
                          "declared in queuekeeper.json, whose tools are checked first; repeat for each required label")
-    placed = admission.add_mutually_exclusive_group()
-    placed.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
+    admission.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
         "another Mac: for a command whose products this session uses here afterwards, such as build output, derived "
         "data, files Git ignores or an app it then launches. It waits for this Mac alone; "
         "\"Keeping work on this Mac\" in the user guide says when to use it and what to do instead. "
@@ -2251,9 +2247,6 @@ def command_parser(plugged):
         "device, it is nested in an admission or a self lane's part, or no other Mac has spare capacity and more "
         f"headroom, or can be reached. What it changed there in files Git does not ignore is applied here; exit {remote.UNAPPLIED} "
         "says it could not be, and names the patch kept")
-    # The default since the owner's decision of 2026-11-07, still accepted from callers that pass it.
-    placed.add_argument("--verify", action="store_true", help="what qk admit does without --here: place the "
-        "command among this Mac and the farm's")
     admission.add_argument("--if-free", action="store_true", help=f"run only if heavy-work admission admits the "
         f"command within {FREE_WAIT}s, on another Mac or here; otherwise exit {BUSY} without running it")
     admission.add_argument("--timeout", type=float, default=5400, help="seconds to wait for admission (default 5400)")
@@ -2303,8 +2296,6 @@ def command_parser(plugged):
         f"every project's gates use ({', '.join(remote.formulae())}) and the formulae named, then check them as "
         "qk remote sees another Mac; Homebrew itself the owner installs")
     remote_setup.add_argument("formulae", nargs="*", metavar="formula", help="a further Homebrew formula to install")
-    remote_setup.add_argument("--import", dest="imports", action="append", metavar="MODULE",
-                              help="deprecated: use a declared toolchain verify with python and imports instead (repeatable)")
     remote_setup.add_argument("--check", action="store_true", help="only check, including a comparison of installed "
                               "versions of named formulae on both Macs")
     remote_setup.add_argument("--plan", action="store_true", help="review the committed toolchain installation plan without running it")

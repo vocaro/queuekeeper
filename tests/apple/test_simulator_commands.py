@@ -11,7 +11,7 @@ from test_support.devices import DUO
 
 
 class SimulatorPositionTests(unittest.TestCase):
-    """admit --verify keeps a command here for a UUID only where a simulator goes (#142)."""
+    """admit keeps a command here for a UUID only where a simulator goes (#142)."""
 
     def test_a_uuid_in_a_simulator_position_names_a_simulator(self):
         for command in [["xcodebuild", "-destination", f"id={DUO.lower()}"],

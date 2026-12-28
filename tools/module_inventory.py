@@ -26,19 +26,17 @@ def modules(paths, workspace):
     return found
 
 
-def differences(present, listed, forwarded):
+def differences(present, listed):
     """Each listed name the tree no longer has, as a line that says what to do. A module not yet listed is no
     failure: entries gated together often each add one, and a check that every module is listed would fail each
     batch that holds two of them, blaming entries that broke nothing."""
-    found = [f"{name} is gone with no forwarder: leave one at its old name and list it under forwarded ({GUIDE})"
-             for name in sorted((set(listed) | set(forwarded)) - present)]
-    found.extend(f"{name} is listed both as a module and as forwarded" for name in sorted(set(listed) & set(forwarded)))
-    return found
+    return [f"{name} is gone: once no project uses it, take it out of {NAMES} in the same change ({GUIDE})"
+            for name in sorted(set(listed) - present)]
 
 
 def unlisted(present, names):
     """The modules the parsed inventory does not hold yet."""
-    return sorted(present - set(names["modules"]) - set(names["forwarded"]))
+    return sorted(present - set(names["modules"]))
 
 
 def listing(names, added):
