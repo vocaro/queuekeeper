@@ -304,7 +304,7 @@ JOURNAL_KEPT = 7 * 24 * 60 * 60
 # Seconds the end of a run waits on a connection that takes no bytes, and then for the dispatcher's `received`.
 # The journal holds what they did not carry, for a later connection, so neither wait need cover a slow Mac.
 JOURNAL_STALL_SECONDS, RECEIVED_SECONDS = 30, 10
-# Seconds a run stopped at its unattended bound has between SIGTERM and SIGKILL: queuekeeper's own stop of a foreground
+# Seconds a run stopped with nobody attending has between SIGTERM and SIGKILL: queuekeeper's own stop of a foreground
 # run takes up to about 190 s of LINGER and FOREGROUND_KILL_AFTER (processes.py), and nobody is left to close it.
 OVERRUN_KILL_SECONDS = 300
 # The longest watch goes without looking at the clock for the dispatcher's silence.
@@ -6555,8 +6555,8 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
         if launches is not None and forwarded is None and time.monotonic() - sampled >= LAUNCH_SAMPLE_SECONDS:
             launches.begin_sample()
             sampled = time.monotonic()
-        # An attended stop has its dispatcher's wait after it; one that bounds a run nobody attends has only this.
-        if _overran.is_set() and forwarded is not None and not killed \
+        # A stop whose dispatcher stayed connected has that dispatcher's wait after it; any other has only this.
+        if (_overran.is_set() or _detached_at is not None) and forwarded is not None and not killed \
                 and time.monotonic() - forwarded > OVERRUN_KILL_SECONDS:
             say(f"the run did not stop in {OVERRUN_KILL_SECONDS} s; sending SIGKILL")
             try: os.killpg(child.pid, signal.SIGKILL)

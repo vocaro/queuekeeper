@@ -3353,8 +3353,15 @@ work another Mac sent run none. A second run of a lane from the same checkout ke
   the other Mac stops the run after `HEARTBEAT_SILENCE` (180 s), longer than ssh's two-minute
   bound.
 - **A dispatcher that died** looks like sleep from the other side, so this Mac decides: each
-  dispatch records itself under `dispatchers/` (`remote.dispatch_records`), and the next dispatch
-  or worker start sends `stop` for any whose dispatcher is proven gone. A live one is left alone.
+  dispatch records itself under `dispatchers/` (`remote.dispatch_records`). Before it says `attached`,
+  it also starts a watcher (`remote.watch_dispatcher`), which launchd adopts at once, so that a stop of
+  everything below a task's shell misses it. The watcher reads a pipe that only the dispatcher can
+  write to. A byte there says that the dispatcher settled the run, and the watcher ends. The pipe's end
+  without one proves that the dispatcher died, and the watcher sends `stop` until the other Mac answers,
+  the record goes or the run's unattended bound has passed. When the watcher has died too, the next
+  dispatch or worker start sends `stop` for any record whose dispatcher is proven gone. A live one is left
+  alone. A watcher that outlives the app that started its session may be refused the local network
+  (`remote.responsible_for`), and then the next dispatch is what stops the run.
 - **A withdrawal** (`qk admissions withdraw DISPATCH-ID`) leaves a question file in the run's journal or
   control directory (`offload_host.withdraw_journal`), which the run's warden thread answers. Whichever of
   the two removes the file has decided it. Until the run's first command, provision included, `offload_host.Start`
@@ -3366,7 +3373,8 @@ work another Mac sent run none. A second run of a lane from the same checkout ke
   command waits with, or the run itself where it waits for the screen. Between two commands the question
   waits. A run whose journal lock is free has ended, and the asker looks for that at each turn of its wait.
 - **Nobody attending**: past the lane's timeouts plus 95 minutes for a checkout and admission, the
-  other Mac stops what is left of a detached run, and SIGKILLs it five minutes later. A run that
+  other Mac stops what is left of a detached run. It SIGKILLs a run five minutes after any stop that
+  came once its connection had ended. A run that
   returns nothing within that bound of this Mac waking is unmeasured.
 
 ssh's keepalive (`ServerAliveInterval` 30 s, four misses) closes a silent connection after about

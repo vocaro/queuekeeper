@@ -2209,14 +2209,84 @@ def dispatcher_dead(pid, start, born=None):
     except (OSError, OverflowError, ValueError, subprocess.SubprocessError): return False
 
 
+def ask_stop(record, source):
+    """Have the Mac a dispatch record names stop that run, by its own journal alone, and return whether it answered:
+    `stopping`, `ended` or `gone` (offload_host.stop_journal), or None when it could not be asked. source is
+    offload_host.py's part for a reattach (plan_program)."""
+    request = json.dumps({"reattach": {"root": ROOT, "id": record["journal"], "stop": True,
+                                       "controlOnly": bool(record.get("controlOnly"))}})
+    try:
+        done = ssh(record["host"], host_command(source, request), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=STOP_DEAD_WAIT)
+        state = final_object(done).get("stop") if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        state = None
+    return state if state in ("stopping", "ended", "gone") else None
+
+
+def watch_dispatcher(path, seconds):
+    """Start a process that stops the run of the dispatch record at path if this process dies before it settles the
+    run (stop_when_dead), and return the descriptor release_watch takes, or None when it could not start.
+
+    A task's stop ends every process descended from its shell within 1.5 s, ssh with the first signal, so this process
+    may have no time to connect again and say the stop (vocaro/queuekeeper#723). The shell here exits at once, which
+    leaves the watcher to launchd: a descendant of nothing that is stopped, in a session of its own, in no checkout,
+    holding none of the caller's output. It reads a pipe that this process alone can write to and closes only in
+    release_watch, so the pipe's end proves that this process died, however it did. While this Mac or this process
+    only sleeps, the pipe stays open."""
+    reader, writer = os.pipe()
+    program = ("import sys; from queuekeeper import remote; "
+               "remote.stop_when_dead(sys.argv[1], int(sys.argv[2]), float(sys.argv[3]))")
+    try:
+        subprocess.run(["/bin/sh", "-c", '"$@" &', "sh", sys.executable, "-c", program, str(path), str(reader),
+                        str(seconds)], cwd="/", pass_fds=(reader,), start_new_session=True, check=True,
+                       env={**environment(), "PYTHONPATH": os.pathsep.join(entry for entry in sys.path if entry)},
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return writer
+    except (OSError, subprocess.SubprocessError) as error:
+        os.close(writer)
+        print(f"remote: nothing watches this dispatch, so a crash of it would not stop its run early: {error}",
+              file=sys.stderr, flush=True)
+        return None
+    finally:
+        os.close(reader)
+
+
+def release_watch(writer):
+    """End the watcher of a dispatch that this process has settled, before it does anything."""
+    with contextlib.suppress(OSError): os.write(writer, b".")
+    os.close(writer)
+
+
+def stop_when_dead(path, reader, seconds):
+    """The watcher watch_dispatcher starts. It waits for its dispatcher to release it or die, and in the second case
+    stops the dispatch's run, trying again for at most seconds, after which the other Mac's own bound has ended a run
+    that nobody attends. It ends sooner once the record has gone, which a later dispatch may have settled first."""
+    # Read now: the checkout this runs from may be gone by then.
+    path, source = Path(path), Path(offload_host.__file__).read_text()
+    if os.read(reader, 1): return
+    limit, pause = time.monotonic() + seconds, 0.2
+    while time.monotonic() < limit:
+        try: record = json.loads(path.read_text())
+        except FileNotFoundError: return
+        except (OSError, ValueError): record = None
+        if record is not None and ask_stop(record, plan_program(source)):
+            with contextlib.suppress(OSError): path.unlink()
+            return
+        time.sleep(pause)
+        pause = min(2 * pause, REATTACH_PAUSE)
+
+
 # How often stop_dead_dispatches says again that it could not stop one earlier dispatch's run.
 UNSTOPPED_TELL_EVERY = 24 * 3600
 
 
 def stop_dead_dispatches():
     """Stop each run on another Mac whose dispatcher on this Mac is proven dead, by its own journal alone, so that
-    the run leaves admission and frees its checkout the usual way. Only a record another Mac has answered for is
-    removed: one it could not be asked about stays for a later dispatch or worker, and says nothing was stopped."""
+    the run leaves admission and frees its checkout the usual way. A dispatch's own watcher does so first
+    (watch_dispatcher); this is for a run whose watcher ended too, as with a restart of this Mac. Only a record
+    another Mac has answered for is removed: one it could not be asked about stays for a later dispatch or worker,
+    and says nothing was stopped."""
     try: paths = sorted(dispatch_records().glob("*.json"))
     except OSError: return
     source = None
@@ -2228,15 +2298,8 @@ def stop_dead_dispatches():
             continue
         if not dispatcher_dead(pid, start, record.get("born")): continue
         source = source or plan_program(Path(offload_host.__file__).read_text())
-        request = json.dumps({"reattach": {"root": ROOT, "id": journal, "stop": True,
-                                             "controlOnly": bool(record.get("controlOnly"))}})
-        try:
-            done = ssh(host, host_command(source, request), stdin=subprocess.DEVNULL,
-                       capture_output=True, text=True, timeout=STOP_DEAD_WAIT)
-            state = final_object(done).get("stop") if done.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError):
-            state = None
-        if state not in ("stopping", "ended", "gone"):
+        state = ask_stop(record, source)
+        if state is None:
             # Housekeeping for an earlier dispatch, which every worker and dispatch tries again: said at most once a
             # day for each, with its age, so that it never reads as trouble with the run under way
             # (vocaro/queuekeeper#402).
@@ -3288,7 +3351,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             raise Busy("the admission wait expired before sending the lane")
         plan["admissionOfferSeconds"] = left
     command = [*SSH, *moved(host), host, login(host_command(source, json.dumps(plan), announce=True))]
-    stopping = None
+    stopping, watcher = None, None
     record = remember_dispatch(journal, host, decline, withdraw_offer, control_only) \
         if detached is not None or control_only else None
     if withdraw_offer and record is not None and sender_place is not None:
@@ -3326,6 +3389,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         def carry(channel, begun=None):
             """Take what channel brings, until its end, saying a stop to another Mac when one comes. begun is called
             before any of it is read. The connection ends and its pipes close however this returns."""
+            nonlocal watcher
             lines, told = queue.Queue(), False
             def relay():
                 try:
@@ -3352,7 +3416,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                         continue
                     if line is None: break
                     kind = frames.take(line)
-                    if kind == b"J ": tell(channel, b"attached")
+                    if kind == b"J ":
+                        # Before `attached`, which lets the run outlive this process.
+                        if watcher is None and record is not None: watcher = watch_dispatcher(record, detached)
+                        tell(channel, b"attached")
                     if kind in (b"J ", b"C "):
                         if not frames.said_withdraw and record is not None and withdrawable:
                             frames.said_withdraw = True
@@ -3422,6 +3489,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             result = {"exitStatus": BUSY, "withdrawn": journal, "withdrawalReceipt": answer, "stopped": False}
             with dispatch_coordination():
                 with contextlib.suppress(OSError): record.unlink()
+    # A stop that never reached the other Mac is left to the watcher, which goes on once this process has ended. A run
+    # that was lost without one keeps its journal for whoever looks for it.
+    if watcher is not None and (result is not None or stopping is None): release_watch(watcher)
     if result is None and not (strict_offer or pending_withdrawal) and not framed and stopping is None:
         # offload_host.py sent no frame, so nothing ran there unless its first words were lost.
         shutil.rmtree(staging, ignore_errors=True)
