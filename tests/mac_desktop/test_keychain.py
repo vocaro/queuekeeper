@@ -545,6 +545,22 @@ class KeepUnlockedTests(unittest.TestCase):
                 self.assertEqual(keychain.unlock_for_run(self.root, unlock), str(self.login))
                 self.assertEqual(unlock.calls, [(str(self.login), b"the right one")])
 
+    def test_a_kept_password_other_accounts_can_read_is_closed_to_them_and_used(self):
+        self.kept.write_bytes(b"the right one")
+        self.kept.chmod(0o644)
+        said = StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(keychain.unlock_for_run(self.root, Unlocks()), str(self.login))
+            self.assertEqual(self.kept.stat().st_mode & 0o777, 0o600)
+            self.assertIn("other accounts could read", said.getvalue())
+            self.assertNotIn("the right one", said.getvalue())
+            said.truncate(0)
+            keychain.unlock_for_run(self.root, Unlocks())
+            self.assertNotIn("other accounts", said.getvalue())
+        with patch.object(keychain.os, "getuid", return_value=os.getuid() + 1), \
+                self.assertRaisesRegex(offload_host.Refusal, "belongs to this account"):
+            keychain.unlock_for_run(self.root, Unlocks())
+
     def test_restart_readiness_unlocks_only_its_protected_ssh_session_then_checks_status(self):
         from types import SimpleNamespace
         home = self.home.resolve()

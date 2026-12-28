@@ -26,7 +26,9 @@ Every tool takes an optional `directory`, the checkout or worktree to run in. It
 server's working directory, or `--project DIR`. The server runs the launcher `--launcher PATH`
 names. Without one, it finds the project: the nearest folder at or above that directory that holds
 a `scripts/qk`, a `queuekeeper.json` or a `.git`. It runs the project's own launcher, `scripts/qk`,
-when the project has one. A project without one runs this Queuekeeper's own command with
+when the project has one. For a `directory` outside the server's own project, the tools that only read
+run this Queuekeeper's own command instead when there is one, so that looking at a folder runs no script
+of it. A project without one runs this Queuekeeper's own command with
 `--project` naming it: the checkout's `bin/qk` when the server runs from a Queuekeeper checkout,
 else the `qk` installed beside its Python or on the `PATH`. Give `land` the worktree that holds the
 commit, since it lands that worktree's HEAD by default.

@@ -1005,6 +1005,18 @@ class Command(Settings, unittest.TestCase):
         self.assertEqual(self.command("dashboard-url")[0], 0)
         self.assertEqual(deliver.with_dashboard_link(notice, deliver.settings()), notice)
 
+    def test_set_reads_a_secret_from_standard_input_or_asks_for_it(self):
+        with patch("sys.stdin", io.StringIO("https://example.invalid/secret\n")):
+            status, printed, errors = self.command("set", "webhook", "url", "-")
+        self.assertEqual(status, 0, errors)
+        self.assertNotIn("secret", printed + errors)
+        self.assertEqual(self.stated()["channels"]["webhook"], {"url": "https://example.invalid/secret"})
+        with patch("sys.stdin", io.StringIO("")): self.assertEqual(self.command("set", "webhook", "url", "-")[0], 2)
+        self.assertEqual(self.stated()["channels"]["webhook"], {"url": "https://example.invalid/secret"})
+        terminal = io.StringIO()
+        terminal.isatty = lambda: True
+        self.assertEqual(commands.typed("webhook", "url", terminal, lambda prompt: "typed"), "typed")
+
     def test_set_takes_json_or_text_and_unset_removes_it(self):
         self.assertEqual(self.command("set", "command", "argv", '["echo", "hi"]')[0], 0)
         self.assertEqual(self.command("set", "webhook", "url", "https://example.invalid/h")[0], 0)

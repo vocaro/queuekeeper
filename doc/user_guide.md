@@ -2588,7 +2588,19 @@ The command and its `compileFirst` may write only to:
 - the null and terminal devices
 - the folders in `write`: absolute, `~/...`, or relative to the checkout
 
-Reading is not limited. The network is off unless `network` says otherwise. Unix sockets inside the
+The command cannot change the checkout's Git settings (`.git/config`) or hooks, nor those of its
+submodules and other worktrees, since later Git commands outside the sandbox would follow them. So Git
+commands that write settings fail there or leave them unset: `git config`, `git remote add`,
+`git submodule init` or `update --init`, `git push -u`, and the tracking of a new branch. Set submodules up in an unsandboxed
+`provision` lane. Queuekeeper's own bytecode cache and its `python3` link
+lie in those folders but stay closed too, since later runs load them outside the sandbox.
+
+**The sandbox guards against mistakes, not against hostile code.** It limits file writes and the network,
+not what a command may ask other macOS services to do for it. For code you do not trust,
+[require a VM](#requiring-a-clean-user-or-vm).
+
+Reading is not limited, except that the login password `qk keychain keep-unlocked` keeps cannot be
+read. The network is off unless `network` says otherwise. Unix sockets inside the
 lane's own writable folders still work, so a test's server and client can talk. `network` takes
 `localhost`, `localhost:PORT`, `HOST:PORT`, `*.DOMAIN:PORT`, `*:PORT` (any host on that port, with name
 lookups), `*` (no limit), or a unix socket's absolute path.
@@ -5827,6 +5839,13 @@ up that Mac. Each `qk remote run` and `qk remote admit` then unlocks the keychai
 session. When the password stops working, runs are refused until you run `keep-unlocked` again.
 To undo it, delete the file and set the lock settings with `security set-keychain-settings`.
 
+**The file holds the login password itself, not encrypted.** Every lane or command that runs on that Mac
+runs as your account, so it can read the file, whichever project it belongs to and whether or not it
+signs. On an administrator account, that password also allows `sudo`. A [sandboxed](#sandboxing-a-lane)
+lane cannot read it, nor can one in a [clean user or VM](#requiring-a-clean-user-or-vm). Use this only on
+Macs that run code you trust. If other accounts can read the file, the next run closes it to them and
+says so.
+
 Two more commands help:
 
 ```sh
@@ -7613,7 +7632,7 @@ qk notify check           # look for a stuck queue now
 ```sh
 qk notify enable landed                     # a rule
 qk notify disable banner                    # a channel
-qk notify set webhook url https://example.com/hook
+qk notify set webhook url -                 # asks for it, so your shell's history does not keep it
 qk notify set command argv '["/usr/local/bin/tell-me", "--queue"]'
 qk notify unset webhook url
 ```
@@ -7671,7 +7690,7 @@ Good to know:
 
 ### The dashboard
 
-The dashboard is a read-only web page of every queue and Mac, at `http://localhost:8750/`.
+The dashboard is a read-only web page of every queue and Mac, at `http://127.0.0.1:8750/`.
 
 ```sh
 qk features enable dashboard
@@ -7727,7 +7746,8 @@ read the host's registration and journal without starting a guest or probing a d
   header narrows any tab to one.
 - It is light or dark as the browser's setting is.
 - It only reads: it has no buttons that change the queue.
-- It listens on `127.0.0.1` only. `--bind ADDRESS` serves another address, with no sign-in, so
+- It listens on `127.0.0.1` only. Every account on this Mac can read it there, with the queue's logs;
+  on a Mac you share, stop it when you are done. `--bind ADDRESS` serves another address, with no sign-in, so
   anyone who can reach it can read the queue and its logs.
 - Serving again replaces a dashboard already on the port; `--no-replace` refuses instead.
   An HTTPS dashboard must be stopped explicitly before its port can be used again.

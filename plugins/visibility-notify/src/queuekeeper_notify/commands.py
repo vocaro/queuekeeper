@@ -1,5 +1,6 @@
 """`qk notify`: what is on, a notice to try the channels with, and the switches for one rule or channel."""
 import argparse
+import getpass
 import json
 from pathlib import Path
 import sys
@@ -64,6 +65,15 @@ def assign(channel, key, value=None):
     visibility.update(change)
 
 
+def typed(channel, key, stream=None, ask=getpass.getpass):
+    """The value of `qk notify set CHANNEL KEY -`: asked for in a terminal without showing it, or standard input's text.
+    A webhook's address is a secret, which an argument would leave in the shell's history and in what `ps` lists."""
+    stream = stream or sys.stdin
+    value = (ask(f"{channel}'s {key} (not shown): ") if stream.isatty() else stream.read()).strip()
+    if not value: raise ValueError(f"no value was given for {channel}'s {key}, so it is unchanged")
+    return value
+
+
 def test(repository, only=None, out=print):
     """Send a notice that says it is a test through each channel that is on, or through only, and say how each
     went: 0 when every one sent it, 1 when one refused it or none is on."""
@@ -100,7 +110,8 @@ def main(argv, project=None):
     operations.add_parser("enable", help="turn a rule or a channel on").add_argument("name")
     operations.add_parser("disable", help="turn a rule or a channel off").add_argument("name")
     setting = operations.add_parser("set", help="set one of a channel's settings, such as `webhook url URL` or "
-                                    "`command argv '[\"PROGRAM\"]'`; a VALUE that reads as JSON is taken as JSON")
+                                    "`command argv '[\"PROGRAM\"]'`; a VALUE that reads as JSON is taken as JSON, and - asks for "
+                                    "it, or reads it from standard input, so that a secret stays out of the shell's history")
     for name in ("channel", "key", "value"): setting.add_argument(name)
     removing = operations.add_parser("unset", help="remove one of a channel's settings")
     for name in ("channel", "key"): removing.add_argument(name)
@@ -132,7 +143,8 @@ def main(argv, project=None):
             print(f"{args.name} is {'on' if args.operation == 'enable' else 'off'}")
             return 0
         if args.operation in ("set", "unset"):
-            assign(args.channel, args.key, getattr(args, "value", None))
+            value = getattr(args, "value", None)
+            assign(args.channel, args.key, typed(args.channel, args.key) if value == "-" else value)
             print(f"{args.channel}'s {args.key} is {'set' if args.operation == 'set' else 'removed'}")
             return 0
         # Named as a delivery names it: by the repository's main checkout, not by a linked worktree of it (place).
