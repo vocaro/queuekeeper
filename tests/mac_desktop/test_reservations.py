@@ -603,7 +603,7 @@ class RecordTests(unittest.TestCase):
 
     def test_status_lists_the_mac_foreground_entry_free_then_with_its_holder_and_window(self):
         self.assertIn(f"{reservations.FOREGROUND}: free; agree a window with the owner, then reserve it until the window "
-                      "ends", self.cli("status")[1])
+                      f"ends: `qk devices take {reservations.FOREGROUND} --owner SESSION", self.cli("status")[1])
         entry = self.foreground()
         self.assertNotIn("device", entry)
         self.assertNotIn("approval", entry)
@@ -753,6 +753,39 @@ class RecordTests(unittest.TestCase):
         with self.assertRaisesRegex(reservations.Refused, "held by session-a"):
             self.foreground(owner="session-b", revision=entry["revision"])
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_the_foreground_is_taken_with_one_command_that_names_no_device(self):
+        # vocaro/queuekeeper#681: first when it was never reserved, then from a released entry.
+        for revision in (1, 3):
+            with self.subTest(revision=revision):
+                until = later()
+                code, output, error = self.cli("take", reservations.FOREGROUND, "--owner", "session-a", "--purpose",
+                                               "file a report", "--release-by", until, "--wait", "0")
+                self.assertEqual(code, 0, error)
+                self.assertIn("always ask-first", error)
+                self.assertIn("set --release-by to the end of the time agreed", error)
+                self.assertNotIn("--device", error)
+                said = json.loads(output)
+                self.assertEqual((said["use"], said["revision"], said["entry"]["ownerChatID"],
+                                  said["entry"]["expectedReleaseBy"]), ("ask", revision, "session-a", until))
+                self.assertNotIn("device", said["entry"])
+                self.assertEqual(self.cli("check", "--owner", "session-a")[0], 0)
+                code, _output, error = self.cli("take", reservations.FOREGROUND, "--owner", "session-b", "--purpose", "p",
+                                                "--release-by", later(), "--wait", "0")
+                self.assertEqual(code, 2)
+                self.assertIn("stayed held or claimed by session-a", error)
+                self.assertEqual(reservations.waiting(self.record.load(), reservations.FOREGROUND), [])
+                self.record.release(reservations.FOREGROUND, owner="session-a", revision=revision, outcome="o",
+                                    restoration="r", frontmost="restored")
+        self.assertIn(f"`qk devices take {reservations.FOREGROUND} --owner SESSION", self.cli("status")[1])
+
+    def test_a_foreground_take_past_the_agreed_window_reserves_nothing(self):
+        code, _output, error = self.cli("take", reservations.FOREGROUND, "--owner", "s", "--purpose", "p",
+                                        "--release-by", later(-1), "--wait", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("must be a future", error)
+        self.assertIsNone(self.record.entry(reservations.FOREGROUND))
+        self.assertEqual(reservations.waiting(self.record.load(), reservations.FOREGROUND), [])
 
     def test_a_foreground_reservation_records_no_approval_and_none_can_be_added(self):
         # The owner's decision of 2026-11-06 (#207): mac-foreground is scheduled as the devices are.
@@ -910,7 +943,9 @@ class RecordTests(unittest.TestCase):
                  patch.object(cli, "refresh_policy", return_value=None), contextlib.redirect_stderr(StringIO()) as error:
                 return cli.main(["--project", str(project), "run", "--here", "ui"]), error.getvalue()
         self.assertEqual(run("session-a"), (2, f"queuekeeper: nobody holds {reservations.FOREGROUND}; before foreground work, "
-                                               "agree a window with the owner and reserve it until the window ends\n"
+                                               "agree a window with the owner, then reserve it until the window ends: "
+                                               f"`qk devices take {reservations.FOREGROUND} --owner session-a "
+                                               "--purpose 'WHAT FOR' --release-by END_OF_WINDOW`\n"
                                                "qk run ui: not run (exit 2); no tests ran\n"))
         self.foreground()
         for owner in ["session-b", None]:
@@ -1199,8 +1234,13 @@ class ForegroundCommandTests(unittest.TestCase):
 
     def test_device_actions_are_not_offered_without_a_device_plugin(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(StringIO()) as error:
-            reservations.main(["take", "iPhone"])
-        self.assertIn("invalid choice: 'take'", error.getvalue())
+            reservations.main(["declare", "iPhone"])
+        self.assertIn("invalid choice: 'declare'", error.getvalue())
+        with contextlib.redirect_stderr(StringIO()) as error:
+            self.assertEqual(reservations.main(["take", "iPhone", "--owner", "s", "--purpose", "p", "--release-by",
+                                                later()]), 2)
+        self.assertIn(f"reserves only {reservations.FOREGROUND} here", error.getvalue())
+        self.assertIsNone(reservations.Record().entry("iPhone"))
 
 
 class AbandonedTests(unittest.TestCase):

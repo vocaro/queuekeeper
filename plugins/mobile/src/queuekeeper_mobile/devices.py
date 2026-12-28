@@ -52,7 +52,7 @@ output counts no test that ran, such as an xcodebuild selection that matched non
 bounds a run on another Mac the same way, and there a bounded run takes its reservation from the lease.
 
 `devices take KEY` takes a recorded physical device in turn: it joins the device's queue, waits while another
-session holds it or waits ahead, and reserves it. The queue lives
+session holds it or waits ahead, and reserves it. It takes mac-foreground too, which records no device. The queue lives
 beside the entries, so joining it never changes a holder's revision, and a waiter whose process is
 gone drops out. While anyone waits, only the first in line may reserve the entry. A session records each app it
 launches on its device (`update --launched BUNDLE`), and releasing an entry that records any says how
@@ -82,7 +82,6 @@ import shlex
 import subprocess
 import sys
 import threading
-import time
 
 from . import platforms, reach
 from queuekeeper import offload_host, processes
@@ -461,8 +460,8 @@ class Record(reservations.Record):
             entry.pop(marker, None)
         return entry
 
-    @staticmethod
-    def _take_entry(value, key):
+    def takeable(self, value, key):
+        if key == FOREGROUND: return super().takeable(value, key)
         entry = value["devices"].get(key) or {}
         if not entry.get("device"):
             raise Refused(f"{key} records no physical device yet; its first reservation, `devices reserve "
@@ -474,49 +473,15 @@ class Record(reservations.Record):
                           "Nothing was changed")
         return entry
 
-    def take(self, key, *, owner, purpose, release_by, timeout, title=None, details=None, poll=POLL, said=None):
-        """Reserve key in turn, first come first served, waiting up to timeout seconds in its line.
+    def put_right(self, key, value, said):
+        # A run proven gone, and the owner's notifications left silenced past the holder's window (upkeep).
+        from . import upkeep
+        if any(due == key for due, _kind in upkeep.due(value)):
+            upkeep.upkeep(self, keys=[key], said=said)
 
-        The entry already records the device, from its first reservation, so the take names no other. An
-        orphaned or uncertain entry needs attended recovery; waiting leaves the line on any end."""
-        self._take_entry(self.load(), key)
-        said = said or (lambda text: print(text, file=sys.stderr, flush=True))
-        place = self.join(key, owner=owner, purpose=purpose)
-        said(f"devices: {owner} waits for {key}, place {place} in line")
-        deadline, announced = time.monotonic() + timeout, None
-        try:
-            while True:
-                value = self.load()
-                entry = self._take_entry(value, key)
-                state = condition(entry)
-                line = waiting(value, key)
-                if state == "released" and line and line[0]["owner"] == owner:
-                    try:
-                        return self.reserve(key, owner=owner, revision=entry["revision"], purpose=purpose,
-                                            release_by=release_by, title=title, details=details)
-                    except Stale:
-                        continue
-                # What is due by itself is put right while waiting: a run proven gone, and the owner's notifications
-                # left silenced past the holder's window (upkeep).
-                from . import upkeep
-                if any(due == key for due, _kind in upkeep.due(value)):
-                    upkeep.upkeep(self, keys=[key], said=said)
-                    if (self.entry(key) or {}).get("revision") != entry.get("revision"): continue
-                if state in ("orphan", "uncertain"):
-                    why = upkeep.unproven(key, entry) if state == "orphan" else entry.get("uncertainReason")
-                    raise Refused(f"{key} is {state}, held by {entry.get('ownerChatID')} for {entry.get('purpose')}"
-                                  f"{f' ({why})' if why else ''}; it needs attended recovery (`devices recover`) first")
-                ahead = entry.get("ownerChatID") if state != "released" else line[0]["owner"] if line else None
-                if ahead != announced:
-                    said(f"devices: waiting for {key}, " + (
-                        f"held by {ahead} for {entry.get('purpose')}, expected release {entry.get('expectedReleaseBy')}"
-                        if state != "released" else f"next in line {ahead}"))
-                    announced = ahead
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"{key} stayed held or claimed by {ahead} for {timeout:g}s; nothing was reserved")
-                time.sleep(poll)
-        finally:
-            self.leave(key, owner=owner)
+    def unproven(self, key, entry):
+        from . import upkeep
+        return upkeep.unproven(key, entry)
 
     def notifications(self, key, *, owner, revision, value, launched=()):
         """Record in the caller's own entry what was done to the owner's notifications on its device: value's
@@ -593,6 +558,10 @@ class Record(reservations.Record):
                 declarations.pop(key, None)
                 uses.pop(key, None)
             else:
+                if key == FOREGROUND:
+                    raise Refused(f"{FOREGROUND} takes no declaration: it is no physical device, and its use is always "
+                                  f"ask. Once the owner agreed to a window, take it with "
+                                  f"`{reservations.take_command()}`. Nothing was changed")
                 if not physical((record["devices"].get(key) or {}).get("device")):
                     found = unrecognized(key, record["devices"].get(key), declared_in(record, key))
                     if found: raise Refused(f"{found['text']}. Nothing was changed")
@@ -1242,7 +1211,9 @@ def main(argv=None, project=None):
                                      "bounded command on a physical device it reserves.")
     commands = parser.add_subparsers(dest="action", required=True)
     reservations.add_actions(commands, status_help="every entry's condition, each device's declaration and which "
-                             "Macs reach it now, and legacy records not yet imported")
+                             "Macs reach it now, and legacy records not yet imported",
+                             take_help=f"wait in line for a recorded physical device or {FOREGROUND}, first come "
+                             "first served, and reserve it; prints the entry")
     commands.choices["status"].add_argument("--json", action="store_true", help="print each device's key, declared use, "
                                             "declaration and readings as JSON, in place of the text")
     declare = commands.add_parser("declare", help="the owner's declaration of a physical device: the ways a Mac may "
@@ -1258,16 +1229,6 @@ def main(argv=None, project=None):
     declare.add_argument("--use", choices=reach.USES, help="whether a session may take it unasked: standing, "
                          "whenever it is free, or ask, the owner first; shown, never enforced; may be given alone")
     declare.add_argument("--clear", action="store_true", help="remove the declaration and the use")
-    take = commands.add_parser("take", help="wait in line for a recorded physical device, first come first served, "
-                               "and reserve it; prints the entry")
-    take.add_argument("key", help="the physical device's key in the device record")
-    take.add_argument("--owner", default=default_owner(), help=f"the session (default: {OWNER}, else the agent session)")
-    take.add_argument("--purpose", required=True)
-    take.add_argument("--release-by", required=True)
-    take.add_argument("--title")
-    take.add_argument("--set", action="append", metavar="FIELD=JSON")
-    take.add_argument("--wait", type=float, metavar="SECONDS", default=3600,
-                      help="give up after waiting this long (default 3600)")
     importer = commands.add_parser("import", help="merge earlier ad hoc records, preserving every entry")
     importer.add_argument("paths", nargs="+")
     importer.add_argument("--by", required=True)
@@ -1349,7 +1310,7 @@ def main(argv=None, project=None):
                 details=reservations.fields(args.set), approval=reservations.given_approval(args))
             reservations.report(args.key, silence_notifications(record, args.key, owner=args.owner,
                                                                 revision=entry["revision"], said=said))
-        elif args.action == "take":
+        elif args.action == "take" and args.key != FOREGROUND:
             if not args.owner:
                 raise ValueError(f"name the session: --owner, or {OWNER}")
             use = reach.use_of(record.load(), args.key)

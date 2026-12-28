@@ -200,7 +200,7 @@ class Recorded(unittest.TestCase):
                                 (["iPad", "--clear"], "iPad is not declared"),
                                 (["iPod", "--reach", "network", "--absent", "error"], "records no physical device"),
                                 ([devices.FOREGROUND, "--reach", "network", "--absent", "error"],
-                                 "records no physical device")):
+                                 "takes no declaration")):
             with self.subTest(arguments=arguments):
                 code, _output, error = self.cli("declare", *arguments, "--by", "owner")
                 self.assertEqual(code, 2)

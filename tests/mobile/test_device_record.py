@@ -378,6 +378,20 @@ class DeviceRecordTests(unittest.TestCase):
                 self.assertNotIn("waits", error)
                 self.assertEqual(devices.waiting(self.record.load(), key), [])
 
+    def test_the_foreground_is_taken_without_a_device_and_is_always_ask_first(self):
+        # vocaro/queuekeeper#681: it was refused as a physical device not yet recorded.
+        code, output, error = self.cli("take", devices.FOREGROUND, "--owner", "s", "--purpose", "p",
+                                       "--release-by", later(), "--wait", "0")
+        self.assertEqual(code, 0, error)
+        self.assertIn("always ask-first", error)
+        self.assertNotIn("physical device", error)
+        self.assertEqual((json.loads(output)["use"], json.loads(output)["entry"]["ownerChatID"]), ("ask", "s"))
+        for use in ("standing", "ask"):
+            code, _output, error = self.cli("declare", devices.FOREGROUND, "--by", "owner", "--use", use)
+            self.assertEqual(code, 2)
+            self.assertIn(f"`qk devices take {devices.FOREGROUND} --owner SESSION", error)
+            self.assertNotIn("--device", error)
+
     def test_a_take_that_waits_too_long_leaves_the_line_and_reserves_nothing(self):
         held = self.reserve("iPad", device=TABLET)
         with self.assertRaisesRegex(TimeoutError, "nothing was reserved"):

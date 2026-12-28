@@ -70,5 +70,5 @@ when. Its own entry is the foreground. The plugins built on it keep their entrie
   devices and emulators.
 
 `qk devices` is the record's command line, and this plugin provides it: `status`, `show`, `reserve`,
-`update`, `release`, `check` and `recover` work on the foreground in any project that lists a plugin
+`take`, `update`, `release`, `check` and `recover` work on the foreground in any project that lists a plugin
 built on this one. The mobile plugin adds its device actions to the same command.

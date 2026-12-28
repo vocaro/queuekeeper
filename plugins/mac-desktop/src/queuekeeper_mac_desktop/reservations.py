@@ -5,7 +5,7 @@ keyboard, pointer, focus and speech. A plugin adds entries of its own kinds to t
 Record, as the mobile plugin does for physical devices and simulator pools (queuekeeper_mobile.devices).
 
 `qk devices` is the record's command line, and this module's main is its part for every entry: path, status, show,
-reserve, update, release, check and recover. A project that lists only a plugin built on this one, such as
+reserve, take, update, release, check and recover. A project that lists only a plugin built on this one, such as
 Unity, has it for its foreground; the mobile plugin adds its devices' actions to it (add_actions, act).
 
 The record lives in the account's Application Support directory, found independently of HOME
@@ -37,8 +37,10 @@ import json
 import os
 from pathlib import Path
 import pwd
+import shlex
 import subprocess
 import sys
+import time
 
 from queuekeeper import offload_host, processes
 from queuekeeper.config import TOOLKIT_ROOT
@@ -61,6 +63,8 @@ QUEUES = "queues"
 POLL = 10
 # The owner's screen, keyboard, pointer, focus and speech, held like a device.
 FOREGROUND = "mac-foreground"
+# What a session does before it uses the owner's screen; take_command is how.
+AGREED = "agree a window with the owner, then reserve it until the window ends"
 # The session a foreground driver acts for, as its reservation names it.
 OWNER = offload_host.OWNER
 # How a foreground release left the frontmost app: restored, or no longer the session's to restore.
@@ -107,6 +111,12 @@ def restart_emptied(path):
 
 # The session a reservation names unless the caller names one.
 default_owner = offload_host.default_owner
+
+
+def take_command(owner=None):
+    """The command that reserves mac-foreground for a window the owner agreed to."""
+    return (f"qk devices take {FOREGROUND} --owner {shlex.quote(owner) if owner else 'SESSION'} --purpose 'WHAT FOR' "
+            "--release-by END_OF_WINDOW")
 
 
 def approval_refusal(key):
@@ -434,7 +444,8 @@ class Record:
             raise ValueError("the expected release must be a future ISO 8601 time with a time zone")
         if device is not None: self.check_device(device)
         if key == FOREGROUND and device is not None:
-            raise ValueError(f"{FOREGROUND} names no device: it is the owner's screen, keyboard, pointer, focus and speech")
+            raise ValueError(f"{FOREGROUND} names no device: it is the owner's screen, keyboard, pointer, focus and speech. "
+                             f"Reserve it without --device: `{take_command(owner)}`. Nothing was changed")
         if approval is not None:
             raise approval_refusal(key)
         json.dumps(details)
@@ -498,6 +509,61 @@ class Record:
     def leave(self, key, *, owner):
         """Take owner out of key's line, if it is there."""
         self._line(key, lambda line: [item for item in line if item["owner"] != owner])
+
+    def takeable(self, value, key):
+        """key's entry in the record value, empty when it was never reserved, or a refusal when take cannot reserve
+        it. This record's own is mac-foreground; a plugin with entries of its own kinds adds those."""
+        if key != FOREGROUND:
+            raise Refused(f"`devices take` reserves only {FOREGROUND} here: no plugin of this project takes {key}. "
+                          "Nothing was changed")
+        return value["devices"].get(key) or {}
+
+    def put_right(self, key, value, said):
+        """Put right what a plugin can prove due for key's entry in value while take waits; nothing here."""
+
+    def unproven(self, key, entry):
+        """Why key's orphaned entry is left for attended recovery, when a plugin can say; None here."""
+
+    def take(self, key, *, owner, purpose, release_by, timeout, title=None, details=None, poll=POLL, said=None):
+        """Reserve key in turn, first come first served, waiting up to timeout seconds in its line.
+
+        A take names no device: mac-foreground has none, and a physical device's entry already records it, from its
+        first reservation. An orphaned or uncertain entry needs attended recovery; waiting leaves the line on any end."""
+        self.takeable(self.load(), key)
+        said = said or (lambda text: print(text, file=sys.stderr, flush=True))
+        place = self.join(key, owner=owner, purpose=purpose)
+        said(f"devices: {owner} waits for {key}, place {place} in line")
+        deadline, announced = time.monotonic() + timeout, None
+        try:
+            while True:
+                value = self.load()
+                entry = self.takeable(value, key)
+                state = condition(entry) if entry else "released"
+                line = waiting(value, key)
+                if state == "released" and line and line[0]["owner"] == owner:
+                    try:
+                        return self.reserve(key, owner=owner, revision=entry.get("revision", 0), purpose=purpose,
+                                            release_by=release_by, title=title, details=details)
+                    except Stale:
+                        continue
+                # What is due by itself is put right while waiting.
+                self.put_right(key, value, said)
+                if (self.entry(key) or {}).get("revision") != entry.get("revision"): continue
+                if state in ("orphan", "uncertain"):
+                    why = self.unproven(key, entry) if state == "orphan" else entry.get("uncertainReason")
+                    raise Refused(f"{key} is {state}, held by {entry.get('ownerChatID')} for {entry.get('purpose')}"
+                                  f"{f' ({why})' if why else ''}; it needs attended recovery (`devices recover`) first")
+                ahead = entry.get("ownerChatID") if state != "released" else line[0]["owner"] if line else None
+                if ahead != announced:
+                    said(f"devices: waiting for {key}, " + (
+                        f"held by {ahead} for {entry.get('purpose')}, expected release {entry.get('expectedReleaseBy')}"
+                        if state != "released" else f"next in line {ahead}"))
+                    announced = ahead
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"{key} stayed held or claimed by {ahead} for {timeout:g}s; nothing was reserved")
+                time.sleep(poll)
+        finally:
+            self.leave(key, owner=owner)
 
     def update(self, key, *, owner, revision, own=(), launched=(), **changes):
         """Change the caller's own held entry. An active run names the process whose end ends it.
@@ -757,7 +823,7 @@ def _require_foreground(owner, entry):
     state = condition(entry) if entry is not None else "released"
     if state == "released":
         raise Refused(f"nobody holds {FOREGROUND}; " + ("queuekeeper reserves it for each run" if takes_foreground() else
-                      "before foreground work, agree a window with the owner and reserve it until the window ends"))
+                      f"before foreground work, {AGREED}: `{take_command(owner)}`"))
     if entry.get("ownerChatID") != owner:
         raise Refused(f"{FOREGROUND} is held by {entry.get('ownerChatID')} for {entry.get('purpose')}, expected "
                       f"release {entry.get('expectedReleaseBy')}; wait for its release")
@@ -808,6 +874,7 @@ def describe(key, entry, line=(), window=True, held=(), notes=(), hints=()):
     if state == "released":
         parts.append(f"last owner {entry.get('lastOwnerChatID') or entry.get('ownerChatID') or 'unrecorded'}, "
                      f"released {entry.get('releasedAt') or 'at an unrecorded time'}")
+        if key == FOREGROUND and window: parts.append(f"{AGREED}: `{take_command()}`")
     else:
         parts.append(f"owner {entry.get('ownerChatID')}, state {entry.get('state')}, "
                      f"expected release {entry.get('expectedReleaseBy')}")
@@ -888,7 +955,7 @@ def status(record, describe=describe, owner=None):
         print(describe(FOREGROUND, foreground, waiting(value, FOREGROUND), window=not taken))
     elif owner is None:
         print(f"{FOREGROUND}: free; " + ("queuekeeper reserves it for each run" if taken else
-                                         "agree a window with the owner, then reserve it until the window ends"))
+                                         f"{AGREED}: `{take_command()}`"))
     if foreground is None and owner is None:
         line = waiting(value, FOREGROUND)
         if line: print("  waiting: " + ", ".join(f"{item['owner']} ({item.get('purpose')})" for item in line))
@@ -920,7 +987,8 @@ def recover_there(args):
         raise RuntimeError(f"{args.host} did not answer, so whether {args.key} was recovered there is not known: {error}")
 
 
-def add_actions(commands, *, status_help="every entry's condition and the held entries nothing keeps"):
+def add_actions(commands, *, status_help="every entry's condition and the held entries nothing keeps",
+                take_help=f"wait in line for {FOREGROUND}, first come first served, and reserve it; prints the entry"):
     """Add the actions every entry takes to commands, a parser's subparsers."""
     commands.add_parser("path", help="print the record's location")
     status_parser = commands.add_parser("status", help=status_help)
@@ -942,6 +1010,16 @@ def add_actions(commands, *, status_help="every entry's condition and the held e
     # Refused since 2026-11-06: a reservation records no approval. Kept so the refusal can say why.
     for option in ("--approved-by", "--approved-at", "--approved-until", "--approval-words"):
         reserve.add_argument(option, help=argparse.SUPPRESS)
+    take = commands.add_parser("take", help=take_help)
+    take.add_argument("key")
+    take.add_argument("--owner", default=default_owner(), help=f"the session (default: {OWNER}, else the agent session)")
+    take.add_argument("--purpose", required=True)
+    take.add_argument("--release-by", required=True, help="when the reservation ends, ISO 8601 with a time zone: for "
+                      f"{FOREGROUND}, the end of the window the owner agreed to")
+    take.add_argument("--title")
+    take.add_argument("--set", action="append", metavar="FIELD=JSON")
+    take.add_argument("--wait", type=float, metavar="SECONDS", default=3600,
+                      help="give up after waiting this long (default 3600)")
     update = commands.add_parser("update", help="change your own held entry")
     update.add_argument("key")
     update.add_argument("--owner", required=True)
@@ -996,6 +1074,15 @@ def act(args, record, *, restore=None, said=None):
         report(args.key, record.reserve(args.key, owner=args.owner, revision=args.revision, purpose=args.purpose,
                                         release_by=args.release_by, device=args.device, title=args.title,
                                         details=fields(args.set), approval=given_approval(args)))
+    elif args.action == "take":
+        if not args.owner:
+            raise ValueError(f"name the session: --owner, or {OWNER}")
+        if args.key == FOREGROUND:
+            # Always ask-first, as a device declared so is: a reminder, since the record checks no approval.
+            print(f"devices: {FOREGROUND}: always ask-first. Take it only for a window the owner agreed to, and set "
+                  "--release-by to the end of the time agreed", file=sys.stderr, flush=True)
+        report(args.key, record.take(args.key, owner=args.owner, purpose=args.purpose, release_by=args.release_by,
+                                     timeout=args.wait, title=args.title, details=fields(args.set)), use="ask")
     elif args.action == "update":
         if not args.set and not args.own and not args.launched:
             raise ValueError("update takes --set FIELD=JSON, --own PID or --launched BUNDLE")

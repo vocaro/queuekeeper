@@ -5998,8 +5998,9 @@ A paired iPhone or iPad, a simulator pool's members and a Mac's foreground are u
 reservation in the Mac's one **device record**:
 `~/Library/Application Support/queuekeeper/device-handoff.json`, outside every repository.
 `qk devices` reads and changes it. The Mac desktop plugin provides it, so every project that
-takes a Mac's foreground has it, a Unity project included; the Apple and Android plugins add the
-actions for physical devices (`take`, `declare`, `defer`, `import`, `notifications` and `run`).
+takes a Mac's foreground has it, a Unity project included, with `take` for the foreground; the Apple
+and Android plugins let `take` reserve physical devices and add the other actions for them (`declare`,
+`defer`, `import`, `notifications` and `run`).
 
 ```sh
 qk devices status                 # every entry, overdue ones, declarations and what each Mac reaches
@@ -6030,8 +6031,8 @@ qk devices release iPhone --owner SESSION --revision N --outcome "…" --restora
 
 #### Taking a device
 
-`qk devices take` waits in line for a physical device already in the record, first come first
-served, one holder at a time. It reserves the device until `--release-by`. Quote a key that
+`qk devices take` waits in line for a physical device already in the record, or for
+[this Mac's foreground](#attended-sessions-on-this-mac), first come first served, one holder at a time. It reserves the device until `--release-by`. Quote a key that
 contains spaces, such as `"iPhone Duo"`.
 
 ```sh
@@ -6976,15 +6977,20 @@ Foreground work runs on another Mac by default. A session on this Mac's screen h
 window the owner agreed beforehand, under a reservation of `mac-foreground`:
 
 ```sh
-qk devices reserve mac-foreground --owner SESSION --revision N \
-  --purpose "Mac XCUITest of …" --release-by 2026-10-23T18:00:00Z
 export QUEUEKEEPER_DEVICE_OWNER=SESSION
+qk devices take mac-foreground --owner SESSION \
+  --purpose "Mac XCUITest of …" --release-by 2026-10-23T18:00:00Z
 qk devices check      # at the start and before each action
 qk devices update mac-foreground --owner SESSION --revision N --own PID
 qk devices release mac-foreground --owner SESSION --revision N \
   --outcome "…" --restoration "…" --frontmost restored
 ```
 
+- **`qk devices take mac-foreground`** reserves the screen until the end of the window agreed. It names no
+  device, and prints the entry with the revision that `update` and `release` need. The foreground is always
+  ask-first and takes no declaration: `take` reminds you to ask the owner, and cannot check that you did.
+  It waits up to an hour while another session holds the screen, or for `--wait` seconds, and reserves
+  nothing once `--release-by` has passed.
 - **`qk devices check`** refuses unless the session holds the entry, it is neither orphaned nor
   uncertain, and its release time has not passed. A driver calls it, or `devices.require_foreground`,
   before each key, activation or focus change. `qk run --here` and `qk admit --foreground` check the same
