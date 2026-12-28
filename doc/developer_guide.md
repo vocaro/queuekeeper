@@ -1089,6 +1089,10 @@ refresh too. A replay that conflicts raises `Refused` with `reasonCode` `already
 commits are the branch's oldest, else `git rebase origin/main [REF]`. A commit the queue landed by
 settling a conflict has another patch, so it is not left out.
 
+`add` first looks for an unfinished entry whose `tip` or `replays` is the submitted commit, and
+follows it with no replay (vocaro/queuekeeper#688). A replay onto a newer `main` is another commit, which
+would replace the entry, or it can conflict where the round settles the conflict, as in a changelog.
+
 **A project's first landing** reads the entry's `queuekeeper.json`, and the batch's in a round,
 only while `origin/main` has none that names lanes. The settings that loosen checking
 (`hookCoveredBy`, `unread`, `preflight`, `fullRun`, `addOnlyJson`, and each lane's `inputs`) count only
