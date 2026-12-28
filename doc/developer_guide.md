@@ -1631,6 +1631,12 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   rerun's test, count, log and admission wait; the record goes once the verdict is in.
   Each attempt's log path also stays in its entries' `logs` as a `rerun-log` reference, recorded
   before it starts, so `queue result` and `queue logs` can reach every attempt after settlement.
+- **The Python of each run.** The lane's bare `qk` starts under the Python of the process that starts it,
+  and a rerun that admission sends to another Mac under that Mac's `python3`, so the reruns can run
+  under another version than the gate (vocaro/queuekeeper#700). `qk unittest` names its own on the line
+  before its summary, and `interpreters.differing` compares the logs. A test that passed under no version
+  it failed under has both in its record's `pythons`, and no text calls it flaky for those runs alone.
+  Reruns are not held to the gate's interpreter: another Mac need not have it at that path or version.
 - **A gate cut short.** A `--fail-fast` gate whose failed tests all pass alone does not land, since
   the rest of its suite never ran: it gates again, once for that commit, and bisects if it stops
   that way again. So does a `failFast` group that its first failed member ended: `parallel.lanes`

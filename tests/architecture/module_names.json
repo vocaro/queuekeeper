@@ -40,6 +40,7 @@
     "queuekeeper.host_readings",
     "queuekeeper.hosted_batches",
     "queuekeeper.hosted_validation",
+    "queuekeeper.interpreters",
     "queuekeeper.isolated_execution",
     "queuekeeper.isolated_transport",
     "queuekeeper.isolated_wire",
