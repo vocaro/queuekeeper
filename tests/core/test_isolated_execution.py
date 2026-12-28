@@ -371,6 +371,20 @@ def register():
         self.assertEqual(self.backend.events.count('dispose'), 2)
         self.assertFalse((self.root / 'project-tracked').exists())
 
+    def test_no_verdict_says_why_without_repeating_what_a_guest_or_path_said(self):
+        for error, words in ((ValueError("the guest\nstopped"), "ValueError: the guest stopped"),
+                             (TimeoutError("boot timed out"), "TimeoutError: boot timed out"),
+                             (isolation.Unavailable("no VM"), "Unavailable: no VM"), (ValueError(), "ValueError"),
+                             (FileNotFoundError(2, "missing", "/private/secret"), "FileNotFoundError"),
+                             (json.JSONDecodeError("bad", "guest output", 0), "JSONDecodeError")):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(execution.no_verdict_reason(error), words)
+        said = StringIO()
+        with patch.object(self.backend, 'run_workload', side_effect=ValueError("synthetic transport refusal")), \
+                contextlib.redirect_stderr(said):
+            self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        self.assertIn("ended without a verdict: ValueError: synthetic transport refusal", said.getvalue())
+
     def test_missing_receipt_has_no_verdict_even_after_disposal(self):
         self.backend.missing = True
         self.assertEqual(self.invoke('run', '--here', 'install'), 3)

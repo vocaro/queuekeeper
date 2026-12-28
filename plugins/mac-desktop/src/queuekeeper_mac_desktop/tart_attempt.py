@@ -567,7 +567,8 @@ class TartAttempts:
         try:
             found = self.guest(attempt, record, command, timeout=remaining(deadline),
                                data=payload, canceled=canceled, interactive=True, on_output=frames)
-            if found.returncode or child.poll() is not None: raise ValueError('Tart guest workload transport failed')
+            if child.poll() is not None: raise ValueError('the Tart guest stopped while it ran the workload')
+            if found.returncode: raise ValueError(f'Tart guest workload transport failed (exit {found.returncode})')
             if (pending or final is None or final.get('workload') != workload.identity() or
                     type(final.get('exitCode')) is not int or not 0 <= final['exitCode'] < 256):
                 raise ValueError('Tart guest sent a stale or invalid result')
