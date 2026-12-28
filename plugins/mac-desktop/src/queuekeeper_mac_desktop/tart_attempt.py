@@ -15,6 +15,8 @@ import time
 from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, waiting
 from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service, tart_probe
 
+# Tart 2.43.0 drops an exec connection that sends more than about 32 MB (openai/tart#1492), so send less on each.
+INPUT_PART = 16 * 1024 * 1024
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
 OWNER_FILE = 'qk-owner.json'
@@ -524,6 +526,17 @@ class TartAttempts:
                     return self.run_guest(attempt, record, workload, deadline, canceled, emit, child, desktop)
             return self.run_guest(attempt, record, workload, deadline, canceled, emit, child)
 
+    def deliver(self, attempt, record, command, payload, deadline, canceled):
+        """Put a large input into the guest in parts, and return the command that reads it from there."""
+        path = '/private/tmp/qk-input-' + os.urandom(16).hex()
+        for start in range(0, len(payload), INPUT_PART):
+            sent = self.guest(attempt, record, ['/bin/sh', '-c', 'umask 077; exec /bin/cat >> "$1"', 'sh', path],
+                              timeout=remaining(deadline), data=payload[start:start + INPUT_PART], canceled=canceled, interactive=True)
+            if sent.returncode: raise ValueError(f'Tart guest input transfer failed (exit {sent.returncode})')
+        # The file is gone before the command starts, so the project cannot read it. exec keeps the command
+        # a direct child of the guest agent, which the desktop service checks.
+        return ['/bin/sh', '-c', 'exec < "$1" || exit 1; /bin/rm -f "$1" || exit 1; shift; exec "$@"', 'sh', path, *command]
+
     def run_guest(self, attempt, record, workload, deadline, canceled, emit, child, desktop=None):
         challenge = os.urandom(16).hex()
         script = Path(__file__).with_name('tart_guest.py').read_text()
@@ -565,6 +578,9 @@ class TartAttempts:
                 emit({'stream': channel, 'text': decoders[channel].decode(chunk)})
 
         try:
+            if len(payload) > INPUT_PART:
+                command = self.deliver(attempt, record, command, payload, deadline, canceled)
+                payload = b''
             found = self.guest(attempt, record, command, timeout=remaining(deadline),
                                data=payload, canceled=canceled, interactive=True, on_output=frames)
             if child.poll() is not None: raise ValueError('the Tart guest stopped while it ran the workload')

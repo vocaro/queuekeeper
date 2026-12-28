@@ -11,7 +11,7 @@ import time
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes
+from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes, waiting
 from queuekeeper_mac_desktop import guest_desktop, tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
 from test_support import toolkit
 from test_support.guest_desktop import Login, profile
@@ -66,6 +66,17 @@ elif command == 'delete':
     if mode != 'delete-fail': shutil.rmtree(vm)
 elif command == 'exec':
     assert (vm / 'control.sock').exists()
+    if words[0] == '/bin/sh':
+        delivered = vm / 'input'
+        if len(words) == 5:
+            part = sys.stdin.buffer.read()
+            assert 0 < len(part) <= 16 * 1024 * 1024
+            if mode == 'input-fail' and delivered.exists(): sys.exit(1)
+            with delivered.open('ab') as stream: stream.write(part)
+            sys.exit(0)
+        words = words[5:]
+        sys.stdin = delivered.open()
+        delivered.unlink()
     tool = words[0]
     if tool == '/bin/echo': print(words[1])
     elif words == ['/usr/bin/id', '-u']: print('501')
@@ -293,7 +304,8 @@ class Clones(AdmissionMac):
             return transport(attempt, record, args, **options)
 
         with patch.object(execution, 'provider_for', return_value=self.backend), \
-                patch.object(self.backend, 'guest', side_effect=guest), contextlib.redirect_stdout(io.StringIO()):
+                patch.object(self.backend, 'guest', side_effect=guest), \
+                patch.object(tart_attempt, 'INPUT_PART', 1 << 30), contextlib.redirect_stdout(io.StringIO()):
             for fault, change in [(None, {}), ('inspect', {'prompt': 'automation'}),
                                   ('after-work', {'held': False}), ('restore', {'voiceRestored': False}),
                                   ('interrupted', {})]:
@@ -585,6 +597,30 @@ class Clones(AdmissionMac):
                 if mode == 'clone-fail':
                     self.assertFalse(phases['clone']['completed'])
                     self.assertNotIn('bootControlReady', phases)
+
+    def test_a_large_workload_arrives_in_parts(self):
+        # Tart 2.43.0 drops a connection that sends more than about 32 MB (openai/tart#1492).
+        with patch.object(tart_attempt, 'INPUT_PART', 200):
+            self.assertEqual(self.attempt('ok')['result'], {'exitCode': 0})
+            failed = self.attempt('input-fail', expect_error=True)
+        self.assertIsNone(failed['result'])
+        self.assertEqual(failed['state'], 'released')
+
+    def test_the_command_that_reads_a_large_input_is_exact_and_leaves_no_file(self):
+        def guest(attempt, record, args, *, timeout, data, canceled, interactive):
+            return subprocess.run(args, input=data, capture_output=True, timeout=timeout)
+        payload = os.urandom(1000)
+        with patch.object(tart_attempt, 'INPUT_PART', 300), patch.object(self.backend, 'guest', side_effect=guest) as sent:
+            command = self.backend.deliver({}, {}, ['/bin/sh', '-c', 'echo $$; exec /bin/cat', 'a b'], payload,
+                                           time.monotonic() + waiting.stretched(60), lambda: False)
+        self.assertEqual(sent.call_count, 4)
+        path = Path(command[4])
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as child:
+            pid, received = child.stdout.read().split(b'\n', 1)
+            self.assertEqual((int(pid), received), (child.pid, payload))
+        self.assertFalse(path.exists())
 
     def test_startup_refusal_retains_bounded_output_without_a_verdict(self):
         ended = self.attempt("startup-refused")
