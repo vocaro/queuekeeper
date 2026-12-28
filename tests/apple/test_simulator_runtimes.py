@@ -3,7 +3,7 @@ tests/integration/test_remote.py's RemoteRuntimeTests run it end to end through 
 import ast
 import base64
 import contextlib
-from io import BytesIO, StringIO
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -25,8 +25,7 @@ from queuekeeper_apple.simulators import runtime_host, runtimes
 
 
 def image(build, **record):
-    return {"build": build, "file": f"/images/{build}.dmg", "sizeBytes": 1 << 30, "architectures": ["arm64"],
-            "unreadable": None, "users": ["Example iPhone 1"], "state": "Ready", **record}
+    return {"build": build, "sizeBytes": 1 << 30, "architectures": ["arm64"], "users": ["Example iPhone 1"], "state": "Ready", **record}
 
 
 class PlanTests(unittest.TestCase):
@@ -35,16 +34,18 @@ class PlanTests(unittest.TestCase):
         stores = {runtimes.HERE: {"images": here_images}, "fake": {"images": there_images}}
         return runtimes.runtime_plan(found, stores, "fake")
 
-    def test_each_runtime_one_mac_lacks_is_copied_deleted_downloaded_or_named(self):
+    def test_each_runtime_one_mac_lacks_is_deleted_downloaded_or_named(self):
         plan = self.plan(["iOS 27.0 (A)", "iOS 27.1 (B)", "iOS 27.2 (C)", "xrOS 3.0 (D)", "Oddly named"], [],
-                         [image("A"), image("B", users=[]),
-                          image("C", file=None, unreadable="its image is not where simctl says"),
-                          image("D", file=None, unreadable="no image")], [])
+                         [image("A"), image("B", users=[]), image("D")], [])
         how = {step["runtime"]: step["how"] for step in plan}
-        self.assertEqual(how, {"iOS 27.0 (A)": "copy", "iOS 27.1 (B)": "delete", "iOS 27.2 (C)": "download",
+        self.assertEqual(how, {"iOS 27.0 (A)": "download", "iOS 27.1 (B)": "delete", "iOS 27.2 (C)": "download",
                                "xrOS 3.0 (D)": None, "Oddly named": None})
+        # One that simctl lists no image of has no size or architecture to go by.
+        unlisted = next(step for step in plan if step["build"] == "C")
+        self.assertEqual((unlisted["size"], unlisted["command"]), (runtimes.RUNTIME_ESTIMATE, [
+            "xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", "C"]))
         download = next(step for step in plan if step["how"] == "download")
-        self.assertEqual(download["command"], ["xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", "C",
+        self.assertEqual(download["command"], ["xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", "A",
                                                "-architectureVariant", "arm64"])
         self.assertEqual(download["command"], runtimes.download_command(download))
         self.assertIn("xcodebuild downloads no xrOS runtime", next(s for s in plan if s["build"] == "D")["why"])
@@ -146,16 +147,6 @@ class RegistrationTests(unittest.TestCase):
             with self.subTest(given), self.assertRaisesRegex(ValueError, "give --repeat N too"): words(*given)
 
 
-class ReceivedNameTests(unittest.TestCase):
-    def test_a_build_that_is_no_file_name_of_its_own_is_refused_before_anything_is_written(self):
-        with tempfile.TemporaryDirectory() as folder:
-            staging = Path(folder) / "staging"
-            for build in ("../elsewhere", "/tmp/x", "a/b", "", "22A1.."):
-                with self.subTest(build=build):
-                    self.assertIn("is no runtime build", runtime_host.receive(BytesIO(b"x"), staging, build, 1, "/X.app"))
-            self.assertFalse(staging.exists())
-
-
 class HostProgramTests(unittest.TestCase):
     """The runtime inventory and images' host program, which core remote.ask sends whole to another Mac."""
 
@@ -213,14 +204,13 @@ class HostProgramTests(unittest.TestCase):
         sent = []
         def ssh(host, script, **options):
             sent.append(script)
-            return subprocess.CompletedProcess(script, 0, stdout='{"images": [], "free": 1, "left": []}\n', stderr="")
+            return subprocess.CompletedProcess(script, 0, stdout='{"images": [], "free": 1}\n', stderr="")
         with patch.object(remote, "ssh", side_effect=ssh), patch.object(runtimes, "runtime_pins", return_value=["P"]):
-            self.assertEqual(runtimes.runtime_images("fake", "fake", "/X.app"), {"images": [], "free": 1, "left": []})
+            self.assertEqual(runtimes.runtime_images("fake", "fake", "/X.app"), {"images": [], "free": 1})
         program, request = shlex.split(sent[0])[2:]
         packed = re.search(r"b64decode\('([^']+)'\)", program).group(1)
         self.assertEqual(zlib.decompress(base64.b64decode(packed)).decode(), runtimes.PROGRAM.read_text())
-        self.assertEqual(json.loads(request), {"images": "/X.app", "staging": runtimes.RUNTIME_STAGING, "clear": False,
-                                               "pinned": ["P"]})
+        self.assertEqual(json.loads(request), {"images": "/X.app", "pinned": ["P"]})
 
     def test_a_delete_there_is_asked_of_the_plugins_program_and_here_runs_it_here(self):
         with patch.object(remote, "ask", return_value={"problem": None}) as ask, \
@@ -275,25 +265,19 @@ class MixedVersionTests(unittest.TestCase):
                 self.assertEqual(os.listdir(home), [])
 
     def test_the_plugin_asks_an_older_core_for_the_images_it_still_holds(self):
-        # A core from before send_file lists, deletes and copies the images itself.
+        # A core from before the plugin's host program lists and deletes the images itself.
         calls = []
         record = lambda name, value=None: (lambda *arguments: calls.append((name, arguments)) or value)
-        with patch.object(remote, "send_file"), \
-                patch.object(remote, "runtime_images", create=True, side_effect=record("images", {"images": []})), \
-                patch.object(remote, "send_runtime", create=True, side_effect=record("send")), \
-                patch.object(remote, "fetch_runtime", create=True, side_effect=record("fetch")), \
+        with patch.object(remote, "runtime_images", create=True, side_effect=record("images", {"images": []})), \
                 patch.object(offload_host, "delete_runtime", create=True, side_effect=record("delete here")), \
                 patch.object(remote, "ask", side_effect=lambda *arguments, **options: calls.append(
                     ("ask", arguments, options)) or {"problem": None}), \
                 patch.object(runtimes, "runtime_pins", return_value=[]):
-            del remote.send_file
             self.assertTrue(runtimes.older_core())
             self.assertEqual(runtimes.runtime_images("fake", "fake", "/X.app"), {"images": []})
-            runtimes.send_runtime("fake", image("B"), "/X.app", None)
-            runtimes.fetch_runtime("fake", image("B"), "/X.app", None)
             runtimes.delete_runtime("fake", runtimes.HERE, "/X.app", "B")
             runtimes.delete_runtime("fake", "fake", "/X.app", "B")
-        self.assertEqual([call[0] for call in calls], ["images", "send", "fetch", "delete here", "ask"])
+        self.assertEqual([call[0] for call in calls], ["images", "delete here", "ask"])
         # The older core's own offload_host.py answers the delete there: no program of the plugin's is sent.
         self.assertEqual(calls[-1][2], {})
         self.assertFalse(runtimes.older_core())

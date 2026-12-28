@@ -18,7 +18,7 @@ so it has no Mac: no lane a test runs, in this process or a child, reaches a rea
 a farm Mac writes its fake one into its farm (test_support.farm), and no connection to it, by ssh or name
 resolution, reaches a real Mac of that name (STAND_INS, vocaro/queuekeeper#231).
 
-`qk doctor` also fixes the Macs itself: it evens out their runtimes, deleting or copying them, and
+`qk doctor` also fixes the Macs itself: it deletes a simulator runtime only one has that nothing uses, and
 shuts down stale pool simulators (cli.fix_hosts). Most doctor tests compare this Mac with the real
 other Mac, so cli.fix_hosts is replaced here by one that changes nothing; a test of the fixes calls
 FIX_HOSTS, the real one, against fakes. A heavy run here reaps this Mac first (cli.reap_here); QUEUEKEEPER_REAP_BEFORE_RUN

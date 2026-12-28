@@ -4165,8 +4165,7 @@ qk remote run LANE --host NAME
 A [relayed connection](https://tailscale.com/docs/reference/connection-types), as when a network
 blocks UDP, is slower. Then restart the farm Mac and, without touching it, run `ssh ALIAS true`
 again. Connect with Screen Sharing over the VPN, log in to whatever your lanes need, and check the
-same commands once more. Run `qk doctor --check-only` from far away: plain `qk doctor` may [copy
-simulator runtimes](#simulator-runtimes) of several gigabytes over that link.
+same commands once more.
 
 #### When you cannot reach it
 
@@ -5245,25 +5244,24 @@ explicitly install a Homebrew formula, run a separate command such as
 qk remote setup --runtimes [--check]
 ```
 
-Run it at setup and whenever either Mac gains a runtime; `qk doctor` runs it itself when the
-runtimes differ. The Apple plugin adds `--runtimes`, which a project without that plugin does not have. It
-makes the Macs hold the same runtimes of this Mac's Xcode:
+Run it at setup and whenever either Mac gains a runtime. The Apple plugin adds `--runtimes`, which
+a project without that plugin does not have. It makes the Macs hold the same runtimes of this Mac's
+Xcode:
 
 - A runtime on one Mac only that nothing uses (no pin and no device record names it) is deleted
-  there. One that is used is copied across over SSH as a disk image, so a beta Apple no longer
-  serves arrives exactly; only an unreadable image is downloaded instead.
+  there. One that is used is downloaded from Apple, by its build, on the Mac that lacks it.
+- When Apple no longer offers a build, as for an old beta, the download fails and the Macs still
+  differ. Move what uses that runtime to one both Macs have, then run the command again.
 - It deletes nothing while any simulator runs on that Mac, since that can crash them all, and
   exits 1 naming them. Run it again once none runs.
-- It refuses a copy that would leave less than 40 GiB free.
-- It exits 0 only when the runtimes match. Five runtimes move about 40 GB, so run it in the
-  background; its last line is the outcome.
+- It refuses a download that would leave less than 40 GiB free.
+- It exits 0 only when the runtimes match. A runtime is about 8 GB, so run it in the background;
+  its last line is the outcome.
 
-`qk doctor` starts these copies, downloads and deletions without asking, printing each runtime and
-its size as it reaches it. A copy that is interrupted starts over the next time. On a slow or
-metered link between the Macs, such as a phone hotspot or hotel Wi-Fi, run `qk doctor --check-only`
-instead: it moves and deletes no runtime, and it also [skips doctor's other
-repairs](#checking-a-projects-setup). `qk remote setup --runtimes --check` lists what would be
-copied, downloaded or deleted, with sizes, and changes nothing.
+`qk doctor` downloads no runtime. It reports a difference as an error, and lists each missing runtime
+with its size and this command in `runtimesMissing`. It does delete a runtime that only one Mac has and
+nothing uses. `qk remote setup --runtimes --check` lists what would be downloaded or deleted, with
+sizes, and changes nothing.
 
 #### Private sources
 
@@ -5794,7 +5792,8 @@ the other Mac; keep this Mac awake. ssh drops a connection after about two minut
 `qk doctor` reports a refused login and leading addresses that do not answer as errors. It marks an
 unreachable Mac as `unchecked`. When the project enables the Apple plugin, doctor also compares
 the Macs' default Xcode, the Xcode at this Mac's developer directory, and its simulator runtimes.
-It reports differences, tries to even out the runtimes, and shuts down stale pool simulators.
+It reports differences, deletes a runtime only one Mac has that nothing uses, and shuts down stale
+pool simulators.
 When the sender reports an Xcode version for a dispatch, the receiver must report the same
 version and build at the selected developer directory before work can start. Doctor also keeps
 each Mac's own Queuekeeper checkout current when it safely can.
@@ -8197,8 +8196,8 @@ no repair. It skips all of these:
 - putting back what a run that died left changed on this Mac
 - repairing Git hook configuration
 - putting the device record right, such as an overdue notification silencing
-- with the Apple plugin, [evening out simulator runtimes](#simulator-runtimes) between the Macs,
-  shutting down stale pool simulators on them and deleting Xcode's default simulators on this Mac
+- with the Apple plugin, deleting a [simulator runtime](#simulator-runtimes) that only one Mac has and
+  nothing uses, shutting down stale pool simulators on them and deleting Xcode's default simulators on this Mac
 - fast-forwarding each farm Mac's own Queuekeeper checkout, and checking that it has the
   [folders the project's plugins load from](#plugin-folders-beside-a-project)
 - running toolchain verification commands; it reports the last evidence instead

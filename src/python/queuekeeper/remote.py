@@ -4359,63 +4359,6 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# Bytes of a file send_file reads and sends at once.
-SEND_CHUNK = 8 << 20
-
-
-def send_file(host, program, request, path, report):
-    """Send the file at path to host as the standard input of program, a standalone host program such as a plugin's
-    (ask), run there with request; report is given the bytes sent so far, and may raise to stop. Return its answer,
-    a dict, or None, and why the send failed, or None. A plugin's host program says what it made of the bytes, such
-    as the Apple plugin's runtime image added (queuekeeper_apple/simulators/runtimes.send_runtime)."""
-    command = [*SSH, *moved(host), host, login(host_command(Path(program).read_text(), json.dumps(request)))]
-    failure = None
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          env=environment()) as channel:
-        try:
-            with open(path, "rb") as source:
-                sent = 0
-                for chunk in iter(lambda: source.read(SEND_CHUNK), b""):
-                    channel.stdin.write(chunk)
-                    sent += len(chunk)
-                    report(sent)
-        except BrokenPipeError:
-            pass  # Another Mac stopped reading, and its answer says why.
-        except OSError as error:
-            failure = f"reading {path} failed: {error}"
-        finally:
-            # The end of its standard input ends the file there, and the program there sees it short.
-            with contextlib.suppress(OSError): channel.stdin.close()
-        reply = channel.stdout.read().decode(errors="replace")
-    if channel.returncode == 255: return None, f"{host} cannot be reached: {last_line(reply) or 'ssh exited 255'}"
-    try:
-        result = json.loads(last_line(reply))
-    except (TypeError, ValueError):
-        result = None
-    if not isinstance(result, dict):
-        return None, failure or f"{host} gave no answer (exit {channel.returncode}): {last_line(reply) or 'no output'}"
-    return result, failure
-
-
-def fetch_file(host, path, read):
-    """Read the file at path on host over SSH: read is given the stream of its bytes and returns None once it has
-    what it needs, else why not. Return what read returned, and to a failure, how ssh or cat ended when either
-    failed. A stop that ends read ends cat too."""
-    # cat needs no login shell, whose profile could write into the file's bytes.
-    command = [*SSH, *moved(host), host, shlex.join(["cat", path])]
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env=environment()) as channel:
-        try:
-            failure = read(channel.stdout)
-        finally:
-            channel.stdout.close()
-        error = channel.stderr.read().decode(errors="replace")
-    if failure and channel.returncode:
-        failure += (f"; {'ssh' if channel.returncode == 255 else 'cat'} exited {channel.returncode}: "
-                    f"{last_line(error) or 'no output'}")
-    return failure
-
-
 def first(root, config, lane, arguments, expect, fallback=True, queue_gate=False, exclude=None, *, hosts=None):
     """Offer a lane to another Mac to start now, once (Offer.make), and return the Offer.
 

@@ -457,7 +457,7 @@ class SimulatorTests(Fixture):
         self.assertEqual(items["beta"].status, disk.KEPT)
         self.assertIn("superseded by 24A434", items["beta"].reason)
         self.assertIn("the 2 simulators on its identifier there count as used, so `qk remote setup --runtimes` "
-                      "would copy it back here", items["beta"].reason)
+                      "would download it here again", items["beta"].reason)
         self.assertEqual(items["unused"].status, disk.KEPT)
         self.assertIn("could not be listed", items["unused"].reason)
         items = found({"error": "it did not answer in 180s"})

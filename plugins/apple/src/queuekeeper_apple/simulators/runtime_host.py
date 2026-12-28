@@ -5,10 +5,9 @@ Like core queuekeeper/offload_host.py, it imports nothing but the standard libra
 toolkit or this plugin is checked out there, and Python 3.9, a Mac's system Python, runs it. Core remote.ask sends
 it whole, with a request as its one argument (remote.ask's program): `{"toolchain": DEVELOPER_DIR}` reads that
 Xcode's version and available runtimes. `{"inventory": DEVELOPER_DIR}` reads this Mac's default Xcode, with
-the selected Xcode's runtimes, for `qk doctor` (inventory). `{"images": DEVELOPER_DIR, ...}` lists the Mac's runtime images and
-what an earlier copy left staged (images, stage), `{"deleteRuntime": ...}` deletes one that
-no simulator but Xcode's defaults uses (delete_runtime), and `{"receive": ...}` adds one read from standard input,
-which core remote.send_file streams to it (receive). It prints its answer as one line of JSON.
+the selected Xcode's runtimes, for `qk doctor` (inventory). `{"images": DEVELOPER_DIR, ...}` lists the Mac's runtime images
+with its free space (stored), and `{"deleteRuntime": ...}` deletes one that
+no simulator but Xcode's defaults uses (delete_runtime). It prints its answer as one line of JSON.
 
 Since the sending Mac sends this file with each request, the other Mac's own toolkit and plugin revisions do not
 matter to it. A core from before this file existed answered these requests itself, in offload_host.py."""
@@ -21,13 +20,9 @@ import plistlib
 import pwd
 import re
 import shutil
-import signal
 import subprocess
 import sys
-import threading
 
-# Bytes of a runtime image read or written at once.
-CHUNK = 8 << 20
 # The platform a runtime image names when simctl gives no runtime bundle to name it by.
 PLATFORMS = {"com.apple.platform.iphonesimulator": "iOS", "com.apple.platform.appletvsimulator": "tvOS",
              "com.apple.platform.watchsimulator": "watchOS", "com.apple.platform.xrsimulator": "visionOS"}
@@ -36,8 +31,6 @@ PLATFORMS = {"com.apple.platform.iphonesimulator": "iOS", "com.apple.platform.ap
 DEVICE_RECORD = "Library/Application Support/queuekeeper/device-handoff.json"
 # Device records older toolkits left, which devices.LEGACY names and disk still reads.
 LEGACY_RECORDS = "/private/tmp/*device-handoff*.json"
-# Set by a stop or a dropped connection, which ends a copy there (receive).
-_stop = threading.Event()
 
 
 def output(command, environment=None, *, timeout=60):
@@ -88,27 +81,6 @@ def inventory(developer_dir, selected_xcode):
 
 def record_path():
     return Path(os.environ.get("QUEUEKEEPER_DEVICE_RECORD") or Path(pwd.getpwuid(os.getuid()).pw_dir) / DEVICE_RECORD)
-
-
-def image_file(record):
-    """The file of the disk image that a record of `simctl runtime list` names, and None; or None and
-    why no such file can be read. simctl names a disk image by its own path, and a cryptex by its
-    asset's AssetData folder, whose Restore folder holds the image beside the cryptex's signatures.
-    Either file's size is the record's sizeBytes (Xcode 27.2 on macOS 27.0.1 and 27.2, October 2026)."""
-    path, size = record.get("path"), record.get("sizeBytes")
-    if not path or not isinstance(size, int):
-        return None, "simctl names no path and size of its image"
-    path = Path(path)
-    try:
-        candidates = [path] if path.is_file() else sorted((path / "Restore").glob("*.dmg"))
-        matching = [candidate for candidate in candidates if candidate.is_file() and candidate.stat().st_size == size]
-    except OSError as error:
-        return None, f"{path} cannot be read: {error}"
-    if len(matching) != 1:
-        return None, f"{path} holds no single disk image of its {size} bytes"
-    if not os.access(matching[0], os.R_OK):
-        return None, f"{matching[0]} cannot be read"
-    return str(matching[0]), None
 
 
 def xcode_defaults():
@@ -212,7 +184,7 @@ def recorded_builds():
 
 def images(developer_dir, pinned=()):
     """The runtime disk images `simctl runtime list` reports, each with the runtime it holds named as
-    toolchain names it, NAME (BUILD), its image file, and in users the simulators on its runtime
+    toolchain names it, NAME (BUILD), and in users the simulators on its runtime
     identifier but Xcode's defaults (runtime_users), or None when those cannot be listed. None when
     simctl lists no images.
 
@@ -238,14 +210,13 @@ def images(developer_dir, pinned=()):
         bundle = Path(record.get("runtimeBundlePath") or "")
         name = bundle.stem if bundle.suffix == ".simruntime" else \
             f"{PLATFORMS.get(record.get('platformIdentifier'), record.get('platformIdentifier'))} {record.get('version')}"
-        file, unreadable = image_file(record)
         identifier, build = record.get("runtimeIdentifier"), record["build"]
         superseded = chosen.get(identifier) if chosen.get(identifier, build) != build else None
         kept = superseded and (build in pinned or recorded is None or build in recorded)
         found.append({"runtime": f"{name} ({build})", "name": name, "build": build,
                       "identifier": record.get("identifier"), "state": record.get("state"),
                       "sizeBytes": record.get("sizeBytes"), "architectures": record.get("supportedArchitectures") or [],
-                      "file": file, "unreadable": unreadable, "supersededBy": superseded,
+                      "supersededBy": superseded,
                       "users": None if users is None or not identifier else [] if superseded and not kept
                       else users.get(identifier, [])})
     return sorted(found, key=lambda image: image["runtime"])
@@ -276,53 +247,9 @@ def delete_runtime(developer_dir, build, pinned=()):
     return None
 
 
-def stage(directory, clear):
-    """The free bytes where runtime images are staged, and the staged images an earlier copy left
-    there, which clear removes. Only clear creates the directory."""
-    directory = Path(directory)
-    if clear: directory.mkdir(parents=True, exist_ok=True)
-    left = sorted(path.name for path in directory.glob("*.dmg*")) if directory.is_dir() else []
-    if clear:
-        for name in left: (directory / name).unlink(missing_ok=True)
-    existing = next(path for path in (directory, *directory.parents) if path.exists())
-    return {"free": shutil.disk_usage(existing).free, "left": left}
-
-
-def receive(stream, directory, build, size, developer_dir, progress=None):
-    """Stage a runtime image read from stream in directory, then have simctl add it, moving it into
-    simctl's own storage. Only an image of exactly size bytes is added, and whatever fails removes
-    the staged file, so a failed copy adds nothing and leaves nothing behind. Return None once the
-    image is added, else why it was not. progress, given the bytes received so far, may raise to stop."""
-    # The other Mac named it, and it becomes a file name here.
-    if not re.fullmatch(r"[A-Za-z0-9]+", build): return f"{build!r} is no runtime build"
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    partial, staged = directory / f"{build}.dmg.partial", directory / f"{build}.dmg"
-    try:
-        received = 0
-        with partial.open("wb") as file:
-            while not _stop.is_set():
-                chunk = stream.read(CHUNK)
-                if not chunk: break
-                file.write(chunk)
-                received += len(chunk)
-                if progress is not None: progress(received)
-        if _stop.is_set(): return "stopped before it was added"
-        if received != size: return f"received {received} of its {size} bytes"
-        partial.rename(staged)
-        # In a session of its own, so a terminal's interrupt cannot end it halfway through.
-        added = subprocess.run(["xcrun", "simctl", "runtime", "add", str(staged), "--move"], stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, env={**os.environ, "DEVELOPER_DIR": developer_dir},
-                               start_new_session=True)
-        if added.returncode:
-            lines = [line.strip() for line in (added.stderr + added.stdout).splitlines() if line.strip()]
-            return f"simctl runtime add exited {added.returncode}: {lines[-1] if lines else 'no output'}"
-        return None
-    except OSError as error:
-        return f"staging it in {directory} failed: {error}"
-    finally:
-        # simctl removes the staged file once it holds the image; a failure leaves it to remove.
-        for path in (partial, staged): path.unlink(missing_ok=True)
+def stored(developer_dir, pinned=()):
+    """This Mac's runtime images and the free bytes of the volume its home and CoreSimulator's images share."""
+    return {"images": images(developer_dir, pinned), "free": shutil.disk_usage(Path.home()).free}
 
 
 def answer(request):
@@ -335,15 +262,7 @@ def answer(request):
     if "deleteRuntime" in request:
         deleted = request["deleteRuntime"]
         return {"problem": delete_runtime(deleted["developer"], deleted["build"], deleted.get("pinned") or ())}
-    if "images" in request:
-        return {"images": images(request["images"], request.get("pinned") or ()),
-                **stage(Path.home() / request["staging"], request.get("clear"))}
-    # A stop or a dropped connection ends the copy, and the staged file is removed.
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(number, lambda *_: _stop.set())
-    copy = request["receive"]
-    return {"failed": receive(sys.stdin.buffer, Path.home() / copy["staging"], copy["build"], copy["size"],
-                              copy["developerDir"])}
+    return stored(request["images"], request.get("pinned") or ())
 
 
 if __name__ == "__main__":

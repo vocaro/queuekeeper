@@ -19,7 +19,7 @@ def inventories(store):
                              for _, record in images]}
     disks = {record["build"]: {
         "build": record["build"], "identifier": record["build"], "kind": "Patchable Cryptex Disk Image",
-        "path": str(image.parents[1]), "sizeBytes": image.stat().st_size + bool(record.get("unreadable")),
+        "path": str(image.parents[1]), "sizeBytes": image.stat().st_size,
         "state": "Ready", "version": record["name"].split()[-1], "supportedArchitectures": ["arm64"],
         "platformIdentifier": "com.apple.platform.iphonesimulator",
         "runtimeBundlePath": f"/Library/Developer/CoreSimulator/Volumes/{record['build']}/{record['name']}.simruntime",

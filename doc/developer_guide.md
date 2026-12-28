@@ -3227,10 +3227,12 @@ command here.
 
 The Apple plugin adds `qk remote setup --runtimes` ([options of a core command](#adding-options-to-a-core-command)),
 which runs its plan and its order (`queuekeeper_apple/simulators/runtimes.py`): which
-runtime each Mac lacks, and whether it is deleted, copied as its disk image or downloaded by its
-build. `qk doctor` runs the same plan when the runtimes differ. The Apple plugin runs the
-planned Xcode download on the target Mac, and holds the staging folders, the lock and the builds to keep.
-Core `remote.py` provides the SSH transport it uses for the download, the plugin's host program and image files.
+runtime each Mac lacks, and whether it is deleted or downloaded from Apple by its
+build. No runtime is copied between the Macs, so that Apple's own tool installs each one. `qk doctor` runs
+the same plan when the runtimes differ, but only its deletions: a repair that moves gigabytes is
+reported with its command, never started by a diagnosis (vocaro/queuekeeper#661). The Apple plugin runs the
+planned Xcode download on the target Mac, and holds the lock and the builds to keep.
+Core `remote.py` provides the SSH transport it uses for the download and the plugin's host program.
 Without the plugin, `qk` has no `--runtimes`.
 
 `qk doctor` asks each function in `plugins.HOST_INVENTORY_READS` to add its platform's inventory to the
@@ -3277,12 +3279,10 @@ older Apple plugin registers none of them, so a dispatch then matches no Xcode a
 neither fails. A newer Apple plugin with an older core registers none of them either, so the core does both itself.
 
 The plugin reads the selected Xcode and available runtimes when it plans a repair and after it runs.
-`queuekeeper_apple/simulators/runtime_host.py` also lists the images and what an earlier copy left
-staged, deletes one that nothing uses, and adds one read from standard input. Like
+`queuekeeper_apple/simulators/runtime_host.py` also lists the images and deletes one that nothing uses. Like
 `offload_host.py`, it imports only the standard library and runs on Python 3.9. This Mac imports
-it. For another Mac, `remote.ask` with `program` sends it whole with the request,
-`remote.send_file` streams an image to it there, and `remote.fetch_file` reads another Mac's
-image with `cat` for it here. `offload_host.py` no longer answers `images`, `deleteRuntime` or
+it. For another Mac, `remote.ask` with `program` sends it whole with the request.
+`offload_host.py` no longer answers `images`, `deleteRuntime` or
 `receive`. The architecture check holds it to no `simctl runtime` command.
 
 **Mixed versions.** The sending Mac sends each host program with every request, so another Mac's
@@ -3293,9 +3293,10 @@ the Apple plugin on the sending Mac come from the same revision:
   `send_runtime`, `fetch_runtime` or `download_runtime` raises an `AttributeError` that says where it went (the
   core's `remote.__getattr__`). `offload_host.py` answers a moved request with a refusal in the
   words the older caller reads, and does not run it as a plan (`offload_host.MOVED_REQUESTS`).
-  An older plugin's doctor also calls `remote.match_runtimes`, which the core no longer has.
+  An older plugin's doctor also calls `remote.match_runtimes`, which the core no longer has. A plugin from
+  before the core lost `remote.send_file` takes this core for an older one, and its runtime setup stops with an error.
 - A newer plugin with an older core works. The plugin uses the older core's own image functions
-  when the core has no `remote.send_file` (`simulators.runtimes.older_core`).
+  when the core still has `remote.runtime_images` (`simulators.runtimes.older_core`).
 - A core and a plugin on either side of [the options hook](#adding-options-to-a-core-command) do not load
   together: a plugin that calls `plugins.add_options` stops with exit 70 on a core without it. Upgrade both.
 
@@ -3402,8 +3403,8 @@ say how long this Mac slept.
 ### Keeping the Macs alike
 
 `qk doctor` compares the Macs (`cli.fix_hosts` holds what it fixes): default Xcode, the Xcode at
-this Mac's developer directory, simulator runtimes (evened out as `qk remote setup --runtimes`
-does, an error only when that fails), refused logins, and per Mac a `connection` record of each
+this Mac's developer directory, simulator runtimes (an error that names `qk remote setup --runtimes`
+once it has deleted what nothing uses), refused logins, and per Mac a `connection` record of each
 resolved address and its connect time. It shuts down stale pool simulators on each Mac that
 answered and lists processes earlier runs left there. An unreachable Mac is `unchecked`.
 
