@@ -73,6 +73,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/environment_attempts.py` | The host-owned lifecycle of each isolated attempt ([recovery](#environment-attempt-recovery)) |
 | `src/python/queuekeeper/mac_setup.py` | `qk farm setup`: one Mac's plan or install for every known project |
 | `src/python/queuekeeper/toolchain_plan.py`, `toolchains.py` | Committed installation plans and standalone host-tool verification |
+| `src/python/queuekeeper/toolchain_upgrade.py` | `qk remote setup --upgrade`: compares the Macs' versions, and upgrades through `toolchain_install` |
 | `src/python/queuekeeper/toolchain_install.py` | Their installation on the receiving Mac: `fetch` downloads without admission, since even one slot would keep whole-host work waiting, and `execute` installs under an exclusive one |
 | `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
 | `src/python/queuekeeper/isolation.py` | Lane isolation requirements and checks before loading project code |

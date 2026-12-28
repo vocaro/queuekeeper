@@ -4893,7 +4893,8 @@ checks that Mac.
 
 If no Mac passes the check, nothing runs, and the lane exits 78 with each Mac's reason. The merge queue counts
 that as a run without a verdict. `qk doctor` warns of a toolchain that no Mac passes, and of a tool whose version
-differs between the Macs that pass, since a lane's result may then depend on the Mac.
+differs between the Macs that pass, since a lane's result may then depend on the Mac. [Upgrade
+it](#bringing-a-tool-to-the-same-version-on-every-mac), or declare an exact `version`.
 
 Passing the check does not prove that a lane works on a Mac, since a check cannot see everything a lane needs, such as a
 font. If a lane fails only on one Mac, whose name the failure gives, repair that Mac or keep the lane off it with
@@ -5017,6 +5018,39 @@ Queuekeeper process on this Mac may run from it too. The plan names it as a conf
 another one, or run the `brew upgrade` that the message gives while no Queuekeeper command or queue worker runs here. A
 `command` or `script` step can also replace that Python or Homebrew itself, and nothing can tell beforehand, so read such
 a step before you approve it.
+
+#### Bringing a tool to the same version on every Mac
+
+Setup skips a tool that passes its check, so a Mac can keep an older version that is still allowed. This command
+compares the declared tools on this Mac and each Mac of the farm that takes work:
+
+```sh
+qk remote setup --upgrade                                      # show what differs, and what upgrading would change
+qk remote setup --upgrade --toolchain book-tools --rev COMMIT --allow-shared-changes   # upgrade those tools
+```
+
+By itself it upgrades nothing, though Homebrew fetches its package descriptions afresh on each Mac. For each tool that
+differs it lists, Mac by Mac, the packages Homebrew would upgrade, shared libraries included, with both versions, and
+the installed packages that use them. It ends with the command that upgrades them. That command shows the list again, then
+upgrades one Mac after another as an [install](#declared-toolchains) does, with the same downloads beforehand, exclusive
+admission and [checks afterwards](#shared-host-installer-safety). It installs no other tool, and stops at the first
+Mac where something fails.
+
+It compares only Macs that pass the toolchain's check, and only tools whose check gives a version, with `atLeast` or
+`version`. It names the rest.
+
+**It cannot always make the versions equal.** Homebrew installs only its current version, so a tool can move forward on
+every Mac, but not to a version you choose. The command says why, leaves that tool alone on every Mac and exits 1 when:
+
+- a Mac already has a version that Homebrew no longer installs, or a pinned package;
+- Homebrew's current version differs between the Macs;
+- the tool does not come from Homebrew, or its step needs the owner;
+- setup would refuse the step: it conflicts with another toolchain, or replaces the Python that runs setup;
+- another copy, such as one installed by hand in `~/.local/bin`, comes before Homebrew's on the toolchain's search path,
+  so that it would still run after the upgrade. The command names both copies. Remove or rename the one in the way, or add
+  Homebrew's directory to the toolchain's `paths`.
+
+After each upgrade it checks again which copy runs, and fails if it is not Homebrew's.
 
 #### Downloading before the Mac is held
 

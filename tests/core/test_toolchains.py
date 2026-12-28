@@ -236,6 +236,7 @@ class Toolchains(unittest.TestCase):
                 self.assertIn("second: compiler: demo: wrong version /opt/demo/demo (1.0, requires 2.1 or newer)", none)
                 [differs] = self.doctor([reading("2.1"), reading("2.4")], check_only=check_only)
                 self.assertIn("compiler: demo differs between the Macs that pass its check (this Mac 2.1, second 2.4)", differs)
+                self.assertIn("`qk remote setup --upgrade --toolchain compiler`", differs)
         [excluded] = self.doctor([reading("2.1"), reading("2.1")], excludes={"toolchains": {"compiler": "kept free"}})
         self.assertIn("exclude the toolchain compiler: kept free", excluded)
 
