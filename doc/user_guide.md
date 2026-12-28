@@ -5417,7 +5417,8 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   here: its directory is outside the checkout or ignored by Git; its arguments name a path only
   this Mac has (this checkout's absolute path, `/tmp`, a scratchpad, anything under `~`, an
   existing ignored file such as a scratch script, a physical device, or with the Apple plugin a pool
-  simulator); or the environment sets a `TEST_RUNNER_` variable, or, with the Apple plugin, `DEVELOPER_DIR`. System paths
+  simulator); the environment sets a `TEST_RUNNER_` variable, or, with the Apple plugin, `DEVELOPER_DIR`; or the command
+  is `qk android cargo` and the environment sets a variable that `android.cargo.pass` names. System paths
   such as `/usr` and `/opt/homebrew` do not count. Bare runners such as `qk unittest` in a
   project without `scripts/qk` use the dispatched toolkit on the receiving Mac. Their own
   arguments still follow the same path rules. For a direct `python3 -c` command, path checks read
@@ -5548,7 +5549,9 @@ environment. Pass lane settings as arguments after `--`, such as
 add to each command's environment is computed on the Mac running it. This lets a plugin supply
 the path to its toolkit package from its checkout on that Mac. For commands sent to another Mac,
 `QUEUEKEEPER_ROOT` names the Queuekeeper checkout selected for that run.
-Give `qk admit` a variable in the command itself, as in `qk admit -- env NAME=VALUE COMMAND`. A value
+Give `qk admit` a variable in the command itself, as in `qk admit -- env NAME=VALUE COMMAND`. `qk android cargo`
+stays on this Mac while the shell sets a variable that its `pass` setting names, and says which. `qk remote admit`
+sends it all the same, and warns ([Cargo builds for Android](../plugins/android/src/queuekeeper_android/README.md#cargo-builds-for-android)). A value
 supplied by a plugin takes precedence over the shell's value on either Mac.
 
 A lane whose wrapper reads caller settings can list them by name in `queuekeeper.json`, for
