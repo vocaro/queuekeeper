@@ -4198,7 +4198,8 @@ class CpuBusyTests(unittest.TestCase):
         self.run_for(10, 40)
         with patch.object(offload_host, "cpu_ticks", return_value=list(self.counters)), \
                 patch.object(offload_host.time, "time", return_value=self.clock[0]), \
-                patch.object(offload_host.time, "sleep", side_effect=AssertionError("waited with a sample to read")):
+                patch.object(offload_host, "time", wraps=time,
+                             **{"sleep.side_effect": AssertionError("waited with a sample to read")}):
             self.assertEqual(offload_host.cpu_busy(self.directory), 40.0)
         self.assertEqual(offload_host.busy_share([0, 0, 0, 0], [25, 25, 40, 10]), 60.0)
 

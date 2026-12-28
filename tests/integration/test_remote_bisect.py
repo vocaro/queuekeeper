@@ -288,7 +288,7 @@ class RemoteBisectTests(RemoteCase):
 
         with patch.object(offered, "attempt", side_effect=busy), \
                 patch.object(remote.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(remote.time, "sleep", side_effect=release), patch.object(remote, "FREE_WAIT", 5), \
+                patch.object(remote, "time", wraps=time, sleep=release), patch.object(remote, "FREE_WAIT", 5), \
                 contextlib.redirect_stderr(StringIO()):
             result = remote.wait_beside(offered, admit, 8, remote.HERE, released)
         self.assertIs(result, admitted)
@@ -318,7 +318,8 @@ class RemoteBisectTests(RemoteCase):
             raise remote.Busy("admission timed out")
 
         with patch.object(offer, "attempt", side_effect=busy) as attempted, \
-                patch.object(remote.time, "sleep", side_effect=AssertionError("waited after companion ended")), \
+                patch.object(remote, "time", wraps=time,
+                             **{"sleep.side_effect": AssertionError("waited after companion ended")}), \
                 contextlib.redirect_stderr(StringIO()):
             status = remote.wait_beside(offer, lambda _: self.fail("admitted after companion ended"),
                                         5400, remote.HERE, released)
@@ -369,7 +370,8 @@ class RemoteBisectTests(RemoteCase):
                     # The newer half gates in turn once the worker has handled its companion's verdict.
                     with patch.object(remote, "places_for", side_effect=AssertionError("made a reservation")), \
                             patch.object(offer, "attempt", side_effect=AssertionError("sent an offer")), \
-                            patch.object(remote.time, "sleep", side_effect=AssertionError("waited for an absent Mac")), \
+                            patch.object(remote, "time", wraps=time,
+                                         **{"sleep.side_effect": AssertionError("waited for an absent Mac")}), \
                             contextlib.redirect_stderr(StringIO()) as error:
                         result = remote.wait_beside(offer, lambda _: self.fail("started a speculative gate"), 5400,
                                                     companion, released)

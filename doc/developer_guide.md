@@ -107,6 +107,11 @@ discovered the plugin that fills the slot. Read the slot when forming the assert
 needs a stub, finish any plugin discovery first and replace the slot itself with
 `patch.object(plugins, "DEVICES", stub)`. Give the stub every attribute the code under test reads.
 
+A test that acts when the code under test sleeps replaces that module's own `time`, as in
+`patch.object(remote, "time", wraps=time, sleep=step)`. `patch.object(remote.time, "sleep", step)`
+replaces the sleep of the whole process, so another thread, or `subprocess` waiting for a command to
+exit, runs `step` early (vocaro/queuekeeper#684). A patch that only skips the wait may use either.
+
 ### Test fixtures and plugins
 
 A test module asks for two things apart from each other.
