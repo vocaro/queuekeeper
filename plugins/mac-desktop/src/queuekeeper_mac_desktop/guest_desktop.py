@@ -234,7 +234,7 @@ def signed_request(recipe, request):
     return desktop_service.seal(service["key"], request) if service else request
 
 
-def signed_reply(recipe, reply):
+def signed_reply(recipe, reply, operation="work"):
     service = recipe.get("desktopService")
     if not service: return reply
     try:
@@ -262,7 +262,7 @@ def signed_reply(recipe, reply):
         # The service answers with fixed words of its own, so one without a sentence here can be shown as it is.
         code = str(reply["error"])
         if len(code) > 60 or not re.fullmatch(r"[a-z]+(-[a-z]+)*", code): code = "unknown reason"
-        raise ValueError("guest desktop service refused the operation: " + reasons.get(code, code))
+        raise ValueError(f"guest desktop service refused the operation {operation}: " + reasons.get(code, code))
     return reply
 
 
@@ -274,4 +274,4 @@ def exchange(guest, recipe, request, timeout, restoring):
         raise ValueError(SERVICE_UNAVAILABLE.decode())
     if result.returncode or len(result.stdout) > 65536:
         raise ValueError('guest desktop runner unavailable')
-    return signed_reply(recipe, json.loads(result.stdout))
+    return signed_reply(recipe, json.loads(result.stdout), request['operation'])
