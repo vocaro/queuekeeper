@@ -155,34 +155,83 @@ def brew(args, env, timeout=120):
 
 
 CHANGE = re.compile(r"(\S+)\s+(\S+)\s+->\s+(\S+)")
+# A new package with its version and perhaps its size: "rust 1.100.1 (90MB)".
+NEW = re.compile(r"(\S+)\s+(\d\S*)(?:\s+\(.*\))?\s*\Z")
 
 
-def upgrades_in(output):
-    """The installed packages that a `brew install --dry-run` would change, as {name, from, to}. ValueError for output
+def packages_in(output):
+    """The packages that a `brew install --dry-run` would install or change, as {name, from, to, installed, cask}:
+    installed says that it replaces an installed one, and cask that Homebrew called it a cask. ValueError for output
     this does not know, which must never read as "nothing changes"."""
-    found, verb, understood = {}, None, "already installed" in output
+    found, verb, cask, understood = {}, None, False, "already installed" in output
     for line in output.splitlines():
         if line.startswith("==> "):
-            heading = re.match(r"==> (?:Would )?(\w+) \d+ (?:formula|dependenc|dependent|cask)", line)
+            heading = re.match(r"==> (?:Would )?(\w+) \d+ (formula|dependenc|dependent|cask)", line)
             verb = heading[1].lower() if heading and ("Would " in line or "Reinstalling" in line) else None
+            cask = bool(heading) and heading[2] == "cask"
             if verb in ("install", "upgrade", "reinstall", "reinstalling"): understood = True
             elif line.startswith("==> Would "): raise ValueError(f"unknown change: {line[4:]}")
         elif verb in ("upgrade", "reinstall", "reinstalling") and line.strip():
-            change = CHANGE.match(line)
-            if change: found[change[1]] = {"name": change[1], "from": change[2], "to": change[3]}
+            change, kind = CHANGE.match(line), {"installed": True, "cask": cask}
+            if change: found[change[1]] = {"name": change[1], "from": change[2], "to": change[3], **kind}
             elif "->" in line: raise ValueError(f"unknown change: {line}")
             else:  # Names alone, as for casks and rebuilt dependents.
-                for name in re.split(r"[\s,]+", line.strip()): found[name] = {"name": name, "from": None, "to": None}
+                for name in re.split(r"[\s,]+", line.strip()): found[name] = {"name": name, "from": None, "to": None, **kind}
+        elif verb == "install" and line.strip():
+            new, kind = NEW.match(line), {"from": None, "installed": False, "cask": cask}
+            if new: found.setdefault(new[1], {"name": new[1], "to": new[2], **kind})
+            else:  # Names alone, as for casks and what they depend on.
+                for name in re.split(r"[\s,]+", line.strip()): found.setdefault(name, {"name": name, "to": None, **kind})
     if not understood: raise ValueError(output.strip().splitlines()[-1] if output.strip() else "no answer")
     return list(found.values())
+
+
+def upgrades_in(output):
+    """The installed packages that a `brew install --dry-run` would change, as {name, from, to}."""
+    return [{key: package[key] for key in ("name", "from", "to")} for package in packages_in(output) if package["installed"]]
+
+
+def dry_run(step, env, run):
+    done = run(step["argv"][1:2] + ["--dry-run"] + step["argv"][2:], env)
+    if done.returncode: raise ValueError((done.stderr or done.stdout).strip() or f"it exited {done.returncode}")
+    return done.stdout + "\n" + done.stderr
+
+
+def downloads(step, env, *, run=brew):
+    """What installing this Homebrew step would download, as the arguments that name it to `brew fetch` and
+    `brew --cache`: a list for each kind of package. ValueError where Homebrew does not say."""
+    try: packages = packages_in(dry_run(step, env, run))
+    except (OSError, subprocess.SubprocessError) as error: raise ValueError(str(error)) from error
+    casks = [package["name"] for package in packages if package["cask"]]
+    others = [package["name"] for package in packages if not package["cask"]]
+    # A cask may depend on a cask or a formula, and Homebrew does not say which.
+    kind = ["--formula"] if step["provider"] == "brew" else []
+    return [[*option, *names] for option, names in ((["--cask"], casks), (kind, others)) if names]
+
+
+def cached(selections, env, *, run=brew):
+    """Where Homebrew keeps the downloads that selections (downloads) name. A path names the version it is for."""
+    found = []
+    for names in selections:
+        try: done = run(["--cache", *names], env)
+        except (OSError, subprocess.SubprocessError) as error: raise ValueError(str(error)) from error
+        paths = [line for line in done.stdout.splitlines() if line.startswith("/")]
+        if done.returncode or len(paths) != sum(not name.startswith("--") for name in names):
+            raise ValueError(f"Homebrew did not say where it keeps {', '.join(names)}: {done.stderr.strip()}")
+        found += paths
+    return found
+
+
+def unfetched(step, env, files, *, run=brew):
+    """What installing this Homebrew step now would still download, though files were fetched for it."""
+    return [os.path.basename(path) for path in cached(downloads(step, env, run=run), env, run=run)
+            if path not in files or not os.path.exists(path)]
 
 
 def preview(step, env, *, run=brew):
     """The packages that installing this Homebrew step would upgrade, and the installed ones that depend on those."""
     try:
-        done = run(step["argv"][1:2] + ["--dry-run"] + step["argv"][2:], env)
-        if done.returncode: raise ValueError((done.stderr or done.stdout).strip() or f"it exited {done.returncode}")
-        upgrades = upgrades_in(done.stdout + "\n" + done.stderr)
+        upgrades = upgrades_in(dry_run(step, env, run))
         names, dependents = [package["name"] for package in upgrades if step["provider"] == "brew"], set()
         # One at a time, since Homebrew answers for several only what uses them all.
         with ThreadPoolExecutor(4) as pool:

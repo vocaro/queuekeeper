@@ -89,7 +89,9 @@ def build(root, host, names, revision=None):
                 step["argv"] = ["brew", "install", *(["--cask"] if provider == "brew-cask" else []), settings["package"]]
             elif provider == "command":
                 step["argv"] = settings["install"]
-                if os.path.basename(step["argv"][0]) in ("sudo", "su") and "administrator" not in step.get("needs", []):
+                commands = [step["argv"], *([settings["fetch"]] if "fetch" in settings else [])]
+                if (any(os.path.basename(command[0]) in ("sudo", "su") for command in commands)
+                        and "administrator" not in step.get("needs", [])):
                     step["needs"] = [*step.get("needs", []), "administrator"]
             elif provider == "script":
                 script = settings["script"]
@@ -122,6 +124,8 @@ def lines(plan):
             for field in ("package", "url", "version", "sha256", "directory", "script", "scriptSHA256"):
                 if field in step:
                     yield f"    {field}: {step[field]}"
+            if "fetch" in step:
+                yield f"    fetch first: {shlex.join(step['fetch'])}"
             if "argv" in step:
                 yield f"    run: {shlex.join(step['argv'])}"
             if step.get("after"):
