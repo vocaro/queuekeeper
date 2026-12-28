@@ -21,7 +21,7 @@ import socket
 import subprocess
 import time
 
-from queuekeeper import offload_host
+from queuekeeper import offload_host, processes
 from .. import adb, sdk
 
 PORTS = range(5554, 5684, 2)
@@ -133,7 +133,7 @@ def port_lock(folder=None, timeout=120):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline: raise TimeoutError(f"{path} stayed locked for {timeout}s")
-                time.sleep(0.2)
+                processes.stoppable_sleep(0.2, "another emulator's port was chosen")
         yield
     finally:
         os.close(descriptor)
@@ -146,7 +146,7 @@ def listening(port, process=None, timeout=60):
     while time.monotonic() < deadline:
         if not _closed(port): return True
         if process is not None and process.poll() is not None: return False
-        time.sleep(0.25)
+        processes.stoppable_sleep(0.25, "an emulator started")
     return False
 
 

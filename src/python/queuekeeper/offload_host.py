@@ -163,7 +163,7 @@ HOLDER_CALLERS = "holderCallers"
 ALONE = "heldOnlyWhileHolderRuns"
 # What ps lists for an early release's census: each process's environment after its command line, which
 # carries the session a command runs for (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, QUEUEKEEPER_DEVICE_OWNER).
-ENVIRONMENTS = ("ps", "-axwwE", "-o", "pid=,ppid=,uid=,lstart=,args=")
+PS_ENVIRONMENTS = ("ps", "-axwwE", "-o", "pid=,ppid=,uid=,lstart=,args=")
 # A program inside an Xcode, such as the DTServiceHub that xcodebuild starts for a test run,
 # which launchd adopts once xcodebuild has ended.
 XCODE = re.compile(r"[^\s'\"]*/Xcode[^/\s'\"]*\.app/Contents/")

@@ -37,13 +37,20 @@ emulator another agent is using. The pool gives each run its own.
 - **Releasing.** `qk android emulator-pool release --serial emulator-5556 --outcome "..."` stops the emulator,
   confirms adb no longer lists it, and releases the reservation. An emulator that does not stop keeps its
   reservation for recovery.
+- **Stopped runs.** When Queuekeeper stops `qk android emulator-tests` or `qk android cargo`, for a stall, at a time
+  limit or because you stopped it, the run ends its own adb commands and its build, then releases its emulators, for
+  up to two minutes. A run that is killed before it can finish leaves its members reserved. The next run or
+  `emulator-pool take` that needs an emulator from that pool on that Mac releases each one once the run's process, the
+  emulator and every process that names the AVD or serial have ended. It stops nothing: a member whose emulator still
+  runs waits for a reap, and one that `emulator-pool take` reserved for a session is left alone.
 - **Reaping an abandoned member.** `qk android emulator-pool reap --dry-run` checks this Mac's named pool. Run it
   without `--dry-run` to stop and release an emulator at least two hours old when its reservation has expired, its
   recorded holder processes have ended and no process still names its AVD, serial or owner. The reaper checks the
   recorded process owns the console connection, asks that console for its AVD name, and sends the stop down the same
   connection. The reservation stays held until the recorded process, emulator ports and adb listing all confirm it
-  stopped. `qk android emulator-pool reap --farm --dry-run` runs the same checks on this Mac and every active farm
-  Mac for that pool. A Mac needs a Queuekeeper checkout with this command in its configured checkout directory.
+  stopped. A run's member whose run and emulator have both ended is released at once, without the two hours, the
+  expiry or the search for its owner. `qk android emulator-pool reap --farm --dry-run` runs the same checks on this
+  Mac and every active farm Mac for that pool. A Mac needs a Queuekeeper checkout with this command in its configured checkout directory.
   Unchecked Macs are named in the report and make the command exit unsuccessfully. A Mac whose AVD folder cannot be
   read, or is missing while its record holds an unreleased member, is unchecked; only a Mac whose inventory was read
   reports no members. To act on a report, run `qk android emulator-pool reap` on the Mac that owns the emulator,

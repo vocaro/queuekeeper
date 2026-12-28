@@ -8,10 +8,13 @@ A serial says what a device is: `emulator-PORT` is an emulator on this Mac, HOST
 `adb-SERIAL-RANDOM._adb-tls-connect._tcp` service name are a physical device reached over the network, and anything
 else is a physical device on a cable, by the serial number its USB descriptor gives.
 """
+import contextlib
 import re
+import signal
 import subprocess
 import time
 
+from queuekeeper import processes
 from . import sdk
 
 EMULATOR = re.compile(r"emulator-(\d+)")
@@ -51,18 +54,70 @@ def hardware_serial(serial):
     return None
 
 
-def run(arguments, *, serial=None, timeout=TIMEOUT, check=True, text=True, environ=None):
-    """adb with arguments, on serial's device when given; its CompletedProcess."""
+def run(arguments, *, serial=None, timeout=TIMEOUT, check=True, text=True, environ=None, stoppable=False):
+    """adb with arguments, on serial's device when given; its CompletedProcess. With stoppable, a stop ends the
+    command and raises processes.Interrupted (ended_by_stop): for the work a stop ends, never for what cleans up after
+    it."""
     command = [sdk.tool("adb", environ), *(["-s", serial] if serial else []), *arguments]
+    options = {"text": text, "env": sdk.environment(environ), **({"errors": "replace"} if text else {})}
     try:
-        done = subprocess.run(command, capture_output=True, text=text, timeout=timeout, env=sdk.environment(environ),
-                              **({"errors": "replace"} if text else {}))
+        done = (_stoppable(command, timeout, options) if stoppable else
+                subprocess.run(command, capture_output=True, timeout=timeout, **options))
     except subprocess.TimeoutExpired:
         raise Failed(f"{' '.join(command[1:])} did not finish within {timeout:g}s") from None
     if check and done.returncode != 0:
         detail = excerpt(done.stderr or done.stdout or "") if text else ""
         raise Failed(f"{' '.join(command[1:])} exited {done.returncode}: {detail}")
     return done
+
+
+@contextlib.contextmanager
+def stops_carried_out():
+    """Carry out a stop of a run that takes emulators from the pool: the commands ended_by_stop holds end, and the run
+    then releases its emulators, which takes adb commands of its own, before this process ends by the signal. SIGTERM
+    used to end such a run at once and leave its members reserved (vocaro/queuekeeper#683)."""
+    with processes.forwarding_signals(), processes.self_stopping():
+        def stop(number, frame):
+            processes.request_stop(number, frame)
+            for process in list(_ended_by_stop): process.terminate()
+        # Only signals that are carried out as a stop now: none away from the main thread, nor one the caller ignores.
+        previous = {number: signal.signal(number, stop) for number in processes.STOP_SIGNALS
+                    if signal.getsignal(number) is processes.request_stop}
+        try:
+            yield
+        finally:
+            for number, handler in previous.items(): signal.signal(number, handler)
+
+
+# The commands a stop ends (ended_by_stop).
+_ended_by_stop = set()
+
+
+@contextlib.contextmanager
+def ended_by_stop(process, what):
+    """While held, a stop (stops_carried_out) ends process, a command that what describes; then raise
+    processes.Interrupted if a stop has arrived. Nothing polls for the stop: the CPU that takes would count as the lane's progress and hide a
+    stall (progress.Monitor)."""
+    _ended_by_stop.add(process)
+    try:
+        # One that arrived before the line above did not find process.
+        if processes.requested() is not None: process.terminate()
+        yield
+    finally:
+        _ended_by_stop.discard(process)
+    if processes.requested() is not None: raise processes.Interrupted(processes.requested(), f"while {what} ran")
+
+
+def _stoppable(command, timeout, options):
+    """subprocess.run(command, capture_output=True, timeout=timeout, **options), ended by a stop as well."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as process:
+        with ended_by_stop(process, " ".join(command[1:])):
+            try:
+                out, err = process.communicate(timeout=timeout)
+            except BaseException:
+                process.kill()
+                raise
+    return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
 def excerpt(text, limit=500):
@@ -97,9 +152,9 @@ def start_server(environ=None):
         return False
 
 
-def shell(serial, *words, timeout=TIMEOUT, check=True):
+def shell(serial, *words, timeout=TIMEOUT, check=True, stoppable=False):
     """The standard output of a shell command on serial's device, stripped."""
-    return run(["shell", *words], serial=serial, timeout=timeout, check=check).stdout.strip()
+    return run(["shell", *words], serial=serial, timeout=timeout, check=check, stoppable=stoppable).stdout.strip()
 
 
 def listed(text):
@@ -134,8 +189,10 @@ def booted(serial):
     except Failed: return False
 
 
-def wait_booted(serial, timeout, poll=2, clock=time.monotonic, sleep=time.sleep):
-    """Wait until serial's device has booted and its package manager answers; False when timeout passed first."""
+def wait_booted(serial, timeout, poll=2, clock=time.monotonic, sleep=None):
+    """Wait until serial's device has booted and its package manager answers; False when timeout passed first. A stop
+    that processes.forwarding_signals records ends the wait with processes.Interrupted, unless sleep is given."""
+    sleep = sleep or (lambda seconds: processes.stoppable_sleep(seconds, f"{serial} booted"))
     deadline = clock() + timeout
     while clock() < deadline:
         if booted(serial):
@@ -147,9 +204,10 @@ def wait_booted(serial, timeout, poll=2, clock=time.monotonic, sleep=time.sleep)
     return False
 
 
-def install(serial, apk, *, timeout=300, test=False):
+def install(serial, apk, *, timeout=300, test=False, stoppable=False):
     """Install apk on serial's device, replacing an earlier install and granting its runtime permissions."""
-    run(["install", "-r", "-g", *(["-t"] if test else []), str(apk)], serial=serial, timeout=timeout)
+    run(["install", "-r", "-g", *(["-t"] if test else []), str(apk)], serial=serial, timeout=timeout,
+        stoppable=stoppable)
 
 
 def uninstall(serial, package, timeout=60):
