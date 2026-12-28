@@ -222,23 +222,28 @@ def repair_baseline(registry, item, *, timeout):
     if cost is None: return False, "no physical resource budget for a replacement", []
     owner = host.environment_supervisor()
     journal = host.BaselineJournal(registry)
+    refused = None
     with resources.Admission("isolation doctor baseline repair", width=cost["slots"], timeout=ADMISSION_TIMEOUT):
-        fence = journal.reserve_replacement(key, item["revision"], recipe=recipe, cost=cost, owner=owner)
-        try:
-            started = time.monotonic()
-            replacement = adapter.stage_replacement(deepcopy(item), recipe=recipe, nonce=fence["nonce"], timeout=timeout)
-            if time.monotonic() - started > timeout or not isinstance(replacement, dict) or \
-                    replacement.get("verified") is not True or replacement.get("contract") != item["contract"] or \
-                    not host.environment_label(replacement.get("source")) or replacement["source"] == item["source"] or \
-                    not isinstance(replacement.get("id"), str) or not replacement["id"] or replacement["id"] == item["baselineId"]:
-                raise ValueError("replacement verification is incomplete")
-            journal.activate_replacement(key, item["revision"], fence, source=replacement["source"],
-                                         identity=replacement["id"])
-        except Exception:
-            # Preserve the intent and nonce on failure. A later repair may reattach only after the
-            # provider fences the original staging operation. Do not delete any baseline here.
-            journal.release_replacement(key, fence)
-            return False, "replacement remains quarantined; retry the same authorized repair or seek operator intervention", []
+        try: fence = journal.reserve_replacement(key, item["revision"], recipe=recipe, cost=cost, owner=owner)
+        # No provider work has started. Raised inside the admission, a refusal would keep its slots (#649).
+        except Exception as error: refused = error
+        else:
+            try:
+                started = time.monotonic()
+                replacement = adapter.stage_replacement(deepcopy(item), recipe=recipe, nonce=fence["nonce"], timeout=timeout)
+                if time.monotonic() - started > timeout or not isinstance(replacement, dict) or \
+                        replacement.get("verified") is not True or replacement.get("contract") != item["contract"] or \
+                        not host.environment_label(replacement.get("source")) or replacement["source"] == item["source"] or \
+                        not isinstance(replacement.get("id"), str) or not replacement["id"] or replacement["id"] == item["baselineId"]:
+                    raise ValueError("replacement verification is incomplete")
+                journal.activate_replacement(key, item["revision"], fence, source=replacement["source"],
+                                             identity=replacement["id"])
+            except Exception:
+                # Preserve the intent and nonce on failure. A later repair may reattach only after the
+                # provider fences the original staging operation. Do not delete any baseline here.
+                journal.release_replacement(key, fence)
+                return False, "replacement remains quarantined; retry the same authorized repair or seek operator intervention", []
+    if refused is not None: raise refused
     return True, "verified replacement activated; previous baseline retained", []
 
 

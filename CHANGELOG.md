@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk doctor --isolation --repair` that refuses to replace a baseline before any work starts, for example because another repair is still live, now gives its slots back. Before, each refusal left an uncertain admission that kept them, so a few in a row could stop other heavy work on the Mac (vocaro/queuekeeper#649).
 - `qk notify set CHANNEL KEY -` asks for the value, or reads it from standard input, so that a webhook's address stays out of your shell's history.
 - `qk dashboard` now prints and opens `http://127.0.0.1:8750/` instead of `localhost`, which another program on the Mac can answer over IPv6. Links to `localhost` still work, but the browser keeps display choices for each address, so set yours again.
 - A lane with a `sandbox` can no longer read the login password that `qk keychain keep-unlocked` keeps, change its own limits from `compileFirst`, change the checkout's Git settings or hooks (`git config`, `git submodule init` and the like now fail there: set submodules up in an unsandboxed `provision` lane), or write to the bytecode cache and `python3` link that later runs load. The user guide now says what the sandbox does not guard against, and that the kept login password is not encrypted.
