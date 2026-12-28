@@ -3738,7 +3738,7 @@ def main(root, config, args):
         if receipt.get("keptResults"):
             print(f"Its results are kept in {store(root) / receipt['commit'] / receipt['keptResults']}")
         return 0
-    # A setup's check and plan also read the Mac they run on, which host None stands for.
+    # A setup of declared toolchains also takes the Mac it runs on, which host None stands for.
     here = args.operation == "setup" and (args.host or "").lower() in farm.THIS_MAC
     host = None if here else chosen(args.host)
     if args.operation == "setup":
@@ -3754,11 +3754,8 @@ def main(root, config, args):
                 raise ValueError("--plan only reviews declared toolchains; omit --check and formulae")
             if approved: raise ValueError(f"{toolchain_safety.APPROVE} goes with an install; --plan says whether it is needed")
             return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
-        if here and not args.check:
-            raise ValueError(f"qk remote setup installs nothing on the Mac it runs on: --host {args.host} goes with --check "
-                             "or --plan, which shows the steps to run yourself")
         if here and not (named or revision or declared or json_output):
-            raise ValueError(f"--host {args.host} checks declared toolchains only: declare them in queuekeeper.json, and "
+            raise ValueError(f"--host {args.host} goes with declared toolchains only: declare them in queuekeeper.json, and "
                              "omit formulae")
         if named or revision or declared or json_output:
             if args.formulae:

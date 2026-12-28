@@ -2308,7 +2308,7 @@ def command_parser(plugged):
     for choice in (remote_run, remote_admit, remote_setup):
         choice.add_argument("--host", help="the farm's Mac to reach, by its name in `qk farm list`, or an SSH "
                             "destination (default: the first Mac of the farm that takes work now)"
-                            + ("; with --check or --plan of declared toolchains, `here` is this Mac"
+                            + ("; for declared toolchains, `here` is this Mac"
                                if choice is remote_setup else ""))
     for choice in (remote_run, remote_admit):
         choice.add_argument("--checkout-slot", metavar="N", help="run in this one of another Mac's checkouts of the "

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from queuekeeper import cli, config, remote, toolchains
+from queuekeeper import cli, config, remote, toolchain_install, toolchains
 
 
 def declarations(directory):
@@ -318,7 +318,7 @@ class Toolchains(unittest.TestCase):
             status = cli.main(["--project", str(root), "remote", "setup", *words])
         return status, output.getvalue(), error.getvalue()
 
-    def test_setup_checks_and_plans_for_this_mac_and_installs_nothing_on_it(self):
+    def test_setup_checks_plans_and_installs_for_this_mac(self):
         with tempfile.TemporaryDirectory() as folder:
             root, tools = Path(folder) / "project", Path(folder) / "bin"
             root.mkdir()
@@ -350,12 +350,15 @@ class Toolchains(unittest.TestCase):
                 status, output, _ = self.setup_here(root, "--plan", *named, "here")
                 self.assertEqual(status, 0, output)
                 self.assertIn("run: install-demo", output)
-                self.assertTrue(output.splitlines()[-1].endswith(
-                    f"then check: qk remote setup --check --toolchain compiler --host here --rev {'a' * 40}"), output)
+                self.assertEqual(output.splitlines()[-1], "Reviewed revision: qk remote setup --toolchain compiler --host "
+                                 f"here --rev {'a' * 40} --allow-shared-changes")
                 self.assertEqual(json.loads(self.setup_here(root, "--plan", "--json", *named, "here")[1])["host"], "here")
-            for words, why in ([*named, "here"], "installs nothing on the Mac it runs on"), \
-                    (["cmake", "--host", "here"], "installs nothing on the Mac it runs on"), \
-                    (["--check", "cmake", "--host", "here"], "checks declared toolchains only"):
+            with patch.object(toolchain_install, "install", return_value=0) as install:
+                self.assertEqual(self.setup_here(root, *named, "here", "--allow-shared-changes")[0], 0)
+            self.assertEqual((install.call_args.args[1:], install.call_args.kwargs["approved"]), ((None, ["compiler"], None), True))
+            for words, why in (["--host", "here"], "Name the toolchain to install"), \
+                    (["cmake", "--host", "here"], "goes with declared toolchains only"), \
+                    (["--check", "cmake", "--host", "here"], "goes with declared toolchains only"):
                 with self.subTest(words=words):
                     status, _, error = self.setup_here(root, *words)
                     self.assertNotEqual(status, 0)

@@ -274,6 +274,23 @@ class SharedLibrary(unittest.TestCase):
         self.assertEqual(result["upgraded"], [{"name": "llhttp", "from": "9.4", "to": "9.5"}])
         self.assertEqual(result["broken"][0]["verdict"], "cannot find libllhttp.9.4.dylib (llhttp)")
 
+    def test_setup_on_this_mac_never_replaces_the_python_that_runs_it(self):
+        python = self.root / "Cellar/llhttp/9.4/bin/python3"
+        with patch.object(safety.sys, "executable", str(python)):
+            for host, action in (("here", "refused"), ("second", "installed")):
+                with self.subTest(host=host):
+                    self.plan["host"] = host
+                    refused = safety.report(self.plan, self.env)["conflicts"]
+                    fetched = toolchain_install.fetch(self.plan, self.env, toolchains=toolchains, safety=safety, approved=True) \
+                        if host == "here" else None
+                    result = self.execute(approved=True)["toolchains"]["rust"]["rust"]
+                    self.assertEqual(result["action"], action)
+                    self.assertEqual(bool(refused), host == "here")
+                    if host == "here":
+                        self.assertEqual(fetched, {"fetched": {}, "installs": []})
+                        self.assertIn("it would replace Homebrew's llhttp, which runs this setup", result["detail"])
+                        self.assertEqual((self.root / "llhttp").read_text(), "9.4")
+
     def test_an_install_that_upgrades_nothing_needs_no_approval(self):
         (self.root / "llhttp").write_text("9.5")
         result = self.execute()
