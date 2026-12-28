@@ -10,7 +10,9 @@ import ast
 import concurrent.futures
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
+import fcntl
 import fnmatch
 import glob
 import hashlib
@@ -31,7 +33,7 @@ import time
 import unittest
 
 from . import count_history, function_map, function_recorder, git_state, lane_record, lane_results, lane_timing, \
-    plugins, processes, resources, progress, run_progress, shims
+    offload_host, plugins, processes, resources, progress, run_progress, shims
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -789,11 +791,59 @@ def unittest_main(argv):
     progress = run_progress.tracker(["qk", "unittest", *argv])
     status = None
     try:
-        with own_bytecode(): status = discover_and_run(args, progress)
+        with own_bytecode() as bytecode: status = discover_and_run(args, progress, bytecode)
         return status
     finally:
         if progress is not None:
             with contextlib.suppress(OSError): progress.end(status, getattr(progress, "summary", None))
+
+
+# What the name of a run's bytecode folder begins with, and the whole name: the run's PID and when that process started,
+# in seconds since the epoch. The name says them, as a process the run left behind can make the folder again, with
+# nothing else in it. Before vocaro/queuekeeper#717 the name had neither, and nothing proves whose such a folder is.
+BYTECODE_PREFIX = "qk-bytecode-"
+BYTECODE_NAME = re.compile(re.escape(BYTECODE_PREFIX) + r"(\d+)-(\d+)-\w+")
+# Seconds after which a run stops looking for other runs' bytecode folders to delete, and leaves the rest to the next.
+# Chosen, not measured.
+SWEEP_SECONDS = 2.0
+
+
+def sweep_bytecode():
+    """Delete the bytecode folders in this run's temporary directory that runs left which have ended, as one killed by
+    SIGKILL does (vocaro/queuekeeper#717). A folder goes only when the process its name gives has certainly ended
+    (resources.ended) and no test process of that run is left, which would hold the folder's lock (own_bytecode). One
+    whose name gives no process stays. Nothing here fails the run."""
+    deadline = time.monotonic() + SWEEP_SECONDS
+    try:
+        with os.scandir(tempfile.gettempdir()) as entries:
+            named = [(entry.path, found) for entry in entries if (found := BYTECODE_NAME.fullmatch(entry.name))]
+    except OSError: return
+    for path, found in named:
+        if time.monotonic() > deadline: return
+        with contextlib.suppress(OSError, ValueError, OverflowError, subprocess.SubprocessError):
+            pid, born = int(found[1]), int(found[2])
+            start = time.strftime(offload_host.STARTED, time.localtime(born))
+            if not resources.ended({"pid": pid, "born": born, "start": start}): continue
+            held = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if os.fstat(held).st_uid != os.getuid(): continue
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(path, ignore_errors=True)
+            finally: os.close(held)
+
+
+@dataclass(frozen=True)
+class Bytecode:
+    """A run's bytecode folder, and the descriptors that hold its lock, for the run's test processes to inherit."""
+    folder: str
+    held: tuple = ()
+
+    @contextlib.contextmanager
+    def deleted(self):
+        """Delete the folder when the block ends. Inside processes.forwarding_signals, whose own end is the end of a
+        stopped process, so that nothing further out runs: every run stopped by SIGTERM left its folder."""
+        try: yield
+        finally: shutil.rmtree(self.folder, ignore_errors=True)
 
 
 @contextlib.contextmanager
@@ -802,15 +852,25 @@ def own_bytecode():
     PYTHONDONTWRITEBYTECODE, which a session's environment can hold and the merge queue's worker then hands to its gates,
     every process compiled again each module whose cache was missing or out of date. In a cache that outlasts the run, as
     a dispatch names (offload_host.BYTECODE_CACHE), each temporary checkout a test made left its own copy for good: 86 GB
-    in two weeks on one Mac (vocaro/queuekeeper#588). This process keeps a cache it can write, for discovery."""
+    in two weeks on one Mac (vocaro/queuekeeper#588). This process keeps a cache it can write, for discovery.
+
+    A run that is killed cannot delete its folder, so the next one does (sweep_bytecode). The folder's name says which
+    process owns it, and a shared flock on the folder, which the test processes inherit, that one of them still runs."""
+    sweep_bytecode()
     names = ("PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")
     kept, here = {name: os.environ.get(name) for name in names}, (sys.pycache_prefix, sys.dont_write_bytecode)
-    with tempfile.TemporaryDirectory(prefix="qk-bytecode-", ignore_cleanup_errors=True) as folder:
+    born = offload_host.born_of(os.getpid())
+    prefix = BYTECODE_PREFIX if born is None else f"{BYTECODE_PREFIX}{os.getpid()}-{born}-"
+    with contextlib.ExitStack() as stack:
+        folder = stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True))
+        held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_SH)
         os.environ["PYTHONPYCACHEPREFIX"] = folder
         os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
         if sys.dont_write_bytecode: sys.pycache_prefix, sys.dont_write_bytecode = folder, False
         try:
-            yield folder
+            yield Bytecode(folder, (held,))
         finally:
             sys.pycache_prefix, sys.dont_write_bytecode = here
             for name, value in kept.items():
@@ -861,7 +921,7 @@ def checkout_failure(root, before):
     return CHECKOUT_FAILURE
 
 
-def discover_and_run(args, progress):
+def discover_and_run(args, progress, bytecode):
     start = Path(args.start_directory).resolve()
     top = Path(args.top_level_directory).resolve() if args.top_level_directory else isolation_root(start) or start
     # Before discovery imports any of them: a suite that keeps its tests off the real hosts in host_isolation.py
@@ -894,8 +954,8 @@ def discover_and_run(args, progress):
         return discovered
     # A stop signal, such as the SIGTERM supervise sends a lane's command at its timeout, stops the processes; the run
     # still ends with its summary and what it did not reach, and then by that signal (vocaro/queuekeeper#37).
-    with processes.forwarding_signals(), recording(args) as recorded:
-        status = run_shards(args, top, *discovered, progress, checkout, before)
+    with processes.forwarding_signals(), bytecode.deleted(), recording(args) as recorded:
+        status = run_shards(args, top, *discovered, progress, checkout, before, bytecode.held)
         recorded.append(status)
         return status
 
@@ -988,12 +1048,13 @@ def discover(args, start, top):
 STOP_WAIT = 4
 
 
-def run_shards(args, top, tests, found, members, chosen, progress=None, checkout=None, before=None):
+def run_shards(args, top, tests, found, members, chosen, progress=None, checkout=None, before=None, held=()):
     """Run found, {shard: tests}, args.jobs at a time, print each one's output and then the run's summary, and return
     its status. tests are the discovered tests the run selected, members is {shard: test ids}, and chosen is
     members for a run that selects tests, else None. progress, a run_progress.Tracker, records each process as it
     starts and ends, in whatever order they end. With args.fail_fast, a process that fails has its failed tests run
-    alone at once, and when one fails again the run stops what runs and starts nothing more (confirm)."""
+    alone at once, and when one fails again the run stops what runs and starts nothing more (confirm). Each process
+    inherits the descriptors held."""
     expected = {name: len(tests) for name, tests in found.items()}
     # The shards that stand for a module that failed to import in discovery, which unittest gave a placeholder.
     placeholders = {test.id(): test for test in tests if type(test).__module__ == "unittest.loader"}
@@ -1037,10 +1098,10 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
             if progress is not None:
                 with contextlib.suppress(OSError): progress.finished(name, result)
 
-    # Each shard holds the admission lock descriptors this process holds and no others, as a test in
+    # Each shard holds the admission lock descriptors this process holds, held, and no others, as a test in
     # `python3 -m unittest discover` does, so a nested admission in it reuses the admission; given
     # the token alone, one was refused (#70).
-    descriptors = processes.held_locks(os.environ)
+    descriptors = (*processes.held_locks(os.environ), *held)
     began = time.monotonic()
     results, report = [], []
 
