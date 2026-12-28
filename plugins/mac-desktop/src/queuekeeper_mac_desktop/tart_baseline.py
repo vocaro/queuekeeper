@@ -731,7 +731,7 @@ class Baselines:
         if tart.plan_id(plan) != request["planId"]: raise ValueError("baseline identity plan changed; review a fresh --plan")
         if plan["action"] != "confirm": return plan
         if reason := remote.here_unfit(exclusive=True): raise ValueError(reason)
-        with resources.Admission("Tart baseline " + plan["profile"], exclusive=True), self.tool.locked():
+        with self.admitted(plan["profile"]):
             if tart.plan_id(self.identity_plan(request)) != request["planId"]:
                 raise ValueError("baseline identity plan changed before application")
             name = plan["template"]
@@ -800,12 +800,30 @@ class Baselines:
         else:
             self.journal.release(name)
 
+    @contextlib.contextmanager
+    def admitted(self, profile):
+        """Hold the whole Mac for a setup. One that fails with its charge settled, or before it had one, has left no
+        VM running, so it gives the Mac back at once. Raised inside the admission, its error would keep the Mac for
+        inspection (vocaro/queuekeeper#649), as it still does while the journal charges this process."""
+        failed = None
+        with resources.Admission("Tart baseline " + profile, exclusive=True) as admission, self.tool.locked():
+            try: yield admission
+            except Exception as error:
+                if resources.ending(type(error)) != "uncertain" or self.charged(): raise
+                failed = error
+        if failed is not None: raise failed
+
+    def charged(self):
+        """Whether the journal still charges the Mac for a setup of this process."""
+        here = host.environment_supervisor()
+        return any(all(setup["owner"][key] == here[key] for key in ("pid", "boot", "start")) for setup in self.registry.read().get("baselineSetups", {}).values())
+
     def apply(self, request, plan_id):
         plan = self.plan(request)
         if tart.plan_id(plan) != plan_id: raise ValueError("baseline plan changed; review a fresh --plan")
         if plan["action"] in ("pending", "ready", "attended"): return plan
         if reason := remote.here_unfit(exclusive=True): raise ValueError(reason)
-        with resources.Admission("Tart baseline " + plan["profile"], exclusive=True) as admission, self.tool.locked():
+        with self.admitted(plan["profile"]) as admission:
             plan = self.plan(request)
             if tart.plan_id(plan) != plan_id: raise ValueError("baseline plan changed before application")
             recipe = recipe_at(self.registry.path.parent, plan["profile"])
