@@ -120,6 +120,25 @@ class Attempts(unittest.TestCase):
         self.assertEqual(self.attempt(failed_log(ONE)), ("bisect", None))
         self.assertIn("but the batch reaches", self.said[-1])
 
+    def under(self, version, log):
+        """log as a qk unittest that ran under the Python version wrote it."""
+        return log.replace("queuekeeper unittest: ", f"{mq.interpreters.SAID}{version} (/python)\nqueuekeeper unittest: ")
+
+    def test_a_flake_says_when_it_failed_and_passed_only_under_different_pythons(self):
+        # vocaro/queuekeeper#700: the gate ran here under 3.14 and the reruns on another Mac under 3.15, and the
+        # failure, which 3.14 gives every time, was filed as flaky.
+        def ran(command, **options):
+            Path(options["log_path"]).write_text(self.under("3.15.2", PASSED_LOG))
+            return 0
+        self.enterContext(mock.patch.object(mq.processes, "run", ran))
+        name, [flake] = self.attempt(self.under("3.14.11", failed_log(ONE)))
+        self.assertEqual((name, flake["pythons"]), ("land", {"failed": ["3.14.11"], "passed": ["3.15.2"]}))
+        said = "it failed only under Python 3.14.11 and passed only under 3.15.2, so it may depend on the version"
+        self.assertIn(said, " ".join(self.said))
+        self.assertIn(said, mq.flake_words(flake))
+        _, [flake] = self.attempt(self.under("3.15.2", failed_log(ONE)))
+        self.assertNotIn("pythons", flake)
+
     def flaky(self, *tests):
         """Have each of tests pass its first rerun of an attempt and fail its second."""
         runs = {}

@@ -25,7 +25,7 @@ from .config import asked_labels, lane_width as config_lane_width, FILE as CONFI
     source_identity, lane_devices, needed_toolchains, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import isolated_execution, isolation, packaged, parameters, views, visibility, toolchains, worktree_links
+from . import interpreters, isolated_execution, isolation, packaged, parameters, views, visibility, toolchains, worktree_links
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -3040,6 +3040,9 @@ def perform(argv, report, *, start_project=None):
                             return status
                         finally:
                             lane_record.settle(env)
+                            pythons = None if receipt.get("notStarted") or compile_failed(receipt) else \
+                                interpreters.of_lane(directory / "results", lane_command(lane, extra, tree))
+                            if pythons: receipt["pythons"] = pythons
                             # What the sandbox refused, said by the summary of a run that did not pass (lane_report).
                             sandbox.observed(sandboxed, refusals, args.lane, directory / "run.log", status)
                     return record(directory, receipt, lambda: prepared(work))

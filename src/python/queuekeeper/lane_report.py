@@ -32,7 +32,7 @@ import sys
 import threading
 import time
 
-from . import lane_record, lane_results, plugins, remote, resources, sandbox
+from . import interpreters, lane_record, lane_results, plugins, remote, resources, sandbox
 from .config import queuekeeper_at
 
 # The failing tests a summary names; the rest are in its failures.txt or log.
@@ -602,7 +602,7 @@ class Report:
     def __init__(self):
         self.lane = self.root = self.group = self.here = self.why = None
         self.began, self.complete = 0, True
-        self.local_toolkit = self.local_timeout_warning = None
+        self.local_toolkit = self.local_python = self.local_timeout_warning = None
 
     def begin(self, root, lane):
         self.root, self.lane, self.began = root, lane, time.time()
@@ -613,7 +613,7 @@ class Report:
 
     def recorded_here(self, receipt):
         """Remember this run's provenance before the shared lane directory can be reused."""
-        self.local_toolkit = toolkit_line(receipt)
+        self.local_toolkit, self.local_python = toolkit_line(receipt), interpreters.line(receipt)
         self.local_timeout_warning = receipt.get("timeoutWarning")
 
     def keep(self, directory):
@@ -744,12 +744,12 @@ class Report:
         load = load_line(lane_receipt(directory), verdict)
         if load: lines.append(load)
         if self.here is not None:
-            toolkit, timeout_warning = self.local_toolkit, self.local_timeout_warning
+            toolkit, python, timeout_warning = self.local_toolkit, self.local_python, self.local_timeout_warning
         else:
             executed = lane_receipt(directory, dispatched=True)
-            toolkit, timeout_warning = toolkit_line(executed), executed.get("timeoutWarning")
+            toolkit, python, timeout_warning = toolkit_line(executed), interpreters.line(executed), executed.get("timeoutWarning")
         if verdict == "passed" and isinstance(timeout_warning, str): lines.append(f"  warning: {timeout_warning}")
-        if toolkit: lines.append(toolkit)
+        lines += [line for line in (python, toolkit) if line]
         if why: lines.append(f"  why: {why}")
         gaps = [gap for found in measures.values() for gap in found.gaps]
         lines += [f"  incomplete evidence: {gap}" for gap in gaps[:SHOWN]]

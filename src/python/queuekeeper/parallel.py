@@ -32,7 +32,7 @@ import threading
 import time
 import unittest
 
-from . import count_history, function_map, function_recorder, git_state, lane_record, lane_results, lane_timing, \
+from . import count_history, function_map, function_recorder, git_state, interpreters, lane_record, lane_results, lane_timing, \
     offload_host, plugins, processes, resources, progress, run_progress, shims
 
 # Lines of a failed lane's log printed under its result.
@@ -243,6 +243,8 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                   "skippedTests": None if found is None else found[1], **({"testsByPart": by_part} if by_part else {}),
                   **({"error": detail} if detail else {}),
                   **({"timing": timing} if timing else {})}
+        if verdict not in (NOT_SELECTED, CUT_SHORT) and results_directory is not None:
+            if pythons := interpreters.of_lane(results_directory / name, lane["command"]): result["pythons"] = pythons
         if screen_after is not None: result["screenAfter"] = screen_after
         if verdict != NOT_SELECTED and (observation := progress.recorded(log.with_suffix(".progress.json"))):
             result["stall"] = observation
@@ -930,6 +932,9 @@ def discover_and_run(args, progress, bytecode):
     if refused:
         for line in refused: print(line, file=sys.stderr)
         return 1
+    # Not a run that a test of this lane starts, whose environment is the lane's too.
+    if os.environ.get(RESULTS_VARIABLE) and not os.environ.get(SHARD_VARIABLE):
+        interpreters.keep(os.environ[RESULTS_VARIABLE])
     checkout = before = None
     if args.check_clean:
         root = git_state.git(Path.cwd(), "rev-parse", "--show-toplevel")
@@ -1179,7 +1184,7 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
     # Not "Ran N tests": the shards' own lines already count every test once.
     summary = (f"queuekeeper unittest: {total} tests ({skipped} skipped) in {len(results)} processes, {args.jobs} at a time, "
                f"{time.monotonic() - began:.1f}s: " + verdict(failed, unmeasured, left if stopped == HALTED else None))
-    print(summary, flush=True)
+    print(interpreters.SAID + interpreters.words(interpreters.own()), summary, sep="\n", flush=True)
     if progress is not None: progress.summary = summary
     if failed:
         # They quote what the failed tests printed.

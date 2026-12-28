@@ -1911,6 +1911,18 @@ class FlakyParts(unittest.TestCase):
         self.assertEqual([call[:2] for call in calls], [("issue", "list"), ("issue", "create")])
         self.assertEqual(calls[1][calls[1].index("--title") + 1], "Harden the flaky test test_one (test_b.B)")
 
+    def test_the_issue_says_when_the_runs_differed_in_python_and_calls_the_test_flaky_only_when_they_did_not(self):
+        for pythons, said, absent in (
+                ({"failed": ["3.14.11"], "passed": ["3.15.2"]}, "it failed only under Python 3.14.11 and passed only under "
+                 "3.15.2, so these runs alone do not show that it is flaky", ", so it is flaky"),
+                (None, "2 times on that commit, so it is flaky. The batch landed.", "Python")):
+            with self.subTest(pythons=pythons):
+                gh, calls = self.gh({"issue list": (0, "[]", ""), "issue create": (0, "https://x/issues/240\n", "")})
+                mq.hardening(Path("."), {**self.FLAKE, **({"pythons": pythons} if pythons else {})}, gh)
+                body = calls[1][calls[1].index("--body") + 1]
+                self.assertIn(said, body)
+                self.assertNotIn(absent, body)
+
     @staticmethod
     def block(test, where, said, frames=1):
         return ("=" * 70 + f"\nFAIL: {test} ({where})\n" + "-" * 70 + "\nTraceback (most recent call last):\n"

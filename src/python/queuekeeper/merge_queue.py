@@ -63,7 +63,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
-from . import failure_evidence, failure_trace
+from . import failure_evidence, failure_trace, interpreters
 from .failure_evidence import Evidence
 from . import function_map, isolated_execution, isolation, isolation_receipts, lane_width
 from . import packaged, plugin_approval, postflight
@@ -2110,8 +2110,10 @@ def flake_words(flake):
     """One line for a flake: in the worker's log, the landed tip's trailer and the tracker."""
     failed = f"; failed rerun {flake['failedRerun']}" if flake.get("failedRerun") else ""
     there = "" if flake.get("onMain") else " there"
+    differed = interpreters.differed(flake)
+    versions = f"; {differed}, so it may depend on the version" if differed else ""
     return (f"{flake['test']} failed the gate at {flake['commit'][:12]} and {alone_words(flake)}{there}; "
-            f"gate log {flake['gateLog']}; reruns {', '.join(flake['rerunLogs'])}{failed}")
+            f"gate log {flake['gateLog']}; reruns {', '.join(flake['rerunLogs'])}{failed}{versions}")
 
 
 def alone_words(flake):
@@ -2173,8 +2175,9 @@ def hardening(checkout, flake, gh=None):
             + (alone_words(flake) if flake.get("onMain") else
                f"passed alone {len(flake['rerunLogs'])} of {len(flake['rerunLogs']) + bool(flake.get('failedRerun'))} "
                "times on that commit")
-            + ", so it is flaky. "
-            f"{flake['outcome']}\n\n{failure}- Gate log: `{flake['gateLog']}`\n"
+            + (f". But {differed}, so these runs alone do not show that it is flaky: it may depend on the Python "
+               "version. " if (differed := interpreters.differed(flake)) else ", so it is flaky. ")
+            + f"{flake['outcome']}\n\n{failure}- Gate log: `{flake['gateLog']}`\n"
             + "".join(f"- Rerun: `{path}`\n" for path in flake["rerunLogs"])
             + (f"- Failed rerun: `{flake['failedRerun']}`\n" if flake.get("failedRerun") else "")
             + f"- Mac: {flake.get('mac') or 'this Mac'}\n\n"
@@ -3969,6 +3972,7 @@ def describe(entry):
     for flake in entry.get("flakes", []):
         line += (f"\n         flaky: {flake['test']} failed the gate at {flake['commit'][:12]} and "
                  f"{alone_words(flake)}"
+                 + (f"; {differed}, so it may depend on the version" if (differed := interpreters.differed(flake)) else "")
                  + (f"; {flake['issue']}" if flake.get("issue") else f"; not on the tracker: {flake.get('trackerError')}"))
     for crash in entry.get("systemCrashes", []):
         crash = plugins.with_device(crash) or crash
@@ -8417,6 +8421,8 @@ class Worker:
                   "rerunLogs": [log for verdict, log in runs if verdict == failure_trace.PASSED],
                   "failedRerun": next(log for verdict, log in runs if verdict == failure_trace.FAILED), "mac": mac}
                  for test, runs in main["runs"].items()]
+        for flake in mixed:
+            flake.update(interpreters.differing([flake["gateLog"], flake["failedRerun"]], flake["rerunLogs"]))
         flakes = [*confirmed.get("flakes", []), *mixed]
         outcome = self.gate_flaky_again(applied, flakes, mixed, "on origin/main", "hold")
         if outcome == failure_evidence.REGATE: return ""
@@ -8466,10 +8472,11 @@ class Worker:
                 except (OSError, pins.Unpinned) as error: status_ = f"not started, {error}"
                 if status_:
                     if isinstance(status_, int) and status_ not in no_verdict_codes and attempt > 1:
+                        differing = interpreters.differing([log, path], logs[:-1])
                         self.say(f"{test} failed alone on rerun {attempt} (exit {status_}) after passing alone on the "
-                                 f"same commit, so it is flaky; see {path}")
+                                 f"same commit, {'but under another Python' if differing else 'so it is flaky'}; see {path}")
                         mixed.append({"test": test, "commit": head, "gateLog": str(log), "rerunLogs": logs[:-1],
-                                      "failedRerun": str(path), "mac": mac})
+                                      "failedRerun": str(path), "mac": mac, **differing})
                     elif isinstance(status_, int) and status_ not in no_verdict_codes:
                         self.say(f"{test} failed again alone, on rerun {attempt} (exit {status_}), so the failure is "
                                  f"real; see {path}")
@@ -8485,7 +8492,7 @@ class Worker:
                 continue
             if mixed and mixed[-1]["test"] == test: continue
             flakes.append({"test": test, "commit": head, "gateLog": str(log), "rerunLogs": logs,
-                           "mac": offload_host.mac_name()})
+                           "mac": offload_host.mac_name(), **interpreters.differing([log], logs)})
         return Alone(flakes, real, repeated, mixed=tuple(mixed))
 
     def keep_flakes(self, flakes, applied, touching, outcome):

@@ -1186,7 +1186,10 @@ The worker tries the cheap explanations before the expensive one:
    status, in a `Flaky-test:` trailer on the landed commit, and on the issue tracker. That issue
    quotes what the failed test printed and names the log files and the Mac, for anyone who can read the
    tracker. Home folders are written as `~`, and tokens of common shapes are removed, but keep other
-   secrets out of what tests print. A test the
+   secrets out of what tests print. If the test failed only under one Python version and passed only
+   under another, as when the gate and the reruns ran on different Macs, the issue, the trailer and
+   the queue's status name the versions and say that the test may depend on them. The entry's
+   `flakes` hold them as `pythons`, with `failed` and `passed`. This changes nothing about what lands. A test the
    batch itself adds is never treated as a flake: the entry that adds it is sent back.
    A test that passes alone and then fails alone is recorded as flaky too, but the batch does not
    land by it: it gates again, and bisects only if the same test does that again.
@@ -2202,7 +2205,7 @@ The most useful settings:
 
 Each run of `qk run LANE` writes its log, `.build/queuekeeper/LANE/run.log`, and a receipt,
 `source.json`, beside it: the commit and a hash of any uncommitted changes, the command and
-arguments, the exit status and outcome, the Mac, the wait for admission, the test counts and the
+arguments, the exit status and outcome, the Mac, the wait for admission, the Python, the test counts and the
 Mac's load while it ran. The load is read from admission to the run's end, never during the wait,
 and the summary's `load:` line gives its highest and last one-minute load, the number of readings
 and the highest CPU busy share, passed or not. A lane or lane group sent with `qk remote run` keeps
@@ -2223,6 +2226,12 @@ When the run's own receipt identifies its Queuekeeper checkout, the summary give
 and the digest of any working changes. The merge queue retains this line in its lane log, so you
 can compare it with a previous gate even after the local receipt has been replaced. For a dispatched
 run the line comes from the execution Mac's receipt.
+
+The summary's `Python:` line and the receipt's `pythons`, a list of `path` and `version`, name the
+Python that `qk unittest` ran the lane's tests under, or that Queuekeeper started the lane's `qk`
+command with. A group has them for each lane, under `lanes.NAME`. A lane whose command finds an
+interpreter of its own has neither, since Queuekeeper does not know which it was. `qk unittest` also
+prints its Python on the line before its own summary, in a lane or not.
 
 | Outcome | Exit | When |
 |---|---|---|
