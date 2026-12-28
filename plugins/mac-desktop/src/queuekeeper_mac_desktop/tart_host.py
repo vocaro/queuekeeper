@@ -150,7 +150,9 @@ def probe(executable, origin):
     help_text = command([resolved, "--help"])
     capabilities = [name for name in REQUIRED_COMMANDS if re.search(r"(?m)^\s+" + name + r"\s", help_text)]
     options = command([resolved, "run", "--help"])
-    flags = [flag for flag in ("--no-graphics", "--net-fd", "--provisioning-opts", "--vsock-socket", "--dir")
+    # A prepared VM's record holds an id made from everything returned here, so these names and their order stay,
+    # --net-softnet included, which nothing uses: without it, every VM prepared earlier would be refused.
+    flags = [flag for flag in ("--no-graphics", "--net-fd", "--net-softnet", "--provisioning-opts", "--vsock-socket", "--dir")
              if re.search(re.escape(flag) + r"(?:\s|[=,]|$)", options)]
     if set(capabilities) != set(REQUIRED_COMMANDS) or any(flag not in flags for flag in ("--no-graphics", "--net-fd")):
         raise ValueError("Tart does not advertise the commands and network options needed by this setup")
