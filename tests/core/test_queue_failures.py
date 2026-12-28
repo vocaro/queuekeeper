@@ -51,7 +51,8 @@ class Attempts(unittest.TestCase):
             return "\n".join(self.changes) if "--name-only" in arguments else ""
 
         for target, name, value in (
-                (mq, "text", text), (mq, "Removal", lambda *arguments, **options: removal),
+                (mq, "text", text), (mq, "git_paths", lambda *arguments: list(self.changes)),
+                (mq, "Removal", lambda *arguments, **options: removal),
                 (mq, "added_test", lambda checkout, top, test, base: self.added.get(test)),
                 (mq, "imported_files", lambda checkout, top, test: list(self.imports)),
                 (mq.processes, "run", lambda command, **options: self.exits.get(command[-1], 0)),

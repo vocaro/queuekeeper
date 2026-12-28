@@ -156,11 +156,12 @@ def code_commits(common, config, base, main):
     every lane due at once, newest first. Only main's first parents count, without merges: a merge that keeps a landed
     branch's own commits in main's history adds no change of its own."""
     from . import remote
-    listed = remote.git(common, "log", "--first-parent", "--no-merges", "--no-renames", "--format=%x00%H",
-                        "--name-only", f"{base}..{main}")
+    listed = remote.git(common, "log", "--first-parent", "--no-merges", "--no-renames", "--format=%x01%H",
+                        "--name-only", "-z", f"{base}..{main}")
     count, due = 0, []
-    for entry in listed.split("\0")[1:]:
-        changed = [path for path in entry.splitlines()[1:] if path]
+    for entry in listed.split("\x01")[1:]:
+        # Git writes a line feed between a commit's own line and its files.
+        changed = [path for path in entry.partition("\0")[2].removeprefix("\n").split("\0") if path]
         count += any(code_change(config, path) for path in changed)
         due += [path for path in changed if path not in due and due_at_once(config, path)]
     return count, due

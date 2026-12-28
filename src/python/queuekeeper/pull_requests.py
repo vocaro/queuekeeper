@@ -456,6 +456,24 @@ def run_lane(checkout, lane):
         return lane_results.NOT_STARTED
 
 
+def redefines(root, base, commit, lanes):
+    """Those of lanes that commit defines otherwise than base does, by the lane itself, a member of its group or the
+    provision lane that runs first. Such a lane's result is of the pull request's own command, which a reviewer has to
+    read, as a green status alone would not say."""
+    def defined(revision):
+        status, out, _ = git(root, "show", f"{revision}:queuekeeper.json")
+        try: found = json.loads(out).get("lanes") if not status else {}
+        except (ValueError, AttributeError): found = {}
+        return found if isinstance(found, dict) else {}
+    def runs(declared, lane):
+        own = declared.get(lane)
+        members = own.get("parallel") if isinstance(own, dict) else None
+        names = [name for name in members if isinstance(name, str)] if isinstance(members, list) else []
+        return [own, *(declared.get(name) for name in [*names, "provision"])]
+    before, after = defined(base), defined(commit)
+    return [lane for lane in lanes if runs(before, lane) != runs(after, lane)]
+
+
 def lanes_of(checkout, named):
     """The lanes to run: those named, else gate. Raises ValueError for a lane the merged tree does not have."""
     try: declared = configuration.load(checkout).get("lanes", {})
@@ -522,6 +540,10 @@ def check(root, number, named, *, start_project=None):
         isolation.check(isolation.working_tree(checkout), selected, policy, protected=protected)
         if start_project: start_project()
         lanes = lanes_of(checkout, named)
+        changed = redefines(root, f"refs/remotes/origin/{base}", commit, lanes)
+        if changed:
+            say(f"the pull request changes what {', '.join(changed)} run{'s' if len(changed) == 1 else ''}: read its "
+                "queuekeeper.json before trusting the result")
         worst = 0
         for lane in lanes:
             post(root, head, lane, "pending", context=context, description=f"{lane} is running on the owner's Macs")
@@ -529,7 +551,8 @@ def check(root, number, named, *, start_project=None):
             status = run_lane(checkout, lane)
             took = elapsed(time.monotonic() - began)
             if status == 0:
-                post(root, head, lane, "success", context=context, description=f"{lane} passed in {took} on the merge with {request['baseRefName']}")
+                post(root, head, lane, "success", context=context, description=f"{lane} passed in {took} on the merge with {request['baseRefName']}"
+                     + (f"; the pull request changes what {lane} runs" if lane in changed else ""))
             elif status < 0 or status in no_verdict():
                 # Pending, never success: a required check holds the merge until a run gives a verdict.
                 post(root, head, lane, "pending", context=context, description=f"{lane} gave no verdict (exit {status}) after {took}: run "

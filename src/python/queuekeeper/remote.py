@@ -673,7 +673,7 @@ def environment():
 
 def git(root, *arguments, variables=None):
     result = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True,
-                            env=variables or environment(), timeout=120)
+                            errors="backslashreplace", env=variables or environment(), timeout=120)
     if result.returncode:
         raise RuntimeError(f"git {' '.join(arguments)} in {root} failed: {result.stderr.strip()}"
                            f"{worktree_links.hint(root, result.stderr)}")

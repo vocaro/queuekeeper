@@ -1897,6 +1897,18 @@ class FlakyParts(unittest.TestCase):
         self.assertEqual(len(quoted[-1]), mq.FAILURE_LINE_LIMIT)
         self.assertEqual(mq.flake_failure(log, "test_b.B.test_two"), [])
 
+    def test_the_issue_shows_no_home_folder_and_no_token(self):
+        token = "ghp_" + "a" * 36
+        flake = {**self.gate_log(self.block("test_one", "test_b.B.test_one",
+                                            f"https://me:hunter2@example.com/x {token} Authorization: Bearer {'b' * 20} 1 != 2 HOME=/Users/someone: x")),
+                 "rerunLogs": ["/Users/someone/Development/x/rerun.log"]}
+        gh, calls = self.gh({"issue list": (0, "[]", ""), "issue create": (0, "https://x/issues/240\n", "")})
+        mq.hardening(Path("."), flake, gh)
+        body = calls[1][calls[1].index("--body") + 1]
+        for absent in ("someone", "hunter2", token, "b" * 20): self.assertNotIn(absent, body)
+        self.assertIn("- Rerun: `~/Development/x/rerun.log`", body)
+        self.assertIn("https://[removed]@example.com/x [removed] Authorization: Bearer [removed] 1 != 2 HOME=~: x", body)
+
     def test_an_issue_with_no_failure_to_quote_says_so(self):
         for flake in (self.FLAKE, self.gate_log("no failure here\n")):
             with self.subTest(log=flake["gateLog"]):

@@ -439,6 +439,9 @@ qk pr check 42
   ends the check with exit 78 before the merge's files are written, and posts nothing. A merge that
   Git cannot prepare for any other reason posts `error`, and the check prints Git's reason. A run with
   no verdict, such as an unmeasured one, stays `pending`, never `success`; run the check again.
+- **What a pass means.** The lanes are the merged tree's own, so a pull request can change what they
+  run. When its `queuekeeper.json` does, the check says so, and so does the `success` status: read
+  that change before you merge. A change to a script that a lane runs is not pointed out.
 - **Exit status.** 0 when every lane passed, 1 when one failed or the check could not start,
   75 when a lane gave no verdict or the same pull request is being checked already, and 78 when a
   lane requires isolation.
@@ -1181,7 +1184,10 @@ The worker tries the cheap explanations before the expensive one:
    the lanes the gate had not reached have run and passed, or failed by flaky tests alone: a gate
    stops at its first failed lane, and lanes that already passed do not run again. If one of those
    later lanes fails, the batch is judged by that failure. The flake is recorded in the queue's
-   status, in a `Flaky-test:` trailer on the landed commit, and on the issue tracker. A test the
+   status, in a `Flaky-test:` trailer on the landed commit, and on the issue tracker. That issue
+   quotes what the failed test printed and names the log files and the Mac, for anyone who can read the
+   tracker. Home folders are written as `~`, and tokens of common shapes are removed, but keep other
+   secrets out of what tests print. A test the
    batch itself adds is never treated as a flake: the entry that adds it is sent back.
    A test that passes alone and then fails alone is recorded as flaky too, but the batch does not
    land by it: it gates again, and bisects only if the same test does that again.
@@ -1756,6 +1762,14 @@ After a gate passes, the worker runs the project's pre-push hook itself, as Git 
 once after the host settles. A definitive hook refusal or an exhausted retry sends back the batch
 with the hook log and doctor reports. A hook that waits for admission should return the admission
 result so the worker can recognize a retryable outcome.
+
+When a lane of the batch [requires isolation](#requiring-a-clean-user-or-vm), a hook that is a file
+of the batch, as with a relative `core.hooksPath`, does not run, because it would run the batch's code
+on this Mac. The worker says so. Make what such a hook checks a lane. Hooks that Git's settings define
+(`hook.NAME.command`) do not run then either. A hook in `.git/hooks`, or in a folder outside the
+checkout, still runs, in the batch's checkout: one that calls a script of the checkout, as the one-line
+hook below calls `scripts/qk`, still runs the batch's copy of it. With isolated lanes, have such a hook
+call only files outside the checkout.
 
 An explicit server rejection of the `main` update also sends back the batch once the worker
 accounts for every attempt. A push without a definitive answer stays in publication recovery,
