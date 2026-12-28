@@ -1497,6 +1497,9 @@ class Admission:
         # The latest attempt's stranded entries, those recovery left: by identity, the entry and why it stayed;
         # then, as counted, each one's identity, entry, why, the slots it is counted as and whether the model.
         self.stranded, self.counted = {}, []
+        # The slots and records the latest attempt read from this Mac's environment journal; whether each record's
+        # supervisor ran and when that was read; and those records that refused the attempt, for the log (#691).
+        self.charged, self.supervisors, self.environment_records, self.mac = (set(), []), {}, [], None
         # For the log line: the refused attempts by kind, in the order the kinds first refused it; the holders
         # when it asked; the first, last and highest one-minute load its attempts read, and so of the CPU's busy
         # share; the latest attempt's busy share and the seconds it spans; and the highest memory pressure level
@@ -1767,6 +1770,70 @@ class Admission:
         if self.counted:
             self.refusal, self.waiting = "stranded", f"{self.waiting}; {self._stranded_text()}"
 
+    def _refused_for_records(self, short):
+        """Name the VM setup or guest records that refused the attempt, when it lacked `short`, "slots" or "model", only
+        because this Mac's environment journal counts them as held (vocaro/queuekeeper#691): no lock is held for such a
+        slot, so no holder is named for it. A slot that running work holds as well is that work's. A journal that cannot
+        be read counts as everything held, and is named instead of busy slots. The recovery command is given only for a
+        record whose supervisor is gone, with the Mac to run it on, since another Mac may show the message. A failure
+        here leaves the refusal as it was, and is logged."""
+        slots, charges = self.charged
+        if short is None or not charges: return
+        from . import environment_attempts
+        try:
+            if charges[0][0] == "journal":
+                _kind, name, record = charges[0]
+                mac = self._mac()
+                self.refusal, self.blocker = short, "environmentRecord"
+                self.waiting = (f"the environment journal of {mac}, {name}, cannot be read ({record['why']}), so every "
+                                f"slot and the model are counted as held; `qk doctor` on {mac} checks it")
+                self.environment_records = [{"record": "journal", "name": name, "why": record["why"]}]
+                return
+            if short == "model":
+                # Exclusive work asks for the model first, and lacks every other record's slots as well.
+                named = [charge for charge in charges if self.exclusive or charge[2]["model"]]
+            else:
+                idle = slots - set(self._busy_slots(slots))
+                # With no guaranteed slot among them, only a request refused for a slot beyond those lacks one.
+                if not idle or (min(idle) >= self.slots and (self.refusal != "slots" or self.blocker == "guaranteedSlots")):
+                    return
+                named = [charge for charge in charges
+                         if any(slot in idle or slot >= self.maximum for slot in charge[2]["slots"])]
+            said, records = [], []
+            for kind, name, record in named:
+                alive = self._supervisor_runs(name, record["owner"])
+                recovery = environment_attempts.recovery_command(kind, record) if alive is False else None
+                said.append(f"{environment_attempts.charge_words(kind, record)}; " + (
+                    "its supervisor still runs" if alive else "whether its supervisor still runs is unknown"
+                    if alive is None else f"its supervisor is gone: run `{recovery}` on {self._mac()}"))
+                records.append({"record": kind, "name": name, "profile": record["profile"], "slots": record["slots"],
+                                "model": record["model"],
+                                "supervisor": {True: "running", False: "gone", None: "unknown"}[alive],
+                                **({"recovery": recovery} if recovery else {})})
+            if not records: return
+            if len(said) > HOLDERS_NAMED: said[HOLDERS_NAMED:] = [f"and {len(said) - HOLDERS_NAMED} more"]
+            self.waiting, self.blocker = f"{self.waiting}; {'; '.join(said)}", "environmentRecord"
+            self.environment_records = records
+        except Exception as error:  # Whatever fails, the request is refused as it would have been.
+            self.environment_records = [{"error": str(error)}]
+
+    def _mac(self):
+        """This Mac's name, read once, since every refusal asks."""
+        from . import offload_host
+        if self.mac is None: self.mac = offload_host.mac_name()
+        return self.mac
+
+    def _supervisor_runs(self, name, owner):
+        """Whether a record's supervisor runs: True, False once it is gone or was let go, or None when that cannot be
+        read. Read again only after HEAVY_RECOVER_SECONDS, since it starts a process and every refusal asks."""
+        if owner is None: return False
+        from . import offload_host
+        key, now = (name, owner["token"]), time.monotonic()
+        read = self.supervisors.get(key)
+        if read is None or now - read[0] >= self.recheck:
+            read = self.supervisors[key] = (now, offload_host.supervisor_alive(owner))
+        return read[1]
+
     def _reclaim(self, state, identity):
         """Recover a dead or uncertain entry: None once it is removed, or why it stays. An entry that stays is
         checked again only after HEAVY_RECOVER_SECONDS, since a census reads every process on the host."""
@@ -1819,6 +1886,9 @@ class Admission:
             fields["stranded"] = [{"identity": identity, "pid": owner["pid"], "label": str(owner.get("label"))[:LABEL_LIMIT],
                                    "uncertain": bool(owner.get("uncertain")), "why": why, "slots": slots, "model": model}
                                   for identity, owner, why, slots, model in self.counted]
+        if self.environment_records:
+            # The VM setup or guest records that refused the latest attempt (_refused_for_records).
+            fields["environmentRecords"] = self.environment_records
         if self.reclaimed:
             # The entries its attempts freed, each with a `reclaimed` line of its own (vocaro/queuekeeper#23).
             fields["reclaimed"] = list(self.reclaimed)
@@ -1996,10 +2066,11 @@ class Admission:
         return next((owner for identity, owner in state["owners"].items()
                      if owner.get("wholeHost") and not owner.get("width") and identity not in self.stranded), None)
 
-    def _held_back(self, state):
+    def _held_back(self, state, short=None):
         """Refuse the attempt at the model or a slot. Exclusive work holds both while its guard entry stands,
         so whatever refused the request there, it waits behind that work, which the message names; so does
-        heavy work behind a running whole-host lane, which holds the slots beyond the guaranteed ones too (#196)."""
+        heavy work behind a running whole-host lane, which holds the slots beyond the guaranteed ones too (#196).
+        short is what the attempt lacked, "slots" or "model", when it was refused for that."""
         holder = next((owner for identity, owner in state["owners"].items()
                        if owner.get("exclusive") and identity not in self.stranded), None)
         lane = self._whole_host_holder(state) if holder is None else None
@@ -2016,6 +2087,7 @@ class Admission:
         else:
             if lane is not None:
                 self.blocker = "wholeHostHolding"
+            self._refused_for_records(short)
             self._refused_beside_stranded()
         return False
 
@@ -2122,10 +2194,13 @@ class Admission:
 
     def _busy_beyond(self, reserved=()):
         """The slots beyond the guaranteed ones, up to HEAVY_SLOTS_MAX, that are held now, but for those counted as a
-        stranded entry's (reserved): probed and let go at once, under the coordination lock."""
+        stranded entry's (reserved)."""
+        return self._busy_slots(slot for slot in range(self.slots, self.maximum) if slot not in reserved)
+
+    def _busy_slots(self, slots):
+        """Those of the slots whose lock is held now: probed and let go at once, under the coordination lock."""
         busy = []
-        for slot in range(self.slots, self.maximum):
-            if slot in reserved: continue
+        for slot in slots:
             try:
                 fd = os.open(self.directory / f"slot{slot}", os.O_RDWR)
             except FileNotFoundError:
@@ -2252,6 +2327,7 @@ class Admission:
     def _attempt(self):
         from . import offload_host
         self.directory.mkdir(parents=True, exist_ok=True)
+        self.environment_records = []
         self.blocker = self.blocking_holder = None
         self.backfill = self.backfill_cause = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
@@ -2310,9 +2386,9 @@ class Admission:
             if state is None:
                 return False
             reserved, model_counted = self._count_stranded()
-            guest_slots, guest_model = offload_host.environment_reservations(self.maximum)
+            guest_slots, guest_model, charges = offload_host.environment_charges(self.maximum)
+            self.charged = guest_slots, charges
             reserved.update(guest_slots)
-            model_counted = model_counted or guest_model
             # The first request queued ahead of this one that holds it back now, if any. Its own record ends the
             # search, and so does the place its sender holds here for it: what is queued behind either holds nothing
             # back from it (vocaro/queuekeeper#211).
@@ -2349,6 +2425,10 @@ class Admission:
                 self.held_model = self._take_model()
                 if self.held_model is None:
                     return self._held_back(state)
+                if guest_model:
+                    self._release()
+                    self.refusal, self.waiting = "model", "the on-device model, one run at a time, is counted as held"
+                    return self._held_back(state, "model")
             wanted = self.maximum if self.exclusive else self.slots if self.whole_host else self.wide or 1
             # A whole-host lane queued ahead keeps every slot, those beyond the guaranteed ones too, since it waits
             # for them to drain as well (#536); a wide lane's record keeps the guaranteed ones only, as before.
@@ -2391,7 +2471,7 @@ class Admission:
                                                                f"guaranteed slots (HEAVY_SLOTS={self.slots}) free, and "
                                                                f"{busy} more {'is' if busy == 1 else 'are'} busy")
                     self._release()
-                    return self._held_back(state)
+                    return self._held_back(state, "slots")
                 self.descriptors.append(taken)
             # A whole-host lane runs alone: it waits for the slots beyond the guaranteed ones to drain too, as it
             # waits for the guaranteed ones (the owner's decision, 2026-12-13, vocaro/queuekeeper#536). A stranded
@@ -2404,7 +2484,7 @@ class Admission:
                 self.refusal, self.waiting = "slots", (
                     f"a whole-host lane runs alone, so it needs every slot beyond the guaranteed ones up to "
                     f"{self.said['slotsMax']} free too, and {len(beyond)} {'is' if len(beyond) == 1 else 'are'} busy")
-                return self._held_back(state)
+                return self._held_back(state, "slots")
             # The CPU limit bounds a guaranteed slot too, unless this is the Mac's first admission. A slot beyond them
             # was judged as it was taken (_extra_refusal), and exclusive work is admitted only with nothing running.
             over = None if self.exclusive or not any(slot < self.slots for slot, _fd in self.descriptors) else \
