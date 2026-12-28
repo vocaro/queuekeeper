@@ -296,7 +296,7 @@ configuration names one lane, `gate`, the command every change must pass:
 |---|---|
 | `$comment` | Optional. A note for people who find the file in your repository and don't know what it is, since JSON has no comments. Queuekeeper ignores its text. Releases through v2.0.0 refuse the key, so leave it out there |
 | `schemaVersion` | Always `1` |
-| `name` | The project's name |
+| `name` | The project's name, which must be unique among the projects on your Macs. Queuekeeper finds the project's history and kept app builds by it, so [a new name starts them again](#changing-a-projects-name) |
 | `plugins` | The [plugins](../README.md#plugins) to load. `[]`, or leaving it out, loads the core alone. Its name was `extensions` until vocaro/queuekeeper#48: a file that still says `extensions` loads no plugin, so a plugin's command, such as `qk apple simulator-pool`, is an invalid choice, and qk says to rename the key |
 | `disk` | `{"startFreeGB": N}`, the free space a lane that fills the disk waits for ([Free disk space](#free-disk-space)) |
 | `queuekeeper` | `{"minimum": "X.Y.Z"}`, the oldest Queuekeeper release the project needs ([The release a project needs](#the-release-a-project-needs)) |
@@ -7187,7 +7187,8 @@ Configure it with `app` in `queuekeeper.json`:
 
 Everything lives under `~/Library/Application Support/queuekeeper/apps/NAME/`: a locked `source/`
 worktree, each platform's DerivedData in `derived/` (kept warm, listed by `qk disk` once idle), the
-newest two builds per platform in `kept/`, and each build's log in `logs/`.
+newest two builds per platform in `kept/`, and each build's log in `logs/`. `NAME` is the `name` in
+`queuekeeper.json`, so [a renamed project](#changing-a-projects-name) gets a new folder.
 
 ### Private GitHub release archives for SwiftPM
 
@@ -8181,6 +8182,25 @@ you repair them, since the ignored files go too. To remove one yourself, run
   would link the original's worktrees to the copy.
 - **A worktree on a volume that is not mounted, or that was deleted**, is only in doctor's `notes`.
 
+### Changing a project's name
+
+`name` in `queuekeeper.json` is separate from the folder's name. On each Mac, Queuekeeper finds these by it:
+
+- **The timing history**: each lane's and step's past durations, the marks `qk timing stale` made, and the
+  measurements behind suggested lane widths.
+- **The recorded results of toolchain checks**.
+- **The kept app builds** of `qk apple app`, in `~/Library/Application Support/queuekeeper/apps/NAME/`.
+
+Give each project a name of its own. Two projects with one name mix the histories of lanes that are called the
+same, and share one store of app builds, whose source belongs to only one of them. Names that differ only in case
+share a store too.
+
+After you change `name`, all of these start again under the new one, and nothing is moved: lanes have no past
+durations to compare with, and the next `qk apple app keep` builds from nothing. The old history stays in the log until it
+ages out. The old app builds stay until `qk disk --delete` can prove that no project gives the old name
+([What may be deleted](#what-may-be-deleted)). Until then `qk disk` says what keeps them, such as a
+session's worktree or a branch from before the change: remove it, or bring it up to date.
+
 ### Disk space
 
 Run `qk disk` to see what Queuekeeper may delete, and `qk disk --delete` to delete it. A lane that
@@ -8282,6 +8302,7 @@ open file or an argument inside it. The rules for each category:
 | Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is pinned by the toolkit or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses its copy |
 | DerivedData | Idle for `--min-idle-hours` (24 by default), unused, and its `info.plist` names a missing project workspace as described below. A folder without an `info.plist` must also be idle and unused and hold only what a stray `xcodebuild` leaves (`Logs`, `SourcePackages`, `TestResults`, or a `Build` with only `ProfileData` or `Intermediates.noindex` or both). Shared folders such as `ModuleCache.noindex` stay |
 | Xcode device support (`~/Library/Developer/Xcode/iOS DeviceSupport`, and watchOS, tvOS and visionOS) | Idle and unused, and for a beta build (its build number ends in a letter, such as `24B5110a`), or the same platform has a later release build for the same device model. A model's newest release build is an owner item. Xcode copies a folder again when a device on that build connects |
+| Kept app builds under a name no project has (`~/Library/Application Support/queuekeeper/apps/NAME/`) | No project in the development folder gives that name in its checkout, in any worktree of its repository or at any local or remote branch, and every one of them could be read. The store's `source/` is locked by `qk apple app` in one of those repositories, with no changes and no commit that only it holds. No process uses the store, it holds no probe builds, and it has not changed for seven days, also when space is short. The whole store goes, and `source/` through Git, with its ignored files. A project in another folder is not seen. While any project gives the name, its kept builds stay |
 | SwiftPM's cache | Unused clones and artifact folders. Individual downloads must also be private, single-link ZIP files with SwiftPM's encoded HTTPS names and idle for `--min-idle-hours` (24 by default) |
 | Private StaticSVG test devices | Verified shutdown, idle for at least an hour, both emulator ports closed, and no process or reservation uses the device |
 | The system Python's bytecode (`~/Library/Caches/com.apple.python`) | Idle and unused, for the folder of each project in `--development` that has a `queuekeeper.json` and of Queuekeeper's own checkout. The rest of that cache, and every other cache in `~/Library/Caches` (such as Homebrew's or VS Code's), is not Queuekeeper's and is not listed |
@@ -8336,8 +8357,9 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   idle; idle caches, DerivedData, disposable simulators and a pool's whole kind, which can always be
   remade, go after at least an hour. Under pressure a
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
-  and pinned checkouts keep their own rules. Queue worker checkouts also keep their seven-day limit,
-  except a renamed project's, which go after at least an hour.
+  and pinned checkouts keep their own rules. App builds under a name no
+  project has keep their seven-day limit, and so do queue worker checkouts, except a renamed project's, which go
+  after at least an hour.
 - **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger
   and that limits shorten to their floors. It then gives the candidates' allocated size, says the plan
   lists everything up to the floors and that deletion stops when measured free space reaches the goal.

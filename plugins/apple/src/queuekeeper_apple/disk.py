@@ -30,7 +30,7 @@ from queuekeeper.disk import (
     last_activity,
 )
 from queuekeeper_mobile import devices as device_record
-from . import app_builds as kept_apps, apple_platform  # noqa: F401 -- switches the Apple platform on
+from . import app_builds as kept_apps, app_stores, apple_platform  # noqa: F401 -- switches the Apple platform on
 from . import derived_data as derived_checks
 from .simulators import pool as simulator_pool
 
@@ -697,14 +697,28 @@ def python_bytecode(host, usage, sizes):
 
 def app_builds(host, usage, sizes):
     """qk apple app's store (app_builds.py): each project's kept builds, which stay, being what `qk apple app run` opens, and
-    its DerivedData for each platform, which only makes the next keep incremental and goes once idle."""
+    its DerivedData for each platform, which only makes the next keep incremental and goes once idle. A store under a
+    name no project has any more is a candidate as a whole once that is proven (app_stores)."""
     root = host.home / APP_STORE
     if not root.is_dir(): return []
     items = []
     for project in sorted(child for child in root.iterdir() if child.is_dir() and not child.is_symlink()):
-        if (project / "kept").is_dir():
-            items.append(Item("app-builds", str(project / "kept"), KEPT, "the last good builds `qk apple app run` opens, "
-                              "the newest two of each platform", sizes.of(project / "kept")))
+        where = app_stores.named(host, root)[0].get(app_stores.folder_of(project.name))
+        why = None if where else ("a keep is building in it now" if kept_apps.Store(project.name, root).busy()
+                                  else app_stores.store_holds(host, usage, project))
+        if not where and not why:
+            idle = app_stores.idle_of(host, project)
+            items.append(Item("app-builds", str(project), CANDIDATE, f"no project names {project.name}, so nothing opens or "
+                              f"replaces its app builds; no process; idle {age(idle)}; its source worktree goes through Git",
+                              sizes.of(project), app_stores.remove_command(host, project), idle))
+            continue
+        kept = project / "kept" if (project / "kept").is_dir() else project
+        if where and kept != project:
+            items.append(Item("app-builds", str(kept), KEPT, "the last good builds `qk apple app run` opens, "
+                              f"the newest two of each platform; {where} gives this name", sizes.of(kept)))
+        elif not where:
+            items.append(Item("app-builds", str(kept), KEPT, f"no project found names {project.name}, but {why}",
+                              sizes.of(kept)))
         derived = project / "derived"
         if derived.is_dir() and kept_apps.Store(project.name, root).busy():
             # The census reads a build's arguments word by word, and this path has a space in it: the lock says.

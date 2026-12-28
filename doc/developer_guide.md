@@ -4888,6 +4888,10 @@ builds with `kept.json` (commit, bundle identifier, build time). A keep holds `l
 `qk apple app run` waits on it rather than building alongside. `prepare_steps` accepts one argument list or a
 list of them, as `settings.app` and the schema's `oneOf` for `app.prepare` do; a test checks that the schema and the parser agree.
 
+`app_stores.py` judges a store under a name no project has. The proof is in its docstring: a name found anywhere keeps
+the store, and so does anything that could not be read. Its removal runs as `python3 -m queuekeeper_apple.app_stores`, which
+proves it all again under the store's `lock` and takes `source/` last, since that worktree is what shows whose the store is.
+
 ### Rules the Unity plugin keeps
 
 - **Match an editor by its absolute project path.** A fragment such as `mpm/lab` also matches the main
