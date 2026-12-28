@@ -91,6 +91,17 @@ class IsolatedPlacement(Waits):
         self.assertIs(remote.wait_isolated(self.surveys(self.BUSY), 0.5), self.BUSY)
         self.assertAlmostEqual(sum(clock.slept), 0.5)
 
+    def test_the_wait_says_its_reason_once_and_again_when_it_changes(self):
+        self.clock()
+        busy = [SimpleNamespace(status=remote.BUSY, words=lambda words=words: words)
+                for words in ("held 1s", "held 2s", "no free disk")]
+        told = []
+        self.assertIs(remote.wait_isolated(self.surveys(*busy, self.READY), 90, poll=0.4, tell=told.append), self.READY)
+        self.assertEqual(told, ["held 1s", "no free disk"])
+        told.clear()
+        remote.wait_isolated(self.surveys(self.READY), 90, tell=told.append)
+        self.assertEqual(told, [])
+
     def test_a_stop_before_the_first_survey_asks_no_mac(self):
         self.clock()
         processes.request_stop(signal.SIGTERM)

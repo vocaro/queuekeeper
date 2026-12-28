@@ -573,7 +573,8 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
         observed, found = survey()
         if found.status == resources.BUSY and not immediate:
             with processes.forwarding_signals():
-                found = remote.wait_isolated(lambda: survey()[1], 5400)
+                found = remote.wait_isolated(lambda: survey()[1], 5400, tell=lambda words: print(
+                    f'queuekeeper: {name} waits up to 90 minutes for a Mac that can start its VM. {words}', file=sys.stderr))
     except (OSError, ValueError, remote.Unavailable) as error:
         raise isolation.Unavailable(f'{name} requires isolation {request}. {error}. Nothing ran') from error
     if found.status == resources.BUSY:
