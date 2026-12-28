@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Check that a test can use the desktop of a disposable VM: desktop-vm-smoke.
+
+It types into TextEdit with real key presses and reads the text back from TextEdit's window. Run it with
+`qk run desktop-vm-smoke` after setting up or updating a desktop VM. It runs as the VM's signed-in test
+user, with TextEdit already open, in front and empty, and it refuses to type anywhere but in a VM.
+"""
+import ctypes
+from ctypes import POINTER, byref, c_bool, c_char_p, c_int32, c_long, c_uint16, c_uint32, c_ulong, c_void_p
+import os
+from pathlib import Path
+import subprocess
+import time
+import unittest
+
+TEXT = "The silver moon rises over the quiet lake"
+UTF8 = 0x08000100
+KEY_DELETE = 51
+services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+
+def declare(library, name, result, *arguments):
+    function = getattr(library, name)
+    function.restype, function.argtypes = result, arguments
+    return function
+
+
+text_new = declare(foundation, "CFStringCreateWithCString", c_void_p, c_void_p, c_char_p, c_uint32)
+text_length = declare(foundation, "CFStringGetLength", c_long, c_void_p)
+text_read = declare(foundation, "CFStringGetCString", c_bool, c_void_p, c_char_p, c_long, c_uint32)
+type_of = declare(foundation, "CFGetTypeID", c_ulong, c_void_p)
+text_type = declare(foundation, "CFStringGetTypeID", c_ulong)
+trusted = declare(services, "AXIsProcessTrusted", c_bool)
+application = declare(services, "AXUIElementCreateApplication", c_void_p, c_int32)
+copy_value = declare(services, "AXUIElementCopyAttributeValue", c_int32, c_void_p, c_void_p, POINTER(c_void_p))
+key_event = declare(services, "CGEventCreateKeyboardEvent", c_void_p, c_void_p, c_uint16, c_bool)
+key_text = declare(services, "CGEventKeyboardSetUnicodeString", None, c_void_p, c_ulong, POINTER(c_uint16))
+post = declare(services, "CGEventPost", None, c_uint32, c_void_p)
+
+
+def attribute(element, name):
+    value = c_void_p()
+    error = copy_value(element, text_new(None, name.encode(), UTF8), byref(value))
+    if error: raise AssertionError(f"TextEdit did not answer for {name}: Accessibility error {error}")
+    return value.value
+
+
+def string(value):
+    if type_of(value) != text_type(): raise AssertionError("Accessibility gave something other than text")
+    buffer = ctypes.create_string_buffer(text_length(value) * 4 + 1)
+    if not text_read(value, buffer, len(buffer), UTF8): raise AssertionError("the text could not be read")
+    return buffer.value.decode()
+
+
+def press(key=0, character=None):
+    for down in (True, False):
+        event = key_event(None, key, down)
+        if character is not None:
+            units = character.encode("utf-16-le")
+            key_text(event, len(units) // 2, (c_uint16 * (len(units) // 2)).from_buffer_copy(units))
+        post(0, event)
+        time.sleep(0.01)
+
+
+def in_a_vm():
+    found = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.hv_vmm_present"], capture_output=True, text=True)
+    return found.stdout.strip() == "1"
+
+
+class TextEdit(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(in_a_vm(), "this is no VM, and the test would type into whatever is in front: "
+                                   "run it with `qk run desktop-vm-smoke`")
+        found = subprocess.run(["/usr/bin/pgrep", "-x", "-u", str(os.getuid()), "TextEdit"], capture_output=True, text=True)
+        self.assertEqual(len(found.stdout.split()), 1, "TextEdit is not running exactly once")
+        self.assertTrue(trusted(), "this test may not use Accessibility")
+        self.app = application(int(found.stdout))
+
+    def text(self):
+        return string(attribute(attribute(self.app, "AXFocusedUIElement"), "AXValue"))
+
+    def wait_for(self, wanted, seconds=10):
+        """The text once it is what was typed, or whatever it is when time is up."""
+        end = time.monotonic() + seconds
+        while (found := self.text()) != wanted and time.monotonic() < end: time.sleep(0.1)
+        return found
+
+
+class Typing(TextEdit):
+    def test_typing_appears_in_the_window_and_can_be_corrected(self):
+        self.assertEqual(self.text(), "", "the document was not empty: something of an earlier run is here")
+        for character in TEXT: press(character=character)
+        self.assertEqual(self.wait_for(TEXT), TEXT)
+        for _ in "lake": press(key=KEY_DELETE)
+        for character in "pond": press(character=character)
+        corrected = TEXT[:-4] + "pond"
+        self.assertEqual(self.wait_for(corrected), corrected)
+        print("read back:", self.text(), flush=True)
+
+    def test_the_home_folder_is_new(self):
+        marker = Path.home() / ".qk-desktop-vm-smoke"
+        with marker.open("x") as stream: stream.write("synthetic\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

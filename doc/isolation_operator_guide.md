@@ -934,6 +934,14 @@ VM's private history, and a profile that was ready has to qualify again. If the 
 apply it again: it finishes a replacement that was interrupted between removing and installing.
 A VM whose `qk-admin` password was not recorded, or that was set up by hand, needs a separate candidate instead.
 
+**Checking that a test can use the VM.** Once a TextEdit (`ui`) profile is ready, whether new or updated, run
+`qk run desktop-vm-smoke` in Queuekeeper's own checkout. In a disposable copy of the VM it types a sentence into
+TextEdit with real key presses, corrects it, and reads the text back from the window. It also checks that the
+copy holds nothing of an earlier run. The lane names the profile `ui-586-clean`; for another profile, change its
+`isolation` in `queuekeeper.json`. It is never part of the gate. Exit 0 means that it passed, 1 that a check
+failed, and 3 that the VM gave no verdict, so run it again. `scripts/desktop-vm-smoke` is also an example of a
+desktop test that needs nothing but Python, and refuses to type on a Mac that is no VM.
+
 To remove from a disposable candidate, use the original
 reviewed installer and payload with `remove` in place of `install`. The installer
 fences an in-flight request, refuses unresolved leases, verifies the exact
