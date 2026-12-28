@@ -6,7 +6,6 @@ import re
 import subprocess
 
 from queuekeeper import disk
-from . import app_builds
 
 APP_STORE = "Library/Application Support/queuekeeper/apps"
 
@@ -21,20 +20,17 @@ def workspace_state(host, workspace):
     if ".." in Path(workspace).parts or path.is_relative_to(host.home / "Documents"): return None
     if disk.project_workspace(host, path): return state(path)
 
-    support = host.home / "Library/Application Support"
     codex = host.home / ".codex/worktrees"
     if path.is_relative_to(codex):
         parts = path.relative_to(codex).parts
         if len(parts) < 3: return None
         name = parts[1]
     else:
-        for root in (host.home / APP_STORE, support / app_builds.OLD_STORE):
-            if path.is_relative_to(root):
-                parts = path.relative_to(root).parts
-                if len(parts) < 3 or parts[1] != "source": return None
-                name = parts[0]
-                break
-        else: return None
+        store = host.home / APP_STORE
+        if not path.is_relative_to(store): return None
+        parts = path.relative_to(store).parts
+        if len(parts) < 3 or parts[1] != "source": return None
+        name = parts[0]
     if path.suffix not in (".xcodeproj", ".xcworkspace") and path.name != "Package.swift": return None
     project = host.development / name
     if (state(project) != "present" or not (project / ".git").is_dir(follow_symlinks=False)

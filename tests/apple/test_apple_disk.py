@@ -615,16 +615,15 @@ class CacheTests(Fixture):
         (self.main / "queuekeeper.json").write_text("{}")
         codex = self.home / ".codex/worktrees"
         app = self.home / "Library/Application Support/queuekeeper/apps"
-        old = app.parent.parent / "vocaro-engineering/apps"
         gone = [codex / "share-sheet-108/Project/App.xcodeproj",
                 codex / "4b93/Project/.build/verify-119/Project/App.xcworkspace",
-                old / "Project/source/App.xcodeproj", app / "Project/source/App.xcodeproj"]
+                app / "Project/source/App.xcodeproj", codex / "0eaf/Project/Package.swift"]
         paths = [self.derived(f"Cache{i}-" + "abcd"[i] * 28, path) for i, path in enumerate(gone)]
         unknown = self.development / "Other"
         unknown.mkdir()
         (unknown / ".git").mkdir()
         outside = [codex / "aaaa/Other/App.xcodeproj", codex / "aaaa/Other/Project/App.xcodeproj",
-                   app / "Other/source/App.xcodeproj", old / "Project/kept/App.xcodeproj",
+                   app / "Other/source/App.xcodeproj", app / "Project/kept/App.xcodeproj",
                    codex / "abc/Project/random.txt", codex / "Project/App.xcodeproj", self.home / "Documents/App.xcodeproj",
                    codex / "aaaa/Other/../Project/App.xcodeproj", self.main / "../../../Documents/App.xcodeproj"]
         for i, path in enumerate(outside): self.derived(f"Other{i}-" + "b" * 28, path)

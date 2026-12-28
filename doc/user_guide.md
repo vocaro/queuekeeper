@@ -8313,7 +8313,6 @@ including nested builds.
 
 - `~/.codex/worktrees/SESSION/PROJECT/`
 - `~/Library/Application Support/queuekeeper/apps/PROJECT/source/`
-- `~/Library/Application Support/vocaro-engineering/apps/PROJECT/source/` (the former app store)
 
 The workspace path only identifies the build. Queuekeeper skips unrelated workspaces and keeps
 the cache if a link or read error prevents it from proving the workspace is gone. It keeps a
@@ -8633,13 +8632,6 @@ own repository, when the lock reads `the merge queue's checkout` or `the merge q
 toolkit`, the folder has gone, its HEAD is landed and the registration has not changed for an
 hour. It removes exactly that registration's folder under `.git/worktrees`, and `--json` lists
 each under `gone`. One kept, for a HEAD not landed, makes `reclaim` exit 1.
-
-**The old store's app source.** Before Queuekeeper had its own names, `qk apple app` kept its source
-worktree under `~/Library/Application Support/vocaro-engineering/apps/NAME/source`. A Mac moved
-since lists that registration, locked, with its folder gone. From the project, `qk apple app status` names
-it, and `qk apple app retire-old-source [--dry-run]` forgets it once the store's own `source` worktree
-replaces it, registered and locked, and its HEAD is on origin/main. It touches nothing else of the
-old store, and exits 1 saying why when it keeps it.
 
 ### Registered Mac builds
 
