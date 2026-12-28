@@ -5456,7 +5456,7 @@ def wait_beside(offered, admit, timeout, companion, release):
             reason = "the other half is still using the only eligible Mac"
             if offered.hosts:
                 try:
-                    with offered.place.kept(lambda: lane_wait.taken_there() is False), \
+                    with offered.place.kept(lane_wait.unplaced), \
                             places.offering() if places else contextlib.nullcontext():
                         return offered.attempt(skip_busy=True)
                 except Misconfigured as error:
@@ -5558,7 +5558,7 @@ def overflow(offered, admit, timeout=OVERFLOW_TIMEOUT, once=False, refused=(), *
                 said = offered.busy
             if places is None: places = places_for(offered, once)
             place = getattr(offered, "place", None)
-            with place.kept(lambda: lane_wait.taken_there() is False) if place is not None else contextlib.nullcontext(), \
+            with place.kept(lane_wait.unplaced) if place is not None else contextlib.nullcontext(), \
                     places.offering() if places is not None else contextlib.nullcontext():
                 status = offered.again(skip_busy=places is not None)
             if status is not None: return status
