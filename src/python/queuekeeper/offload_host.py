@@ -5965,11 +5965,16 @@ def set_origin(repository, commit, origin):
         if held and not (origin and origin_key(held) == origin_key(origin)):
             blocks = [dict((line.split(" ", 1) + [""])[:2] for line in block.splitlines())
                       for block in git(*at[1:], "worktree", "list", "--porcelain").split("\n\n")]
-            of = [known] if known else [block["HEAD"] for block in blocks if "HEAD" in block and "prunable" not in block]
-            if not all(output([*at, "merge-base", other, commit]) for other in of):
+            trees = [(block["HEAD"], block["worktree"]) for block in blocks
+                     if "HEAD" in block and "prunable" not in block]
+            shares = lambda other: bool(output([*at, "merge-base", other, commit]))
+            if not all(map(shares, [known] if known else [head for head, _ in trees])):
+                # Named, so that a reader can tell a project in use from one that was renamed or is gone.
+                theirs = ", ".join(f"{path} at {head[:12]}" for head, path in trees if not shares(head))
                 raise OtherProject(
                     f"{repository} there belongs to another project of the same folder name, whose origin is "
-                    f"{held}, " + (f"not {origin}" if origin else "and this one has no origin another Mac can fetch from"),
+                    f"{held}, " + (f"not {origin}" if origin else "and this one has no origin another Mac can fetch from")
+                    + (f"; its checkouts there: {theirs}" if theirs else "; none of its checkouts is left there"),
                     "run it on the Mac you are on with `qk admit --here -- COMMAND` or `qk run --here LANE`, or send it "
                     "from a checkout whose folder has another name")
             if origin: say(f"the origin of {repository} is now {origin}, in place of {held}")

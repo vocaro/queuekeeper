@@ -3079,6 +3079,7 @@ holds the first commit of the project it was written for; a repository from befo
 its checkouts. A new origin replaces the old one only for work that shares history with it, and the log says so.
 Unrelated work is refused as another project's, also when it has no origin, which `remote.execute`
 raises as `Unavailable` and not `Misconfigured`, so that an automatic offer runs on the sending Mac.
+The refusal names the other project's checkouts, since a leftover copy refuses a new project as a live one does.
 A policy reader whose code is in the project's checkout (`plugins.policy_reader_in`) fetches there before
 anything runs, so without an origin another Mac can reach the work is not sent.
 
@@ -3088,6 +3089,9 @@ nothing, and asks whether a slot is held with `F_GETLK`, since even a momentary 
 pass over a warm checkout. The last use is the newest change to a slot's lock file, which each claim writes, or
 to the repository's refs, which each push changes; a toolkit's repository has only the latter.
 `disk.execute` adds the listing only when nothing is to be removed, so a lane's reclaim never waits for it.
+Removing one safely needs what is missing today: a lock that a push takes too, since a dispatch pushes into the
+repository before it claims a slot; proof that results in ignored build folders came back or are not wanted; and
+a fetch, since origin's branches as last fetched do not prove that a commit still exists elsewhere.
 
 **Races.** Two dispatches pushing one commit race for its ref, and the loser gets
 `cannot lock ref ...: reference already exists`. Queuekeeper then checks with `git ls-remote`

@@ -4403,8 +4403,9 @@ class SharedNameTests(unittest.TestCase):
     def test_the_first_project_is_still_told_once_its_checkout_is_gone(self):
         self.place(self.first, 0, self.ORIGIN)
         shutil.rmtree(self.base / "0")
-        with self.assertRaises(offload_host.OtherProject):
+        with self.assertRaises(offload_host.OtherProject) as refused:
             self.place(self.second, 0, "https://example.com/second/tool.git")
+        self.assertTrue(str(refused.exception).endswith("; none of its checkouts is left there"), refused.exception)
         self.assertEqual(self.origin(), self.ORIGIN)
 
     def test_an_origin_an_earlier_toolkit_wrote_is_told_by_the_checkouts(self):
@@ -4413,6 +4414,28 @@ class SharedNameTests(unittest.TestCase):
         with self.assertRaises(offload_host.OtherProject):
             self.place(self.second, 1, "https://example.com/second/tool.git")
         self.assertEqual(self.origin(), self.ORIGIN)
+
+    def test_a_refusal_names_the_other_project_s_checkouts_and_clearing_them_ends_it(self):
+        self.place(self.first, 0, self.ORIGIN)
+        self.place(self.first, 1, self.ORIGIN)
+        shutil.rmtree(self.base / "1")  # Git calls it prunable, so nothing of the project is there.
+        # A checkout of the project sent is no reason to refuse it, and is not named.
+        commit = git(self.second, "rev-parse", "HEAD")
+        git(self.second, "push", "-q", str(self.repository), f"{commit}:refs/heads/second")
+        git(self.repository, "worktree", "add", "-q", "--detach", str(self.base / "2/tool"), commit)
+        theirs = (self.base / "0/tool").resolve()
+        origin = "https://example.com/second/tool.git"
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                if not recorded: git(self.repository, "update-ref", "-d", offload_host.ORIGIN_PROJECT)
+                with self.assertRaises(offload_host.OtherProject) as refused: self.place(self.second, 3, origin)
+                self.assertTrue(str(refused.exception).endswith(
+                    f"; its checkouts there: {theirs} at {git(self.first, 'rev-parse', 'HEAD')[:12]}"),
+                    refused.exception)
+        # What the user guide says to do about a copy that is only a leftover.
+        git(self.repository, "worktree", "remove", str(theirs))
+        self.assertIn(f"is now {origin}, in place of {self.ORIGIN}", self.place(self.second, 3, origin))
+        self.assertEqual(self.origin(), origin)
 
     def test_a_project_s_own_new_origin_replaces_the_old_one_and_is_said(self):
         self.place(self.first, 0, self.ORIGIN)

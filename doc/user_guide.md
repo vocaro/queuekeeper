@@ -8151,6 +8151,18 @@ it runs on, so run it there. Measuring stops after 30 seconds in all, the longes
 size that is incomplete is marked (`measured` is false in `--json`); `--only farm-copies` measures every one,
 which can take many minutes. `--delete` and `--dry-run` leave these copies out of their report.
 
+A copy left by a project that was renamed or is gone also refuses a new, unrelated project whose folder has the
+same name, as "another project of the same folder name". The refusal names the old project's checkouts there.
+Only if that project no longer uses that Mac, and its checkouts hold no results, changes or commits you need, run
+this there for each one, then delete the record of whose repository it is. The next dispatch sets the new origin.
+
+```sh
+git --git-dir REPOSITORY worktree remove CHECKOUT
+git --git-dir REPOSITORY update-ref -d refs/queuekeeper/origin-project
+```
+
+`git worktree remove` deletes ignored files, such as results under `.build`, without asking.
+
 Use `--only` with one of the three plugin categories above to limit both the inventory and `--delete`.
 Queuekeeper skips other inventories and the full process listing. It requests matching process
 IDs for each candidate and checks for open files and working directories. If it cannot verify use,
