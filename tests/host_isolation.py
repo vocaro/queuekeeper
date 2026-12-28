@@ -37,6 +37,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import signal
@@ -124,6 +125,36 @@ os.environ[TOLD] = "1"
 ROOT = Path(tempfile.mkdtemp(prefix="queuekeeper-test-host-")).resolve()
 # Only by this process: a child forked from it exits through atexit too.
 atexit.register(lambda owner=os.getpid(): os.getpid() == owner and shutil.rmtree(ROOT, True))
+# Nor does a test read or write the home folder of the account that runs it (vocaro/queuekeeper#722): tests side by side
+# shared a file one of them made there, and failed on one Mac. Each process has an empty home of its own, removed with
+# ROOT, which HOME names for it and for what it starts, and which the account database names for this process alone, for
+# code that ignores HOME on purpose. A Python process a test starts still reads the account's own home there, and so
+# does a tool that asks macOS; a test of the account's real home calls GETPWUID. Git's settings here are a name to commit
+# by and a made-up GitHub login (GIT_LOGIN, which a fixture with Git settings of its own adds to them): qk land looks for
+# a login, and in its tests macOS's keychain helper found one in the account's own keychain. The empty helper drops it.
+HOME = ROOT / "home"
+HOME.mkdir()
+GITHUB_TOKEN = "made-up-by-host-isolation"
+GIT_LOGIN = f"""[credential]
+\thelper =
+[credential "https://github.com"]
+\thelper = "!f() {{ test \\"$1\\" != get || printf 'username=tests\\\\npassword={GITHUB_TOKEN}\\\\n'; }}; f"
+"""
+(HOME / ".gitconfig").write_text("[user]\n\tname = Queuekeeper tests\n\temail = tests@example.invalid\n" + GIT_LOGIN)
+os.environ["HOME"] = str(HOME)
+GETPWUID = pwd.getpwuid
+
+
+def account(uid):
+    """getpwuid, with this process's own home for the account that runs it."""
+    found = GETPWUID(uid)
+    if uid != os.getuid(): return found
+    fields = list(found)
+    fields[5] = str(HOME)  # pw_dir
+    return pwd.struct_passwd(fields)
+
+
+pwd.getpwuid = account
 GATE = str(ROOT / "gate")
 os.environ.update(HEAVY_SLOT_DIR=str(ROOT / "slots"), QUEUEKEEPER_GATE_LOCK_FILE=GATE)
 # A test of Tart never looks for or changes the operator's real VM storage.
@@ -487,7 +518,7 @@ cli.fix_hosts = unfixed
 
 # What this module sets in the environment, which every process a test starts carries when it inherits that environment.
 ISOLATION = {name: os.environ[name] for name in (
-    "HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "TART_HOME", "HEAVY_QUIET_SECONDS", "HEAVY_BUSY_LIMIT", "QUEUEKEEPER_START_FREE_GB",
+    "HOME", "HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "TART_HOME", "HEAVY_QUIET_SECONDS", "HEAVY_BUSY_LIMIT", "QUEUEKEEPER_START_FREE_GB",
     "QUEUEKEEPER_RUN_FREE_GB", "QUEUEKEEPER_DISK_LOW_GB", "QUEUEKEEPER_DISK_GOAL_GB",
     "QUEUEKEEPER_CRASH_DIALOG_RECORD", "QUEUEKEEPER_DIAGNOSTIC_REPORTS", 'QUEUEKEEPER_DEVICE_LOG_WATCH', offload_host.SCROLL_BARS_RECORDING,
     offload_host.DISPLAY_RECORDING, "QUEUEKEEPER_DISPLAY_POWER_RECORDING", offload_host.HEALTH_RECORDING, "QUEUEKEEPER_EVIDENCE_RETRY", cli.REAP_SWITCH, offload_host.PINS_DIRECTORY, 'QUEUEKEEPER_QUIT_OPENED_APPS', 'QUEUEKEEPER_DEVICE_UPKEEP',
@@ -516,8 +547,6 @@ INHERITED = {
                      "GH_NO_UPDATE_NOTIFIER", "GCM_INTERACTIVE", "ANDROID_HOME", "ANDROID_AVD_HOME", "JAVA_HOME"), ONE_TOOL),
     **dict.fromkeys(("HOMEBREW_LOGS", "XDG_CONFIG_HOME"), "tools/release.py sets these for `brew` alone, and its tests run a "
                                                           "stand-in for it"),
-    "HOME": "isolated Git object reads use an empty home for that subprocess alone; a suite in an isolated guest "
-            "keeps its own private home",
     "PATH": "the owner's search path, which this module puts its stand-ins before; a run adds to it only folders of "
             "the same tools (the Android SDK's, the Apple plugin's shims), and a test that runs a tool puts its own first",
     "PYTHONPATH": "the composition of the checkout under test (checkout.activate), which pythonpath reads on purpose so "

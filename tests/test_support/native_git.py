@@ -15,9 +15,9 @@ APPLE_LAUNCHER = "/usr/bin/git"
 
 # What a fixture's git reads as the account's configuration, in place of the account's own. Git otherwise starts
 # `git maintenance run --auto` after each commit, fetch, merge, rebase and push it receives, which finds nothing to do in
-# a repository this small.
+# a repository this small. The login is host_isolation's made-up one, not one from this Mac's keychain.
 CONFIG = host_isolation.ROOT / "gitconfig"
-CONFIG.write_text("[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n")
+CONFIG.write_text("[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n" + host_isolation.GIT_LOGIN)
 
 # The words of a `git add` that stores each file as it is, in one pack: compressing a copy of the toolkit, a file at a
 # time, took most of the time of adding it. The objects' names are the same either way.

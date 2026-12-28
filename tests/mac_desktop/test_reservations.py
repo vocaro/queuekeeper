@@ -440,8 +440,10 @@ class RecordTests(unittest.TestCase):
                                    release_by=options.pop("release_by", later()), **options)
 
     def test_the_default_record_survives_a_restart_and_ignores_a_session_home_or_tmpdir(self):
-        account = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        with patch.dict(os.environ, {"HOME": str(self.root), "TMPDIR": str(self.root)}):
+        # The account's real home, which a restart leaves alone: only the path is made, and nothing there is read.
+        account = Path(host_isolation.GETPWUID(os.getuid()).pw_dir)
+        with patch.dict(os.environ, {"HOME": str(self.root), "TMPDIR": str(self.root)}), \
+                patch.object(pwd, "getpwuid", host_isolation.GETPWUID):
             del os.environ[reservations.OVERRIDE]
             chosen = reservations.record_path()
         base = "Library/Application Support" if sys.platform == "darwin" else ".local/state"

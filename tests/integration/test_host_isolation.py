@@ -3,6 +3,7 @@ from functools import cache
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import signal
@@ -287,6 +288,31 @@ class HostIsolationTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertTrue(resources.guard_path(os.environ).is_relative_to(root))
             self.assertTrue(Path(offload_host.GATE_LOCK).is_relative_to(root))
+
+    def test_this_process_and_what_it_starts_have_a_home_of_their_own(self):
+        home, real = host_isolation.HOME, host_isolation.GETPWUID(os.getuid()).pw_dir
+        self.assertTrue(home.is_relative_to(host_isolation.ROOT))
+        self.assertNotEqual(str(home), real)
+        self.assertEqual({str(Path.home()), os.path.expanduser("~"), pwd.getpwuid(os.getuid()).pw_dir}, {str(home)})
+        self.assertEqual(pwd.getpwuid(os.getuid()).pw_name, host_isolation.GETPWUID(os.getuid()).pw_name)
+        self.assertEqual(pwd.getpwuid(0), host_isolation.GETPWUID(0))
+        # Without HOME, Python asks the account database.
+        with patch.dict(os.environ, {}, clear=True): self.assertEqual(Path.home(), home)
+        for environment in (None, host_isolation.reduced(PATH="/usr/bin:/bin")):
+            for command in (["/bin/sh", "-c", "echo ~"],
+                            [sys.executable, "-c", "from pathlib import Path; print(Path.home())"]):
+                with self.subTest(command=command[0], reduced=environment is not None):
+                    self.assertEqual(subprocess.run(command, env=environment, capture_output=True, text=True,
+                                                    check=True).stdout.strip(), str(home))
+        # Git commits as the suite, not as the owner.
+        self.assertEqual(subprocess.run(["git", "config", "--global", "user.email"], capture_output=True, text=True,
+                                        check=True).stdout.strip(), "tests@example.invalid")
+        # Nor does it give a test the owner's GitHub token, from the owner's settings or the keychain.
+        filled = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n",
+                                capture_output=True, text=True, check=True).stdout
+        self.assertIn(f"password={host_isolation.GITHUB_TOKEN}\n", filled)
+        helpers = subprocess.run(["git", "config", "--get-all", "credential.helper"], capture_output=True, text=True)
+        self.assertEqual(helpers.stdout.split("\n")[-2:], ["", ""], "a helper named before this home's is still asked")
 
     def test_a_suite_run_inside_an_admission_takes_its_tests_out_of_it_and_off_the_farm_mac(self):
         # The toolkit's gate is admitted (#200), so its suite inherits the gate's token; a test must not reuse it, nor
