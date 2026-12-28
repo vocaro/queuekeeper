@@ -58,6 +58,7 @@
     "queuekeeper.lane_wait",
     "queuekeeper.lane_width",
     "queuekeeper.launcher_patch",
+    "queuekeeper.load_peak",
     "queuekeeper.log_index",
     "queuekeeper.merge_queue",
     "queuekeeper.offload_host",
