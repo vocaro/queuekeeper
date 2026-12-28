@@ -8,15 +8,20 @@ or slows work: a reading that cannot be taken is left out.
 The count of booted simulators is a platform's knowledge, so the core asks the plugins (plugins.BOOTED_SIMULATORS);
 a Mac or project without one records swap alone."""
 import contextlib
+import os
 import time
 
-from . import host_health, offload_host, plugins
+from . import host_health, isolated_execution, offload_host, plugins
 
 PREFIX = "queuekeeper host: "
 
 
 def booted():
-    """The simulators booted on this Mac, summed over the plugins that count them, or None when none counted."""
+    """The simulators booted on this Mac, summed over the plugins that count them, or None when none counted.
+
+    Not asked in a disposable VM: `simctl` starts Apple's simulator service, which stays, so a desktop VM would then
+    report that the lane left a process running and give no verdict (vocaro/queuekeeper#586)."""
+    if os.environ.get(isolated_execution.GUEST): return None
     counts = []
     for count in plugins.BOOTED_SIMULATORS:
         with contextlib.suppress(Exception):

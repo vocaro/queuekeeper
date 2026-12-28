@@ -1,10 +1,11 @@
 """The swap in use and the simulators booted that a lane run keeps as its command starts and ends (vocaro/queuekeeper#514)."""
+import os
 import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401 - keeps the tests off the real host
 
-from queuekeeper import cli, host_readings, offload_host, plugins
+from queuekeeper import cli, host_readings, isolated_execution, offload_host, plugins
 
 SWAP = "total = 8192.00M  used = 2048.00M  free = 6144.00M  (encrypted)"
 
@@ -30,6 +31,13 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(host_readings.booted(), 5)
         with patch.object(plugins, "BOOTED_SIMULATORS", [broken, lambda: None]):
             self.assertIsNone(host_readings.booted())
+
+    def test_simulators_are_not_counted_in_a_disposable_vm(self):
+        asked = []
+        with patch.object(plugins, "BOOTED_SIMULATORS", [lambda: asked.append(1) or 4]), \
+                patch.dict(os.environ, {isolated_execution.GUEST: "/guest/project"}):
+            self.assertIsNone(host_readings.booted())
+        self.assertEqual(asked, [])
 
     def test_nothing_readable_is_none(self):
         with patch.object(offload_host, "output", return_value=None), patch.object(plugins, "BOOTED_SIMULATORS", []):
