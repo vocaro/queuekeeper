@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk farm vm setup PROFILE --host NAME --delete-candidate VM` can now also delete a VM that was quarantined as evidence of an interrupted setup, with its staging folder and record. Before, nothing in Queuekeeper could, so its disk space stayed taken. The plan says that the VM was quarantined (vocaro/queuekeeper#569).
 - When an entry changes documents and code, a documentation lane that only names tests of the gate's own `qk unittest` suite no longer runs, and waits for admission, ahead of the gate: the gate runs those tests, and a send-back for one names the lane. An entry that changes only documents still runs the lanes its documents name. `qk pre-push` does the same (vocaro/queuekeeper#694).
 - **`qk apple app retire-old-source` is removed**, and `qk disk` no longer looks for Xcode caches built from `~/Library/Application Support/vocaro-engineering/apps`, where `qk apple app` kept its source before November 2026. If `git worktree list` in a project still shows a locked worktree there whose folder is gone, unlock it with `git worktree unlock PATH` and run `git worktree prune`.
 - `qk doctor --isolation --repair` that refuses to replace a baseline before any work starts, for example because another repair is still live, now gives its slots back. Before, each refusal left an uncertain admission that kept them, so a few in a row could stop other heavy work on the Mac (vocaro/queuekeeper#649).

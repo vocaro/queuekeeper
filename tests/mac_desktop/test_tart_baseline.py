@@ -1516,8 +1516,7 @@ class Baseline(PrivateMac):
         self.assertIn("no private record", self.deletion(stranger)["reason"])
         candidate, _ = self.provisioned_candidate()
         data = self.registry.read()
-        for change, reason in (({"baselineQuarantines": {candidate: {}}}, "quarantined as evidence"),
-                               ({"registrations": [{"provider": "tart", "source": candidate, "verifiedAt": 1, "leases": {}}]}, "runs tests from this VM"),
+        for change, reason in (({"registrations": [{"provider": "tart", "source": candidate, "verifiedAt": 1, "leases": {}}]}, "runs tests from this VM"),
                                ({"attempts": {"a": {"state": "running"}}}, "is unfinished")):
             with self.subTest(reason=reason), patch.object(self.registry, "read", return_value={**data, **change}):
                 plan = self.deletion(candidate)
@@ -1640,6 +1639,20 @@ class Baseline(PrivateMac):
             self.assertIn("quarantined", self.baselines.plan(dict(self.request, template=candidate))["reason"])
             farm_restart.check_return({"parent": self.registry.parent}, farm_restart.read_journal(),
                                       "new-boot", {"login": "new-login"})
+
+            # The owner may delete what was set aside, once the restart is verified and only while it is the same VM.
+            self.assertIn("not verified yet", self.deletion(candidate)["reason"])
+            farm_restart.record(dict(farm_restart.read_journal(), state="complete"))
+            origin_path.write_text(json.dumps(dict(origin, recipeId="another")))
+            self.assertIn("not the one that was quarantined", self.deletion(candidate)["reason"])
+            origin_path.write_text(json.dumps(origin))
+            plan = self.deletion(candidate)
+            self.assertEqual(plan["action"], "delete")
+            self.assertIn("kept as evidence of an interrupted setup", plan["reason"])
+            self.deletable = candidate
+            self.assertEqual(self.deletion(candidate, plan)["action"], "ready")
+            for gone in (path, stage, origin_path): self.assertFalse(gone.exists())
+            self.assertEqual(self.registry.read()["baselineQuarantines"], {})
 
     def test_stable_restart_proof_recovers_across_device_number_change(self):
         candidate, _ = self.provisioned_candidate()

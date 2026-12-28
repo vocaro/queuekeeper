@@ -2869,6 +2869,13 @@ class BaselineJournal:
             data.setdefault("baselineRecoveries", {})[recovery["profile"]] = receipt
             del data["baselineSetups"][name]
 
+    def end_quarantine(self, name, journal_id):
+        """Forget a quarantined VM that a reviewed deletion has removed."""
+        with self.registry.changing() as data:
+            if data.get("baselineQuarantines", {}).get(name, {}).get("journalId") != journal_id:
+                raise ValueError("the quarantine changed during the deletion; review a fresh --plan")
+            del data["baselineQuarantines"][name]
+
     def record_probe(self, item, reason, tool=None):
         """Record the doctor's probe of the registration item, unless its generation changed during the probe."""
         with self.registry.changing() as data:
