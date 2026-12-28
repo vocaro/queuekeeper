@@ -56,10 +56,19 @@
       "command": ["python3", "scripts/sim-key-smoke"],
       "resource": "heavy",
       "timeout": 1800
+    },
+    "desktop-vm-smoke": {
+      "command": ["python3", "scripts/desktop-vm-smoke", "-v"],
+      "resource": "heavy",
+      "timeout": 600,
+      "foreground": true,
+      "display": true,
+      "unlockedScreen": true,
+      "isolation": {"kind": "clean-vm", "profile": "ui-586-clean", "mode": "fresh-provisioning"}
     }
   },
   "testLanes": {
-    "selects": {"sim-key-smoke": []},
+    "selects": {"sim-key-smoke": [], "desktop-vm-smoke": []},
     "skip": {
       "tests/apple/fixtures/XCTestShards/": "a Swift package the XCTest shard tests stand in for; built by hand against the real toolchain as their positive control, and FailingTests fails on purpose",
       "tests/apple/fixtures/SimulatorSmoke/": "a Swift package kept as a fixture for simulator tests, not a suite of Queuekeeper's own",
