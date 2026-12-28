@@ -61,7 +61,7 @@ class Baseline(PrivateMac):
         self.enterContext(patch.object(host, "environment_supervisor", return_value={"pid": 1, "token": "f" * 32,
                                                                                      "boot": "fixture-boot", "start": "1"}))
         self.enterContext(patch.object(remote, "here_unfit", return_value=None))
-        self.admitted, self.deletable = False, None
+        self.admitted, self.deletable, self.endings = False, None, []
         self.enterContext(patch.object(resources, "Admission", side_effect=self.admit))
         self.calls = []
         self.enterContext(patch.object(self.baselines, "cli", side_effect=self.cli))
@@ -81,8 +81,14 @@ class Baseline(PrivateMac):
         self.assertTrue(kwargs["exclusive"])
         self.assertFalse(self.admitted)
         self.admitted = True
+        kind = None
         try: yield SimpleNamespace(maximum=4, model=True)
-        finally: self.admitted = False
+        except BaseException as error:
+            kind = type(error)
+            raise
+        finally:
+            self.admitted = False
+            self.endings.append(resources.ending(kind))
 
     def vm(self, name):
         path = self.baselines.vm(name)
@@ -1901,6 +1907,21 @@ class Baseline(PrivateMac):
         self.assertEqual(self.registration()["baselineId"], identity)
         self.assertEqual(len({call[2] for call in self.calls if call[0] == "clone"}), 2)
         self.assertEqual(list(self.baselines.vms.iterdir()), [self.template])
+
+    def test_a_failed_setup_gives_the_mac_back_unless_the_journal_still_charges_it(self):
+        plan_id = tart.plan_id(self.plan())
+        changed = dict(self.plan(), baselineId="changed")
+        with patch.object(self.baselines, "plan", side_effect=[self.plan(), changed]), \
+                self.assertRaisesRegex(ValueError, "changed before application"):
+            self.baselines.apply(self.request, plan_id)
+        self.probes.side_effect = ValueError("failed guest probe")
+        with self.assertRaisesRegex(ValueError, "failed guest probe"): self.apply()
+        self.assertFalse(self.registry.read().get("baselineSetups"))
+        self.assertEqual(self.endings, ["released", "released"])
+        self.probes.side_effect = baseline.GuestStopUncertain("may still be running")
+        with self.assertRaises(baseline.GuestStopUncertain): self.apply()
+        self.assertTrue(self.registry.read()["baselineSetups"])
+        self.assertEqual(self.endings[2:], ["uncertain"])
 
     def test_interrupted_create_keeps_charge_and_does_not_activate(self):
         original = self.registration()
