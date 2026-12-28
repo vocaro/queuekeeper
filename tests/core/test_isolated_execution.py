@@ -321,17 +321,17 @@ def register():
         self.assertEqual(self.backend.events.count('dispose'), 1)
 
     def test_mixed_queue_receipts_use_fresh_instances_and_never_touch_the_host(self):
-        user_key = ("users", "cli-v1")
-        user = self.registry.find(self.registry.change("add", *user_key, DEFINITION), user_key)
+        other_key = ("tart", "cli-v1")
+        other = self.registry.find(self.registry.change("add", *other_key, DEFINITION), other_key)
         self.project["lanes"]["account"] = {**self.project["lanes"]["install"],
-                                              "isolation": {"kind": "clean-user", "profile": "cli-v1"}}
+                                              "isolation": {"kind": "clean-vm", "profile": "cli-v1"}}
         self.project["lanes"]["gate"] = {"command": ["true"]}
         self.project["queue"]["lanes"] = ["gate", "account", "install"]
         (self.root / "queuekeeper.json").write_text(json.dumps(self.project))
         self.commit(self.root)
 
         def placement(lanes, name, **options):
-            item = user if lanes[name]["isolation"]["kind"] == "clean-user" else self.first
+            item = other if lanes[name]["isolation"]["profile"] == "cli-v1" else self.first
             return remote.EnvironmentPlacement([(0, 0, self.mac, item)], [], [])
 
         original = dict(self.backend.original)

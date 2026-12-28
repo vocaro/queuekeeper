@@ -16,11 +16,11 @@ import sys
 from . import checkout
 
 # The provider that serves each lane isolation kind (isolation.KINDS). offload_host.py stands alone and holds its own.
-BY_KIND = {"clean-user": "users", "clean-vm": "tart"}
+BY_KIND = {"clean-vm": "tart"}
 
 PACKAGE = "queuekeeper_mac_desktop"
 # Each provider's lifecycle adapter, a module of PACKAGE with available().
-ADAPTERS = {"users": "clean_users", "tart": "tart_attempt"}
+ADAPTERS = {"tart": "tart_attempt"}
 TART_SETUP_PROGRAM = "tart_host.py"
 READINESS_PROGRAM = "readiness.py"
 VM_SETUP = "farm_vm"
@@ -57,7 +57,7 @@ def adapter(provider):
     try: path = installation() / f"{name}.py"
     except ModuleNotFoundError: return None
     if not path.is_file(): return None
-    module = _load(name, path, standalone=provider == "users")
+    module = _load(name, path, standalone=False)
     return None if module is None else module.available()
 
 

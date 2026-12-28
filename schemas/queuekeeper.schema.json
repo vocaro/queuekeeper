@@ -250,16 +250,6 @@
             "deviceRunMinutes": false,
             "command": {"not": {"allOf": [{"contains": {"const": "devices"}}, {"contains": {"const": "pass"}}]}},
             "compileFirst": {"not": {"allOf": [{"contains": {"const": "devices"}}, {"contains": {"const": "pass"}}]}}
-          },
-          "if": {"properties": {"isolation": {"properties": {"kind": {"const": "clean-user"}}}}},
-          "then": {
-            "properties": {
-              "foreground": {"const": false},
-              "display": {"const": false},
-              "unlockedScreen": {"const": false},
-              "apps": false,
-              "holdReason": false
-            }
           }
         },
         "oneOf": [
@@ -413,12 +403,12 @@
             "minimum": 1
           },
           "isolation": {
-            "description": "Require an unused standard account (clean-user) or a disposable clone of an approved baseline (clean-vm). Only for an admitted top-level command outside groups, quick checks, preflight and device work. Selecting it exits 78 until an executor is available.",
+            "description": "Require a disposable clone of an approved VM baseline (clean-vm). Only for an admitted top-level command outside groups, quick checks, preflight and device work. Selecting it exits 78 until an executor is available.",
             "type": "object",
             "additionalProperties": false,
             "required": ["kind", "profile"],
             "properties": {
-              "kind": {"enum": ["clean-user", "clean-vm"]},
+              "kind": {"enum": ["clean-vm"]},
               "mode": {"enum": ["strict", "fresh-provisioning"]},
               "systemKeychain": {"const": "allow-system-records"},
               "profile": {
@@ -428,10 +418,8 @@
               }
             },
             "allOf": [
-              {"if": {"required": ["mode"], "properties": {"mode": {"const": "fresh-provisioning"}}},
-               "then": {"properties": {"kind": {"const": "clean-vm"}}}},
               {"if": {"required": ["systemKeychain"]}, "then": {"required": ["mode"],
-                "properties": {"mode": {"const": "fresh-provisioning"}, "kind": {"const": "clean-vm"}}}}
+                "properties": {"mode": {"const": "fresh-provisioning"}}}}
             ]
           },
           "sandbox": {

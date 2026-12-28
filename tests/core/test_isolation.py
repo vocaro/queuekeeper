@@ -12,7 +12,7 @@ from unittest.mock import patch
 import host_isolation
 from queuekeeper import cli, config, isolation, plugins, postflight, remote
 
-USER = {"kind": "clean-user", "profile": "cli-v1"}
+CLI = {"kind": "clean-vm", "profile": "cli-v1"}
 VM = {"kind": "clean-vm", "profile": "books-ui-v1"}
 COMMAND = {"command": ["scripts/check-install"]}
 
@@ -22,8 +22,8 @@ def project(**options):
 
 
 class Settings(unittest.TestCase):
-    def test_both_kinds_preserve_the_sandbox_and_do_not_select_a_lane(self):
-        data = project(isolation=USER, sandbox=True, compileFirst=["build"])
+    def test_isolated_lanes_preserve_the_sandbox_and_do_not_select_a_lane(self):
+        data = project(isolation=CLI, sandbox=True, compileFirst=["build"])
         data["lanes"].update(reader={"command": ["scripts/check-reader"], "isolation": VM, "foreground": True},
                              unit={"command": ["test"]})
         data["queue"] = {"lanes": ["unit"]}
@@ -50,9 +50,9 @@ class Settings(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(re.search(profile["pattern"], name) and len(name) <= profile["maxLength"])
                 with self.assertRaisesRegex(ValueError, "profile"):
-                    config.parse(json.dumps(project(isolation={**USER, "profile": name})))
-        for bad in (None, True, {}, "clean-user", {"kind": "clean-vm"}, {"profile": "cli"},
-                    {**USER, "url": "oops"}, {**USER, "kind": "native"}, {**VM, "profile": 42}):
+                    config.parse(json.dumps(project(isolation={**CLI, "profile": name})))
+        for bad in (None, True, {}, "clean-vm", {"kind": "clean-vm"}, {"profile": "cli"},
+                    {**CLI, "url": "oops"}, {**CLI, "kind": "native"}, {**CLI, "kind": "clean-user"}, {**VM, "profile": 42}):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "install.isolation"):
                 config.parse(json.dumps(project(isolation=bad)))
 
@@ -71,8 +71,6 @@ class Settings(unittest.TestCase):
                 config.parse(json.dumps(dict(default, vmPolicy=malformed)))
         self.assertNotEqual(isolation.addition("clean-vm:books-ui-v1:fresh-provisioning"),
                             isolation.addition("clean-vm:books-ui-v1"))
-        with self.assertRaisesRegex(ValueError, "fresh-provisioning"):
-            isolation.addition("clean-user:cli-v1:fresh-provisioning")
 
     def test_system_keychain_policy_round_trips_and_requires_agreement(self):
         selected = {**VM, "mode": "fresh-provisioning", "systemKeychain": "allow-system-records"}
@@ -85,8 +83,7 @@ class Settings(unittest.TestCase):
         self.assertFalse(ordinary.matches(selected))
         with self.assertRaisesRegex(ValueError, "conflicting"):
             isolation.resolve("lane", ordinary, request)
-        for value in ({**selected, "mode": "strict"}, {**selected, "kind": "clean-user"},
-                      {**selected, "systemKeychain": None}, {**selected, "systemKeychain": "anything"}):
+        for value in ({**selected, "mode": "strict"}, {**selected, "systemKeychain": None}, {**selected, "systemKeychain": "anything"}):
             with self.assertRaises(ValueError):
                 isolation.requirement("lane", value)
         with self.assertRaises(ValueError):
@@ -103,10 +100,9 @@ class Settings(unittest.TestCase):
     def test_only_admitted_top_level_commands(self):
         for invalid in ({"resource": "self"}, {"devices": ["phone"]}, {"deviceRunMinutes": 1},
                         {"command": ["python3", "scripts/qk", "devices", "pass", "--device", "phone"]},
-                        {"compileFirst": ["qk", "devices", "pass"]}, {"foreground": True}, {"display": True},
-                        {"unlockedScreen": True}):
+                        {"compileFirst": ["qk", "devices", "pass"]}):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "queue.lanes"):
-                config.parse(json.dumps(project(isolation=USER, **invalid)))
+                config.parse(json.dumps(project(isolation=CLI, **invalid)))
         for member in (False, True):
             data = project()
             data["lanes"]["pair"] = {"parallel": ["install"]}
@@ -156,23 +152,24 @@ class Runs(unittest.TestCase):
     def test_local_remote_and_added_requirements_stop_before_plugins(self):
         for words in (["run", "--here"], ["run", "--offload-only"], ["remote", "run", "--host", "fixture"]):
             with self.subTest(words=words):
-                self.assertIn("clean-user:cli-v1", self.refused(project(isolation=USER, compileFirst=["build"]),
-                                                              78, *words, "install"))
+                self.assertIn("clean-vm:cli-v1", self.refused(project(isolation=CLI, compileFirst=["build"]),
+                                                            78, *words, "install"))
                 self.assertIn("clean-vm:books-ui-v1", self.refused(project(), 78, *words, "--isolation",
                                                                   "clean-vm:books-ui-v1", "install"))
         self.refused(project(isolation=VM), 2, "remote", "run", "--device", "phone", "install")
-        self.refused(project(isolation=USER), 2, "run", "--unlocked-screen", "install")
+        self.refused(project(isolation={**VM, "mode": "fresh-provisioning", "systemKeychain": "allow-system-records"}),
+                     2, "run", "--unlocked-screen", "install")
         self.refused(project(), 2, "run", "--isolation", "clean-vm:p", "docs")
 
     def test_operator_and_one_run_can_only_strengthen(self):
-        self.require(install=USER)
+        self.require(install=CLI)
         self.refused(project(), 78, "run", "install")
-        self.refused(project(isolation=USER), 78, "run", "install", "--isolation=clean-user:cli-v1")
+        self.refused(project(isolation=CLI), 78, "run", "install", "--isolation=clean-vm:cli-v1")
         self.refused(project(isolation=VM), 2, "run", "install")
         self.refused(project(resource="self"), 2, "run", "install")
-        for word in ("native", "clean-vm:cli-v1", "clean-user:other", "clean-user:../home", "clean-user:"):
+        for word in ("native", "clean-user:cli-v1", "clean-vm:other", "clean-vm:../home", "clean-vm:"):
             with self.subTest(word=word):
-                self.refused(project(), 2, "run", "--isolation", word, "--isolation", "clean-user:cli-v1", "install")
+                self.refused(project(), 2, "run", "--isolation", word, "--isolation", "clean-vm:cli-v1", "install")
         data = project()
         data["lanes"]["pair"] = {"parallel": ["install"]}
         self.refused(data, 2, "run", "pair")
@@ -191,7 +188,7 @@ class Runs(unittest.TestCase):
         self.assertIn("clean-vm:books-ui-v1", log.read_text())
 
     def test_invalid_or_unreadable_operator_settings_never_fall_back_to_native(self):
-        self.require(install={"kind": "clean-user"})
+        self.require(install={"kind": "clean-vm"})
         self.refused(project(), 2, "run", "install")
         (self.policy / isolation.FILE).write_text("{")
         self.refused(project(), 2, "run", "install")

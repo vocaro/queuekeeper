@@ -25,11 +25,9 @@ def next_for(mac, provider, profile, registration, details):
             any(attempt["ownerState"] != "active" for attempt in details.get("attempts", []))):
         return command(mac, provider, profile, "repair")
     if registration["state"] == "pending":
-        if provider == "tart":
-            return shlex.join(["qk", "farm", "vm", "setup", profile, "--host", mac, "--plan"])
-        return shlex.join(["qk", "farm", "users", "verify", profile, "--host", mac])
+        return shlex.join(["qk", "farm", "vm", "setup", profile, "--host", mac, "--plan"])
     if registration["paused"]:
-        return shlex.join(["qk", "farm", "vm" if provider == "tart" else "users", "resume", profile, "--host", mac])
+        return shlex.join(["qk", "farm", "vm", "resume", profile, "--host", mac])
     return command(mac, provider, profile, "probe")
 
 
@@ -48,7 +46,6 @@ def inspect_lanes(config, policy=None, *, root=None):
                 required.add(name)
                 pending.append(name)
     found = []
-    users_health = None
     vm = isolation.vm_policy(config)
     project_usage = None
     if root is not None and vm["maxConcurrent"] is not None:
@@ -95,14 +92,7 @@ def inspect_lanes(config, policy=None, *, root=None):
                 mac["nextCommand"] = next_for(mac["host"], provider, request.profile, registration, details)
             else:
                 mac["severity"] = "info"
-                mac["nextCommand"] = shlex.join(["qk", "farm", "vm" if provider == "tart" else "users", "list", "--host", mac["host"]])
-            if provider == "users" and mac["host"] == "here":
-                if users_health is None:
-                    from .isolated_execution import local_provider_health
-                    users_health = local_provider_health("users")
-                mac["serviceHealth"] = users_health
-                if users_health["state"] != "available" and not details.get("attempts"):
-                    mac["nextCommand"] = "qk farm users setup --host here"
+                mac["nextCommand"] = shlex.join(["qk", "farm", "vm", "list", "--host", mac["host"]])
             if mac["severity"] == "warning" and row["severity"] == "info" and name in required:
                 row["severity"] = "warning"
         found.append(row)
@@ -167,8 +157,7 @@ def probe(registry, item, *, timeout=PROBE_TIMEOUT, admission_timeout=ADMISSION_
         raise ValueError("environment probe provider unavailable; complete explicit provider setup first")
     if item["paused"] or not item["verifiedAt"]:
         raise ValueError("registration is paused or pending; complete explicit verification before probing")
-    print("The probe consumes one unused test account and retires it." if item["provider"] == "users" else
-          "The probe creates and retires one disposable VM clone.", file=sys.stderr, flush=True)
+    print("The probe creates and retires one disposable VM clone.", file=sys.stderr, flush=True)
     claim = resources.EnvironmentClaim(registry, item, parent_id=registry.parent, guest_gui=item["contract"]["gui"])
     code, tool = "probe-failed", None
     try:
@@ -276,10 +265,6 @@ def repair(registry, item, *, timeout=PROBE_TIMEOUT):
         raise ValueError("registration generation changed during recovery; check it again")
     if current.get("doctorReplacement"):
         return repair_baseline(registry, current, timeout=timeout)
-    if current["provider"] == "users" and callable(getattr(registry.adapter, "health", None)):
-        health = registry.adapter.health()
-        if health["state"] == "draining":
-            return True, "abandoned attempts retired; service remains drained" if recovered else "no abandoned attempts; service remains drained", recovered
     try: registry.inspect(current)
     except (OSError, ValueError):
         ok, reason, _ = repair_baseline(registry, current, timeout=timeout)
@@ -301,7 +286,7 @@ def target(mac, profile, provider, action, *, registry=None):
     if action != "check": host.environment_operator()
     registry = registry or host.EnvironmentRegistry(mac["id"])
     item = select(registry, profile, provider)
-    if action != "check" and registry.adapter is None and (item["provider"] == "users" or item.get("baseline")):
+    if action != "check" and registry.adapter is None and item.get("baseline"):
         from .isolated_execution import provider_for
         registry.adapter = provider_for(item["provider"])
     result = {"host": mac["name"], "provider": item["provider"], "profile": profile, "profileRevision": item["revision"], "mode": host.environment_mode(item["contract"])}
@@ -330,15 +315,8 @@ def target(mac, profile, provider, action, *, registry=None):
             state, reason = ("unavailable" if refusal[0] else "busy"), refusal[1]
         elif state == "pending": reason = "registration is pending explicit provider verification"
         elif details["probe"]: reason = details["probe"]["reason"]
-    service_health = {}
     next_command = next_for(mac["name"], item["provider"], profile, registration, details)
-    if action == "check" and item["provider"] == "users":
-        from .isolated_execution import local_provider_health
-        health = local_provider_health("users")
-        service_health = {"serviceHealth": health}
-        if health["state"] != "available" and not details.get("attempts"):
-            next_command = "qk farm users setup --host here"
-    return {**result, **details, **service_health, "state": state, "reason": reason, "registration": registration,
+    return {**result, **details, "state": state, "reason": reason, "registration": registration,
             "diskMarginGiB": placement.get("diskMarginGiB"), "observationTime": time.time(), "attemptIds": ids,
             "nextCommand": next_command}, int(not ok)
 
@@ -349,7 +327,7 @@ def main(argv):
     parser.add_argument("--isolation", action="store_true", required=True)
     parser.add_argument("--host", required=True)
     parser.add_argument("--profile", required=True)
-    parser.add_argument("--provider", choices=("tart", "users"))
+    parser.add_argument("--provider", choices=("tart",))
     parser.add_argument("--parent-id", help=argparse.SUPPRESS)
     parser.add_argument("--report-host", help=argparse.SUPPRESS)
     actions = parser.add_mutually_exclusive_group()
@@ -368,10 +346,10 @@ def main(argv):
         if args.report_host and (not args.parent_id or mac["ssh"]): raise ValueError("invalid remote doctor identity")
         if mac["ssh"]:
             if action == "probe" and mac["state"] != farm.ACTIVE: raise ValueError("the parent Mac is paused")
-            if action == "probe": print("The remote probe uses a disposable VM or consumes a fresh test account.", file=sys.stderr, flush=True)
+            if action == "probe": print("The remote probe uses a disposable VM.", file=sys.stderr, flush=True)
             return remote.toolkit_qk(mac["ssh"], ["doctor", "--isolation", "--host", "here", "--profile", args.profile,
                     "--parent-id", mac["id"], "--report-host", mac["name"], *(["--provider", args.provider] if args.provider else []),
-                    f"--{'check-only' if action == 'check' else action}", *(["--json"] if args.json else [])], timeout=1200 if action == "probe" and args.provider != "users" else 600)
+                    f"--{'check-only' if action == 'check' else action}", *(["--json"] if args.json else [])], timeout=1200 if action == "probe" else 600)
         found, status = target(dict(mac, name=args.report_host or mac["name"]), args.profile, args.provider, action)
     except subprocess.TimeoutExpired:
         found = {"host": args.host, "profile": args.profile, "provider": args.provider, "state": "unknown",
@@ -393,9 +371,6 @@ def main(argv):
             print(f"  baseline identity: {found['baselineIdentity'] or 'unknown'}; disk margin: "
                   f"{found['diskMarginGiB'] if found['diskMarginGiB'] is not None else 'unknown'} GiB")
             print(f"  observed at: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(found['observationTime']))}")
-        if found.get("serviceHealth"):
-            service = found["serviceHealth"]
-            print(f"  service: {service['state']} — {service['reason']}; version {service.get('serviceVersion', 'unknown')}")
         if found.get("probe"):
             observation = found["probe"]
             print(f"  probe: {observation['state']} — {observation['reason']}; tool {observation['toolVersion'] or 'unknown'}; "

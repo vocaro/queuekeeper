@@ -231,8 +231,8 @@ exits 78.
 
 Queuekeeper includes the standalone `qk-cli-8` executable's Swift source. Existing pinned `qk-cli-3`, `qk-cli-4`, `qk-cli-5`, `qk-cli-6` and `qk-cli-7` CLI baselines remain supported. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
-private Tart guest-agent channel. The command-line path requires neither a GUI
-login service nor the clean-user provider. The executable and preparation path
+private Tart guest-agent channel. The command-line path requires no GUI
+login service. The executable and preparation path
 have synthetic verification. The currently supported native APIs establish scoped
 facts, while guest-wide account, signing-key, privacy and console observations
 remain unavailable. Strict verification therefore refuses qualification with the
@@ -1143,14 +1143,12 @@ Select the boundary according to what the test must establish.
 | --- | --- | --- | --- |
 | Native | Operator's existing login and OS | Reviewed builds, physical hardware checks | Existing user and system state |
 | Dedicated reusable login | Separate, persistent login on the Mac | Routine reviewed work with separate preferences | Prior runs can leave state, OS and system keychain are shared |
-| `clean-user` | Fresh UID and private home for each attempt | Command-line first-launch and per-user state | Shared OS, system files and policy, local service only, [not on macOS 27 or later](user_guide.md#clean-user-service-pilot) |
 | `clean-vm` | Independent writable clone of an approved stopped baseline | OS and user state, disconnected guest command work | Virtual hardware, pinned guest components, disk and memory costs |
 
 Queuekeeper protects the declared top-level lane from setup through disposal. Commands
 issued independently, unrelated native lanes and host preflight run outside that boundary.
 Never put personal accounts, signing keys, production credentials or real Documents in a
-pilot. Even a clean account can read world-readable host data. Use a disconnected guest
-when host system state matters. Guests have
+pilot. Guests have
 [no network](user_guide.md#isolated-lanes-have-no-network).
 
 **Before starting:** obtain explicit owner approval for each disposable installation, the
@@ -1161,7 +1159,7 @@ secondary Mac and a single VM reservation. Set the [parent budget](user_guide.md
 with a measured disk margin and memory allowance. A profile consumes existing admission slots.
 
 Use a small committed synthetic project. The following is a mixed gate configuration for
-when both profiles have been separately qualified. Initially select only `gate` and keep
+when the profile has been qualified. Initially select only `gate` and keep
 experimental lanes outside the queue until their pilot succeeds.
 
 ```json queuekeeper.json
@@ -1172,19 +1170,17 @@ experimental lanes outside the queue until their pilot succeeds.
   "plugins": [],
   "lanes": {
     "gate": {"command": ["scripts/unit"], "timeout": 120},
-    "account": {"command": ["scripts/check-user"], "timeout": 120,
-                "isolation": {"kind": "clean-user", "profile": "cli-v1"}},
     "guest": {"command": ["scripts/check-vm"], "timeout": 120,
               "isolation": {"kind": "clean-vm", "profile": "cli-vm-v1"}}
   },
-  "queue": {"lanes": ["gate", "account", "guest"]}
+  "queue": {"lanes": ["gate", "guest"]}
 }
 ```
 
-The profile names are identifiers. The `cli-vm-v1` contract has no GUI grants. Use a
+The profile name is an identifier. The `cli-vm-v1` contract has no GUI grants. Use a
 distinct name for a later desktop contract.
 
-For `scripts/check-user` and `scripts/check-vm`, use two copies of this executable
+For `scripts/check-vm`, use this executable
 Python script on the approved synthetic project. Substitute a unique comparison ID for
 `pilot-001` before committing. Use `scripts/unit` for a separate native-only unittest
 that does not create any state. Do not run the marker script directly on a personal Mac.
@@ -1208,7 +1204,7 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-Commit the scripts and set their executable bits. Commit an empty `fail-pilot` file to
+Commit the script and set its executable bit. Commit an empty `fail-pilot` file to
 exercise the first attempt's failure after writing the marker. Remove that file in the
 next commit and rerun. Both attempts should report one test, the first failing and the
 next passing. The latter would fail if the home marker were reused. For the system-scoped
@@ -1247,13 +1243,7 @@ system fixture check was supported; the home marker alone verifies user state.
    `qk run --here guest`, then `qk run --offload-only guest` and `qk run guest`. Compare the
    planner and doctor, selected parent, receipt contract and slot totals. With both profiles
    paused the guest must exit 78 before the script starts. Restore only approved profiles.
-4. On macOS 26 or earlier, independently follow the [clean-user service pilot](user_guide.md#clean-user-service-pilot) after
-   the operator supplies the signed service and deployment policy. Use `qk run --here account`.
-   Repeat failed and successful attempts with a unique synthetic home marker, verify real
-   distinct UID and directory UUID, and check retirement. Retain a harmless host system
-   fixture only on the approved disposable installation to establish that system state
-   persists. Remote clean-user delivery and pre-created spares are unavailable.
-5. Run the native-only gate with both registrations disabled. Then enable the qualified
+4. Run the native-only gate with both registrations disabled. Then enable the qualified
    profiles and submit a mixed gate through the merge queue. During a separate disposable
    attempt interrupt the sender, reconnect, inspect the original parent and repeat the
    explicit doctor probe and repair of provably abandoned work. Use `qk queue doctor` and
@@ -1262,16 +1252,16 @@ system fixture check was supported; the home marker alone verifies user state.
    unavailable executor. Do not retry while a prior dispatch is unresolved. A retry or
    bisect must allocate a new identity and preserve its own receipt. A zero workload
    exit alone cannot establish a pass.
-6. During that VM gate compare `qk queue placement`, `qk view macs`, Farm, Now,
+5. During that VM gate compare `qk queue placement`, `qk view macs`, Farm, Now,
    `qk dashboard now`, the Codex and Claude panes and the terminal watch view. Check
    parent, profile, attempt, progress and charged slots. Follow the matching Farm link.
    After confirmed disposal the live clone should disappear, the reusable registration
    should remain, and Activity and Logs should still identify the attempt and retry.
    Compare the disabled view with the native-only display. Record unavailable surfaces.
-7. Separately follow [guest desktop qualification](#qualifying-a-guest-desktop) with the
+6. Separately follow [guest desktop qualification](#qualifying-a-guest-desktop) with the
    pinned console runner, dedicated physical reference Mac, synthetic book and distinct
    pre-consent picker profile. Keep unsupported or untested capabilities unavailable.
-8. Pause and drain each profile, then inspect the original parent. Repair only proven
+7. Pause and drain each profile, then inspect the original parent. Repair only proven
    abandoned resources using the [doctor procedure](user_guide.md#diagnosing-environments). Repeat
    inspection before removal. For the VM example:
 
@@ -1281,8 +1271,7 @@ system fixture check was supported; the home marker alone verifies user state.
    qk farm vm remove cli-vm-v1 --host worker
    ```
 
-   Repeat for the local registration and follow the clean-user service removal procedure
-   after all exact accounts have retired. Unregistering preserves externally managed tools
+   Repeat for the local registration. Unregistering preserves externally managed tools
    and templates. Remove only explicitly approved QK-owned tool generations using the Tart
    removal procedure. Verify the disposable installation's original state outside the
    approved changes. Keep journals and evidence until reconciliation is complete.

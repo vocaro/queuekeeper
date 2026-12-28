@@ -170,16 +170,11 @@ class Environments(unittest.TestCase):
         host["profiles"].clear()
         self.assertEqual(read()["attention"][-1]["isolation"]["reason"], "No matching profile")
 
-    def test_full_capacity_and_clean_user_are_distinct(self):
+    def test_full_capacity_is_the_reason_a_lane_waits(self):
         host = vm_host(states=("running", "running"))
         match = views.gate_environment(self.answer([host], previous=[])["hosts"],
                                        {"environment": {"kind": "clean-vm", "profile": "reader-ui"}}, "r", "round")
         self.assertEqual(match["reason"], "All slots in use")
-        for item in host["environmentInventory"]["attempts"]: item.update(provider="users", login="private-login")
-        gate = {"environment": {"kind": "clean-user", "profile": "reader-ui"}, "environmentAttempt": "1" * 32}
-        match = views.gate_environment(self.answer([host], previous=[])["hosts"], gate, "r", "round")
-        self.assertEqual(match["kind"], "clean-user")
-        self.assertNotIn("private-login", json.dumps(match))
 
     def test_retries_use_receipts_and_a_zero_exit_does_not_confirm_disposal(self):
         from test_support.environment_views import receipt

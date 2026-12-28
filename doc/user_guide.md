@@ -435,7 +435,7 @@ qk pr check 42
   hook such as `post-checkout` does in your own checkouts.
 - **What it posts.** On the pull request's head commit, a commit status named `queuekeeper/LANE`
   for each lane: `pending` when it starts, then `success` or `failure`. A head that conflicts with
-  its base fails without running. A lane that requires a [clean user or VM](#requiring-a-clean-user-or-vm)
+  its base fails without running. A lane that requires a [clean VM](#requiring-a-clean-vm)
   ends the check with exit 78 before the merge's files are written, and posts nothing. A merge that
   Git cannot prepare for any other reason posts `error`, and the check prints Git's reason. A run with
   no verdict, such as an unmeasured one, stays `pending`, never `success`; run the check again.
@@ -1774,7 +1774,7 @@ once after the host settles. A definitive hook refusal or an exhausted retry sen
 with the hook log and doctor reports. A hook that waits for admission should return the admission
 result so the worker can recognize a retryable outcome.
 
-When a lane of the batch [requires isolation](#requiring-a-clean-user-or-vm), a hook that is a file
+When a lane of the batch [requires isolation](#requiring-a-clean-vm), a hook that is a file
 of the batch, as with a relative `core.hooksPath`, does not run, because it would run the batch's code
 on this Mac. The worker says so. Make what such a hook checks a lane. Hooks that Git's settings define
 (`hook.NAME.command`) do not run then either. A hook in `.git/hooks`, or in a folder outside the
@@ -2166,7 +2166,7 @@ The most useful settings:
 | `unlockedScreen` | Runs only on a Mac whose screen is unlocked ([Screen lock](#screen-lock)) |
 | `holdReason` | A foreground lane's reason, in words, for a `timeout` over an hour; without one, admission warns of the long hold on every run |
 | `labels` | Runs only on a Mac whose settings give it every label, such as `["unity-license"]` |
-| `isolation` | Requires a [clean user or VM](#requiring-a-clean-user-or-vm). Selecting the lane requires a compatible executor (exit 78 if unavailable) |
+| `isolation` | Requires a [clean VM](#requiring-a-clean-vm). Selecting the lane requires a compatible executor (exit 78 if unavailable) |
 | `compileFirst` | A build command run before the tests, in the same admission ([Compiling before the tests](#compiling-before-the-tests)) |
 | `minimumTests` | Rarely needed: a typed floor beside the [count from history](#test-counts), which already fails a whole run that executes fewer tests than the lane's last pass on main |
 | `exactTests` | With `minimumTests`, a whole run must execute exactly that many, for a lane that picks its tests by name |
@@ -2453,7 +2453,7 @@ cannot have the step, and a group runs its members without theirs. `qk apple xct
 `qk apple simulator-tests` compile first already. For `qk admit`, chain the two in one admitted job:
 `qk admit -- bash -c 'BUILD && TESTS'`.
 
-### Requiring a clean user or VM
+### Requiring a clean VM
 
 **Isolated execution requires an explicitly enabled compatible provider.** An ordinary lane
 keeps running natively with no new installation. To declare a separate check without changing
@@ -2469,16 +2469,14 @@ what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`
     "gate": {"command": ["scripts/unit"], "timeout": 600},
     "install": {
       "command": ["scripts/check-install"], "timeout": 600,
-      "isolation": {"kind": "clean-user", "profile": "cli-v1"}
+      "isolation": {"kind": "clean-vm", "profile": "cli-v1"}
     }
   },
   "queue": {"lanes": ["gate"]}
 }
 ```
 
-- `clean-user` requires an unused standard macOS account. It shares the host OS and System keychain.
-  It is [not supported on macOS 27 or later](#clean-user-service-pilot). Use `clean-vm` there.
-- `clean-vm` requires a fresh disposable clone of a specific approved, powered-off baseline.
+- `kind` is `clean-vm`, the only kind: a fresh disposable clone of a specific approved, powered-off baseline.
 - `profile` names the starting conditions. Use up to 63 lowercase ASCII letters and digits, starting
   with a letter, with single hyphens between parts. Queuekeeper never interprets it as a host,
   login, path, URL or command. A project cannot authorize a provider or grant itself privileges.
@@ -2504,7 +2502,7 @@ path of each project's main checkout, which also covers its linked worktrees. Fo
 ```json
 {
   "/Users/alex/Development/my-app": {
-    "install": {"kind": "clean-user", "profile": "cli-v1"}
+    "install": {"kind": "clean-vm", "profile": "cli-v1"}
   }
 }
 ```
@@ -2513,7 +2511,7 @@ Every source that specifies a requirement must agree on both kind and profile. C
 and invalid requests exit 2. Use admitted top-level commands. Split a group into separate
 entries in `queue.lanes` before requiring isolation on a member. Groups, `self`, implicit
 `provision` setup, preflight, quick checks (including the built-in docs check) and physical
-device jobs cannot request it. GUI work requires `clean-vm` if isolated.
+device jobs cannot request it.
 
 A [sandbox](#sandboxing-a-lane) still has its own rules. It limits access during the run and
 leaves prior state in place. Lane requirements cannot constrain commands run independently
@@ -2532,9 +2530,7 @@ home, with no host admission descriptors, SSH agent, credential configuration or
 Only bounded lane logs and receipts may return from the environment. There is no project file
 write-back. An uncertain end or mismatched evidence cannot give a passing verdict. A separate
 host-side agent command, preflight or independently selected native lane remains outside this
-boundary. A mixed gate can select native and isolated top-level lanes independently. The
-[clean-user service interface](#clean-user-service-pilot) is available for a local command-line
-pilot. Deployment and real account behavior are still unverified. The Tart command-line provider
+boundary. A mixed gate can select native and isolated top-level lanes independently. The Tart command-line provider
 supports qualified `network: none` profiles. [Guest desktop lanes](isolation_operator_guide.md#qualifying-a-guest-desktop)
 require separate operator qualification.
 
@@ -2547,7 +2543,7 @@ until recovery confirms disposal. A provider must return a verified end before t
 
 #### Isolated lanes have no network
 
-**A lane in a clean user or VM cannot reach the internet, your local network or the Mac it runs on.**
+**A lane in a clean VM cannot reach the internet, your local network or the Mac it runs on.**
 A `git clone`, `npm install`, `pip install` or package download in it fails, and so does a test that calls
 a web service. No setting turns the network on: `--network` takes only `none`. This is deliberate, since
 no project has needed it yet
@@ -2571,8 +2567,7 @@ If none of these fits your project, comment on that issue. It describes how name
   neither.
 - **A Mac's operator configures**, outside any project, its
   [registrations](#registering-environments) and [resource budget](#resource-budgets-for-isolated-lanes),
-  and then either the [clean-user service](#clean-user-service-pilot) or
-  [Tart and its approved baselines](isolation_operator_guide.md).
+  and then [Tart and its approved baselines](isolation_operator_guide.md).
 - **Queuekeeper selects the provider** for the lane's kind on the physical Mac, before any project
   code loads ([trusted providers](developer_guide.md#trusted-providers)).
 - **Qualification evidence** is in the [qualification matrix](isolation_qualification.md), apart from
@@ -2591,13 +2586,12 @@ resource cost on the receiving Mac. Keep `environment-limits.json` beside
   "diskMarginGiB": 20,
   "profiles": {
     "tart:books-ui-v1": {"slots": 2, "memoryGiB": 8, "diskGiB": 40},
-    "users:cli-v1": {"slots": 1, "memoryGiB": 2, "diskGiB": 10}
+    "tart:cli-v1": {"slots": 1, "memoryGiB": 6, "diskGiB": 40}
   }
 }
 ```
 
-`vmCount` limits all simultaneous VM reservations on the Mac, across profiles. It can
-be zero for a Mac that only provides clean users. `memoryGiB` is the part of physical
+`vmCount` limits all simultaneous VM reservations on the Mac, across profiles. `memoryGiB` is the part of physical
 memory reserved for isolated work, bounded by installed memory. Leave enough memory
 for macOS and ordinary lanes. `diskMarginGiB` is the free-space margin on the Mac's data
 volume. Each profile declares positive whole-number costs in admission slots and GiB.
@@ -2648,7 +2642,7 @@ lie in those folders but stay closed too, since later runs load them outside the
 
 **The sandbox guards against mistakes, not against hostile code.** It limits file writes and the network,
 not what a command may ask other macOS services to do for it. For code you do not trust,
-[require a VM](#requiring-a-clean-user-or-vm).
+[require a VM](#requiring-a-clean-vm).
 
 Reading is not limited, except that the login password `qk keychain keep-unlocked` keeps cannot be
 read. The network is off unless `network` says otherwise. Unix sockets inside the
@@ -4394,33 +4388,31 @@ number changes, prepare and qualify a new one.
 
 ### Registering environments
 
-**Registrations are optional.** They describe where a [clean user or VM](#requiring-a-clean-user-or-vm)
+**Registrations are optional.** They describe where a [clean VM](#requiring-a-clean-vm)
 could be provided. A registration stays `pending` until verified by a compatible provider.
-A lane without a compatible executor exits 78. Native work needs no registration,
-tool installation or extra account.
+A lane without a compatible executor exits 78. Native work needs no registration
+or tool installation.
 
 Run the following as the operator, outside a lane or admission. Use `here` for this Mac or
 the name of a Mac in `qk farm list` for a remote registration.
 
 ```sh
 qk farm vm add books-ui-v1 --host worker --tart-template books-base --gui
-qk farm users add cli-v1 --host here --pool cli-tests --capacity 2
+qk farm vm add cli-v1 --host here --tart-template cli-base --capacity 2
 qk farm list --environments
 qk farm vm list --json
-qk farm users list --host here --json
 ```
 
 Register the same profile on a second Mac to make both hosts known. Each host keeps its
-own template or pool name and capacity. A rename of the Mac leaves its registration in
+own template name and capacity. A rename of the Mac leaves its registration in
 place. The profile follows the same naming rules as a lane's `isolation.profile`. Use local
-names for the template and pool, never paths or credentials. Registration never installs Tart or an account service. Adding a managed pool with an
-active clean-user service requests its disposable qualification.
+names for the template, never paths or credentials. Registration never installs Tart.
 
 - The contract describes the starting conditions that a profile promises on every host.
   `--contract-version` and `--runner-protocol` default to 1. `--os macos-15.4` and
   `--toolchain xcode-16.3` specify version identifiers. If omitted, these stay unknown
   until verification. `--network` takes only `none`, the default, since
-  [isolated lanes have no network](#isolated-lanes-have-no-network). Only a VM can request `--gui`.
+  [isolated lanes have no network](#isolated-lanes-have-no-network). `--gui` offers a guest desktop.
 - `--capacity` limits simultaneous reservations on this Mac and defaults to 1. A profile
   adds no admission slots. Set the [resource budget](#resource-budgets-for-isolated-lanes) on its parent.
   Ownership defaults to `imported`. Use `--ownership managed`
@@ -4431,12 +4423,12 @@ active clean-user service requests its disposable qualification.
 
 `qk farm list --environments --json` reads this Mac and every listed Mac, including paused
 ones. Its versioned `hosts` list shows registrations under each parent. It omits template
-and pool names, local baseline identities and reservation tokens. A host that cannot answer
+names, local baseline identities and reservation tokens. A host that cannot answer
 has an error, except that a paused Mac that is away has `offline` instead ([Taking a farm Mac
 offline](#taking-a-farm-mac-offline)). Missing answers and conflicting contracts appear in
 `problems` and give exit 2. Plain `qk farm list --json` still reads only the sender's farm file.
 
-Both `vm` and `users` accept the same operations.
+Pause, verify, resume or remove a registration by its profile and Mac.
 
 ```sh
 qk farm vm pause books-ui-v1 --host worker
@@ -4450,7 +4442,7 @@ blocks new offers to all its profiles from this sender. Resuming a profile leave
 parent pause in effect. Verification needs an available provider and a free profile.
 An imported VM template must exist and be stopped. Only a disposable copy may be
 tested. Listing never performs verification. Removing a registration is refused while
-work is active or ownership of a reservation is uncertain. Removal leaves accounts,
+work is active or ownership of a reservation is uncertain. Removal leaves
 templates, managed bases and tools in place.
 
 The parent also keeps an attempt journal in `environments.json`. The journal binds the
@@ -4462,171 +4454,6 @@ attempt remains quarantined. `qk doctor` reports unresolved attempts, and an exp
 `qk doctor --isolation --host HOST --profile PROFILE --repair` can recover unused reservations. Keep the registry and its `environment-attempts` indicator
 intact. On a host that has journaled attempts, an unreadable registry holds its admission
 slots until the journal is readable again.
-
-### Clean-user service pilot
-
-**Clean users are not supported on macOS 27 or later. Use a `clean-vm` profile there.** Tried on macOS 27.3,
-the service refused every account it created, and it could not delete them: `sysadminctl` no longer offers the
-option it uses, and `dscl` was refused without Full Disk Access, which only a person can grant. The deployment
-tool's `policy`, `plan` and `apply` therefore refuse on macOS 27 or later. `status`, `drain`, `recover` and
-`remove` still work for a service installed earlier, but `remove` is refused while an account it created
-remains. On earlier versions the service has not been tried with real accounts.
-
-The clean-user provider is independent of Tart. It is intended for command-line work on a
-shared host OS with a fresh standard account, a private home and real UID. System keychains,
-world-readable machine files, installed software and machine policy survive across accounts.
-Choose `clean-vm` when these conditions must also be fresh. An existing dedicated login can
-run ordinary reviewed work but does not satisfy `clean-user`.
-
-The optional local service uses the root-owned `org.queuekeeper.clean-users.sock` in
-`/Library/PrivilegedHelperTools`. Its private policy authorises the kernel-authenticated
-supervisor UID against the receiving Mac's current attempt journal. The job UID cannot
-use the service. There is no password, project-supplied account or generic privileged
-command. Without the service the provider stays unavailable. Remote isolated dispatch,
-spare pools and GUI work are outside this on-demand local interface.
-
-#### Package and approve the local service
-
-Use `plugins/mac-desktop/src/queuekeeper_mac_desktop/clean_user_deployment.py` from a
-reviewed Queuekeeper release or commit as the deployment tool. An operator or distributor
-supplies a reviewed, relocatable macOS Python 3.14 or newer runtime with its dependencies and
-`bin/python3` executable. The runtime tree must contain ordinary files and directories
-(the packager refuses symbolic links); it must run at the installed location without
-Homebrew, user site packages or external user-writable libraries. Review its provenance
-and license independently. The following commands use `DEPLOY` for the absolute path to
-the tool. Staging and inspection need neither privileges nor signing credentials.
-
-```sh
-python3 -I -S "$DEPLOY" stage /path/to/reviewed/queuekeeper /path/to/runtime clean-users.zip
-python3 -I -S "$DEPLOY" inspect clean-users.zip
-```
-
-The distributor signs the exact archive with a dedicated, explicitly approved signing key.
-For instance, using an operator-provisioned RSA key and its corresponding PEM public key:
-
-```sh
-/usr/bin/openssl dgst -sha256 -sign /path/to/deployment-signing-key.pem -out clean-users.sig clean-users.zip
-/usr/bin/shasum -a 256 /path/to/deployment-public-key.pem
-```
-
-Keep the private signing key with the distributor. The administrator establishes the public
-key's SHA-256 fingerprint through an independent trusted channel. The tool does not discover
-or use a personal Apple signing identity. This detached signature authenticates the entire
-archive, including the runtime and bootstrap. The administrator must separately review any
-macOS executable signing and Gatekeeper requirements for the supplied runtime. Use a reviewed
-runtime from its distributor and obtain any required macOS approval before proceeding. This
-installation uses the normal administrator-authorized system LaunchDaemon mechanism.
-
-Generate a policy on the target disposable installation (replace the UID, group, registry,
-OS and runtime versions with the observed values). The supervisor is the dedicated ordinary
-Queuekeeper operator. The UID range must be unassigned and set aside for this service.
-
-```sh
-python3 -I -S "$DEPLOY" policy --supervisor-uid 501 --supervisor-group 20 --registry "/path/to/environments.json" --uid-min 60000 --uid-max 60999 --pool cli-tests --capacity 1 --os macos-26.2 --toolchain python-3.14.2 > clean-users-policy.json
-python3 -I -S "$DEPLOY" plan clean-users.zip clean-users.sig /path/to/deployment-public-key.pem clean-users-policy.json --signer-sha256 TRUSTED_FINGERPRINT
-```
-
-Review the physical host, exact archive and signature digests, public key fingerprint,
-version, file manifest, policy, fixed paths and LaunchDaemon definition in the plan.
-The operator then copies the reviewed deployment tool to a root-controlled location and
-uses an independently trusted root-controlled Python 3.14 interpreter. In the examples
-below `ROOT_PYTHON` and `ROOT_DEPLOY` name those absolute paths. Do not run a project
-checkout's launcher or an unreviewed interpreter as administrator. After explicit approval:
-
-```sh
-sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" apply clean-users.zip clean-users.sig /path/to/deployment-public-key.pem clean-users-policy.json --signer-sha256 TRUSTED_FINGERPRINT --approve PLAN_ID
-sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" status
-```
-
-Apply snapshots the inputs in a private directory, repeats signing and policy checks and
-requires the reviewed plan ID. It refuses an existing unrelated deployment or launchd label.
-The status command reads the installed receipt and checks every file, policy and service
-state. It does not create accounts. Use `qk farm users setup --host here --json` for read-only service health from the
-supervisor (exit 78 when unavailable). Ordinary `qk doctor --check-only` includes local deployment health for clean-user lanes.
-The profile-specific `qk doctor --isolation --host here --provider users --profile cli-v1 --check-only` also reports deployment health and next
-actions; an incompatible service version requires local deployment review.
-Registration stays pending until explicit profile verification. Only an explicit verification
-or disposable probe creates a qualification account.
-
-**Operator-approved disposable pilot.** Perform this only on a separate disposable macOS
-installation with synthetic accounts and no personal, synchronised or production data. Obtain
-explicit approval for the installed service, its native driver and account mutations before
-starting. Review the [service contract](developer_guide.md#clean-user-service-lifecycle) first.
-Use the native driver only on an unmanaged disposable Mac. Set a dedicated UID range and a small
-bound on the managed pool and its admission costs. Start with on-demand creation
-and no pre-created spares. Confirm the service's own disposable qualification establishes the
-contract and retires its synthetic account. Register and verify locally as the operator.
-
-```sh
-qk farm users add cli-v1 --host here --pool cli-tests --ownership managed --capacity 1 --network none
-qk farm users verify cli-v1 --host here
-qk farm users list --host here --json
-qk doctor --isolation --host here --provider users --profile cli-v1 --probe
-```
-
-Use the actual profile's supported contract. In a synthetic project
-with a committed `clean-user:cli-v1` test lane, use the marker script in
-[the integrated qualification runbook](isolation_operator_guide.md#qualifying-isolated-gates-on-dedicated-macs).
-Commit `fail-pilot`, run `qk run --here account`, remove `fail-pilot` in a new commit, and run
-`qk run --here account` again. Compare the actual UID, effective groups, directory UUID, private
-home and temp files across the two attempts.
-Check that neither can access a synthetic supervisor credential or its SSH agent. Check that the
-first run's preferences are absent in the second account. Stop one workload with a descendant
-process and confirm that the service cannot retire it until every assigned process and session
-has ended. Interrupt a create and a retirement, restart the service, and run the explicit doctor
-repair on the original host. Confirm exact identity matching, absence after retirement and no
-published pass from uncertain disposal. The automated synthetic tests exercise changed UID, secure token, administrator, logged-in,
-protected and symlinked-home refusals. Record the
-macOS, service and toolchain versions, results, outstanding accounts and any quarantined leases.
-These live checks have not been conducted by Queuekeeper's automated tests.
-
-To disable the pilot, the deployment tool's `drain` action refuses new claims and
-qualifications while leaving recovery requests available. Every lifecycle action without
-`--approve` prints its own plan; review and apply that ID explicitly. Start with:
-
-```sh
-sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" drain
-sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" drain --approve DRAIN_PLAN_ID
-```
-
-Pause the registration to stop new reservations and let supervised work finish. Check the
-journal and use repair for any abandoned attempts before unregistering.
-
-```sh
-qk farm users pause cli-v1 --host here
-qk doctor --isolation --host here --provider users --profile cli-v1 --check-only
-qk doctor --isolation --host here --provider users --profile cli-v1 --repair
-qk farm users remove cli-v1 --host here
-```
-
-Keep the service and ledger available until every account has been independently confirmed
-retired and every reservation released. Once all registrations have been removed, disable or remove:
-
-```sh
-sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" remove
-sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" remove --approve REMOVE_PLAN_ID
-```
-
-`disable` uses the same retirement checks, stops the service and keeps the installed files.
-`resume` can restart a confirmed disabled installation after separate approval. If launchd
-or the helper stopped unexpectedly, use `recover` with its separately reviewed `--approve`
-plan ID. This confirms the old launchd service stopped and the stale socket is the recorded
-incarnation with no listener. It restarts in draining mode, preserving active and quarantined
-records for explicit doctor repair. `remove`
-checks the private service and native journals, the supervisor journal and actual native
-absence before stopping the process and removing the confirmed files. It retains the
-account journals and deployment evidence. Never delete an account by guessing its short
-name or remove a ledger to force admission. For an upgrade or rollback, drain and remove
-first, stage and sign the desired version, generate fresh pool generations preserving
-supervisor and UID range, and use the preceding `plan` and `apply` commands with
-`--replaces PREVIOUS_DEPLOYMENT_PLAN_ID`. Repeat qualification before registering live work.
-If installation stops before launchd starts, repeat the identical approved apply to fill
-missing files only when the receipt matches and the service journals are empty. An
-interrupted removal can repeat its recorded remove approval. If status reports an
-unrecognized or altered component, keep all artifacts and journals for explicit operator
-reconciliation. Do not retry with a different artifact or manually unlink the socket
-until service and account state have been checked.
-Native work and VM-only installations do not need the service.
 
 ### Diagnosing environments
 
@@ -4647,17 +4474,15 @@ qk doctor --isolation --host worker --profile books-ui-v1 --probe
 qk doctor --isolation --host worker --profile books-ui-v1 --repair
 ```
 
-Add `--json` for machine-readable output and `--provider tart` or `--provider users` if two
-registrations on the same host share a profile name. Explicit probes use the physical Mac's
-admission and attempt journal. A VM probe retires a disposable clone, and an account probe
-consumes one unused test account. A provider must verify the runner, OS, toolchain, user,
+Add `--json` for machine-readable output. Explicit probes use the physical Mac's
+admission and attempt journal. A probe retires a disposable clone. A provider must verify the runner, OS, toolchain, user,
 network and privacy requirements, and desktop and capture capabilities when required. A probe
 observation expires after 24 hours or when the registration changes generation. A synthetic
 probe is never a passing lane result.
 
 Repair rechecks the registered generation, supervisor and exact resource ownership on the
 parent Mac. It can retire a proven abandoned resource or release an unused reservation. An
-active or ambiguous lease is left charged, and an imported template or account is left intact.
+active or ambiguous lease is left charged, and an imported template is left intact.
 A managed baseline can be replaced only through a provider with an operator-authorized pinned
 recipe; the old baseline is retained and a staged replacement needs verification before
 activation. An interrupted replacement keeps its registration fenced until recovery. Neither
@@ -6022,7 +5847,7 @@ To undo it, delete the file and set the lock settings with `security set-keychai
 **The file holds the login password itself, not encrypted.** Every lane or command that runs on that Mac
 runs as your account, so it can read the file, whichever project it belongs to and whether or not it
 signs. On an administrator account, that password also allows `sudo`. A [sandboxed](#sandboxing-a-lane)
-lane cannot read it, nor can one in a [clean user or VM](#requiring-a-clean-user-or-vm). Use this only on
+lane cannot read it, nor can one in a [clean VM](#requiring-a-clean-vm). Use this only on
 Macs that run code you trust. If other accounts can read the file, the next run closes it to them and
 says so.
 
@@ -7907,7 +7732,7 @@ in the terminal to end the demo.
 | Activity | Each round, newest first, with how each entry ended and links to every lane's log |
 | Logs | A log with its failures marked and its passing suites folded; reached from any lane, failure or entry |
 
-For a [clean user or VM](#requiring-a-clean-user-or-vm), **Now** distinguishes a requested profile
+For a [clean VM](#requiring-a-clean-vm), **Now** distinguishes a requested profile
 from an observed attempt. Open the gate for its log, or select the VM line to see its guest on **Farm**.
 Match the short attempt reference and parent Mac. The elapsed time beside the attempt is as of the
 host reading. The gate clock includes waiting. `qk watch`, `qk dashboard now` and the Claude and Codex
@@ -8261,7 +8086,7 @@ while `qk land` and `qk queue status` exit 2. To rename the folder:
    folder: give its new path to the same command.
 5. **Run `qk doctor --check-only` again**, which now names none, and `qk queue reopen`. If you removed the LaunchAgent,
    install it again from the new folder. If `isolation.json` names the project's
-   [isolation requirements](#requiring-a-clean-user-or-vm), change the path there: requirements under
+   [isolation requirements](#requiring-a-clean-vm), change the path there: requirements under
    the old path no longer apply. Doctor also warns of a `core.hooksPath` that names the old path.
 
 The queue then makes a new checkout under `queuekeeper-workers/NEW-NAME/`, so its next gate builds

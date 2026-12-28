@@ -400,7 +400,7 @@ def flow_words(model, repository, hosts=()):
     placements = {}
     for gate in model.get("gates") or []:
         if placement := views.gate_environment(hosts, gate, gate.get("repository"), gate.get("round"), model["gates"]):
-            if placement.get("kind") != "clean-user": placements[key(gate)] = placement
+            placements[key(gate)] = placement
     single = len(model.get("queues") or []) == 1
     def mac_of(gate):
         return next((at for at, mac in enumerate(macs) if any(key(one) == key(gate) for one in mac.get("gates") or [])), len(macs))

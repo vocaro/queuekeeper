@@ -2078,7 +2078,7 @@ def environment_operator():
 
 
 def environment_key(provider, profile):
-    if provider not in ("tart", "users"): raise ValueError("unknown environment provider")
+    if provider != "tart": raise ValueError("unknown environment provider")
     if not isinstance(profile, str) or len(profile) > 63 or not ENVIRONMENT_PROFILE.fullmatch(profile):
         raise ValueError("use an isolation profile of up to 63 lowercase letters, digits and single hyphens")
     return provider, profile
@@ -2110,7 +2110,6 @@ def environment_contract(provider, value, pending=False):
             and all((pending and value[k] is None) or environment_label(value[k]) for k in ("os", "toolchain"))
             and value["network"] in ("none", "outbound") and type(value["gui"]) is bool):
         raise ValueError("invalid environment contract, OS, toolchain or protocol version")
-    if provider == "users" and value["gui"]: raise ValueError("a clean-user pool cannot provide GUI work")
     mode = environment_mode(value)
     if mode not in (STRICT_MODE, FRESH_MODE) or (mode == FRESH_MODE and (
             provider != "tart" or value["network"] != "none")):
