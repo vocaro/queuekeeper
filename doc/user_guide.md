@@ -1428,6 +1428,10 @@ over the changed paths. A document that names extra checks waits for the running
 - **Everything else is code**, including configuration, stylesheets, scripts, agent instructions
   outside the root, and images a document shows. One code path makes the whole entry ride the
   code gate, with the documentation lanes run ahead of it so a cheap failure comes back first.
+  A documentation lane that only selects tests of the gate's own suite by name, as
+  `qk unittest -s tests core.test_guide` does beside a gate of `qk unittest -s tests`, does not run
+  apart: the gate runs those tests, also when a [function map](#test-classes-chosen-by-a-function-map)
+  narrows it, so they wait for no admission of their own. A send-back for such a test names the lane.
 - **`qk land` says which gate an entry will ride**, after the `queued ID` line. For an entry that
   rides the code gate, it names the first path that is not documentation.
 - **Land unrelated document changes on their own.** Commit them on a separate branch from

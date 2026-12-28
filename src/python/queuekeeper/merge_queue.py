@@ -976,11 +976,17 @@ def lanes_of(config, changed=()):
 
 def docs_also(config, changed, named):
     """The docs lanes that a batch changing both documents and code runs as well as named, its gate lanes: those
-    docs_lanes gives for its docs paths, when it changes some and other paths too, less a lane named holds, itself
-    or as a group's member, and less the preflight lanes, which lanes_of runs anyway. A gate need
+    docs_lanes gives for its docs paths, when it changes some and other paths too, less a lane named holds, itself,
+    as a group's member or by its tests (gate_held), and less the preflight lanes, which lanes_of runs anyway. A gate need
     not check what the docs lanes check, and on 2026-11-12 an example project's gate ran three times on a commit that took
     its AGENTS.md past the 32 KiB its docs lane allows, and never said so (vocaro/queuekeeper#122). Empty for a
     batch of documents alone, which docs_lanes takes, or of code alone."""
+    held = gate_held(config, changed, named)
+    return [lane for lane in docs_beside_code(config, changed, named) if lane not in held]
+
+
+def docs_beside_code(config, changed, named):
+    """docs_also's lanes, with those whose tests a gate lane runs (gate_held)."""
     changed = sorted(changed)
     # A path that only the gate lanes' inputs leave unread is no document: the docs lanes have nothing of it to check.
     docs = [path for path in changed if docs_lanes(config, [path]) and not skips_by_inputs(config, path)]
@@ -990,6 +996,29 @@ def docs_also(config, changed, named):
                          for member in lanes[name].get("parallel", ())}
     held.update(preflighted(config))
     return [lane for lane in docs_lanes(config, docs) or [] if lane not in held]
+
+
+def gate_held(config, changed, named):
+    """{docs lane: (gate lane, the names it selects)} of the docs lanes of a batch that changes documents and code
+    whose tests one of named, its gate lanes, runs: the docs lane is a plain qk unittest lane that selects tests by name, and
+    the gate lane runs the whole of the same suite, where each such name is a discovered test. The gate then runs them
+    under its own admission, a narrowed one too (Worker.narrow). As lanes of their own they each waited for admission
+    first, and the gate ran them again: of 82 such rounds up to 2026-12-28, half waited over 11 minutes for four lanes
+    of seconds, and one three hours (vocaro/queuekeeper#694)."""
+    lanes, suites, found = config.get("lanes", {}), {}, {}
+    for name in named:
+        member, chosen = unittest_member(lanes, name), selected_members(config, name, changed) if changed else None
+        whole = unittest_arguments(lanes[member].get("command")) if member else None
+        if whole and not whole.names and not whole.selectors and (member == name or chosen is None or member in chosen):
+            suites.setdefault(suite_key(whole), name)
+    for lane in docs_beside_code(config, changed, named) if suites else ():
+        settings = lanes.get(lane)
+        # A lane that says more of how or where it runs than these keys is run as it says.
+        if not isinstance(settings, dict) or set(settings) - {"command", "timeout", "resource"}: continue
+        asked = unittest_arguments(settings.get("command"))
+        if asked and asked.names and not asked.selectors and suite_key(asked) in suites:
+            found[lane] = suites[suite_key(asked)], list(asked.names)
+    return found
 
 
 # The configuration text by checkout and commit ID: each round reads the same commits' many times over, and a commit
@@ -1422,6 +1451,19 @@ def suite_of(command):
         elif name in ("-p", "--pattern"): patterns.append(value)
         index += 1
     return start, patterns or None
+
+
+def unittest_arguments(command):
+    """What qk unittest's own parser reads of a lane's command, or None for one that rerun_command does not read."""
+    if rerun_command(command) is None: return None
+    try: return parallel.unittest_parser().parse_args(command[queuekeeper_at(command, "unittest") + 1:])
+    except SystemExit: return None
+
+
+def suite_key(arguments):
+    """What makes two runs of qk unittest (unittest_arguments) discover the same tests."""
+    top = arguments.top_level_directory
+    return os.path.normpath(arguments.start_directory), tuple(arguments.pattern or ()), top and os.path.normpath(top)
 
 
 def unittest_member(lanes, lane):
@@ -6628,10 +6670,11 @@ class Worker:
         """{lane: the test names its gate runs} for each of lanes, a batch's gate lanes, that main's settings let a function
         map narrow (function_map, vocaro/queuekeeper#378): a lane that sets testMap and runs qk unittest, for which a map of a
         recent commit says which test classes the batch's changes reach. A lane the map cannot say it for runs whole, and
-        the worker says why. Only main's settings count, so a batch cannot narrow its own gate."""
+        the worker says why. Only main's settings count, so a batch cannot narrow its own gate. The tests of a docs lane
+        that the gate runs in its place (gate_held) are always among those it runs."""
         try: main = config_at(self.queue.main_checkout, base)
         except ValueError: return {}
-        found = {}
+        found, held = {}, gate_held(main, changed, affected_lanes(main, changed))
         self.ran_whole = {}
         required = Worker.isolation_for(self, isolation.working_tree(self.checkout), lanes)
         for lane in lanes:
@@ -6645,7 +6688,10 @@ class Worker:
             if suite is None and (recorder is None or isinstance(recorder, function_map.PythonRecorder)): continue
             try:
                 unread = lambda path: configuration.unread(main, path)
-                choice = function_map.choose(self.checkout, lane, head, suite, unread, limit) if suite is not None \
+                always = {name: f"the {docs} lane's tests, for the documents the batch changes"
+                          for docs, (gate, names) in held.items() if gate == lane for name in names}
+                choice = function_map.choose(self.checkout, lane, head, suite, unread, limit, always=always) \
+                    if suite is not None \
                     else function_map.choose_recorded(self.checkout, lane, head, recorder, unread, limit)
             except (function_map.Whole, OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
                 self.say(f"{lane}: runs whole, not by a function map: {error}")
@@ -9164,6 +9210,16 @@ class Worker:
         return words or (f"This entry changes no file of the failed tests {named}: only the files they failed in are "
                          "compared, not the code they test")
 
+    def held_words(self, entry, log, config):
+        """Which docs lanes the failed tests are of, when the gate ran those lanes' tests for entry (gate_held), as a
+        docs-only entry's rejection names its lane; "" for none."""
+        tests, _ = failed_tests(Path(log).read_text(errors="replace"))
+        held = gate_held(config, self.changed_by(entry), [self.failed_lane]) if tests and entry.get("commits") else {}
+        lanes = [lane for lane, (_, names) in held.items()
+                 if any(test == name or test.startswith(f"{name}.") for test in tests for name in names)]
+        return (f". The gate runs {spoken(lanes)} for the documents this entry changes, and "
+                f"{'its' if len(lanes) == 1 else 'their'} tests are among those that failed") if lanes else ""
+
     def rejection_facts(self, entry, log, config, base=None, given=""):
         """The sentences a rejection of entry adds after its reason, so that its author can tell a change that broke
         the lane from a load-sensitive test: the load during the failed lane, whether
@@ -9177,6 +9233,7 @@ class Worker:
         try: touched = self.touched_words(entry, log, config, given)
         except Exception as error:  # noqa: BLE001
             touched = f"Whether this entry changes a file of the failed tests could not be determined: {error}"
+        with contextlib.suppress(Exception): touched += self.held_words(entry, log, config)
         try: main = self.main_fails(base, log, config)
         except Exception as error:  # noqa: BLE001
             main = f" Whether origin/main fails {self.failed_lane} too could not be determined: {error}."
@@ -9517,6 +9574,10 @@ class Worker:
         if also:
             self.say(f"the batch changes documents beside code: running {', '.join(also)} as well as the gate, for "
                      "what only the docs lanes check")
+        held = gate_held(config, changed, affected_lanes(config, changed)) if lanes else {}
+        if held:
+            self.say(f"the batch changes documents beside code: the gate runs the tests of {', '.join(held)}, which "
+                     "wait for no admission of their own")
         selected = affected_lanes(config, changed) if lanes and not beside else None
         if selected and selected != gate_lanes(config):
             left = [lane for lane in gate_lanes(config) if lane not in selected]
