@@ -2,12 +2,13 @@
 import contextlib
 import io
 import json
+import os
 import time
 from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import cli, environment_doctor as doctor, farm, offload_host as host, remote, resources
-from test_support.environments import AdmissionMac, LifecycleProvider, VM, DEFINITION, FREE, HERE, PEER, lane, reading
+from test_support.environments import AdmissionMac, Crash, LifecycleProvider, VM, DEFINITION, FREE, HERE, PEER, lane, reading
 
 
 class Provider(LifecycleProvider):
@@ -183,15 +184,61 @@ class Doctor(AdmissionMac):
         self.assertTrue(doctor.repair(self.registry, self.item())[0])
         self.assertEqual(len(nonces), 2)
 
-    def test_replacement_fence_refuses_changed_authority_and_stays_fenced(self):
-        # A refusal raised inside a real admission keeps its guard entry for inspection, which would fill the
-        # private Mac's slots. This is about the journal's fence, so admission is a stand-in.
-        self.enterContext(patch.object(resources, "Admission", return_value=contextlib.nullcontext()))
+    def drifted_managed_baseline(self):
         self.registry.change("remove", *VM)
         self.provider.original["ownership"] = "managed"
         self.registry.change("add", *VM, dict(DEFINITION, ownership="managed"))
         self.provider.original["id"] = "drift"
         self.provider.replacement_recipe = lambda item: "a" * 64
+
+    def owners(self):
+        """The entries of the private Mac's real admission guard."""
+        guard = resources.guard_path(os.environ)
+        return list(json.loads(guard.read_text())["owners"].values()) if guard.exists() else []
+
+    def test_refused_replacements_release_their_slots(self):
+        self.enterContext(patch.object(doctor, "ADMISSION_TIMEOUT", 0))
+        self.drifted_managed_baseline()
+        staged = []
+        def stage(item, *, recipe, nonce, timeout):
+            staged.append(self.owners())
+            raise RuntimeError("interrupted staging")
+        self.provider.stage_replacement = stage
+        self.assertFalse(doctor.repair_baseline(self.registry, self.item(), timeout=10)[0])
+        self.assertEqual(len(staged[0]), 1)  # the admission is real, and was held during staging
+        self.assertEqual(self.owners(), [])
+        with self.registry._changing() as data:
+            self.registry.find(data, VM)["doctorReplacement"]["owner"] = host.environment_supervisor()
+        item = self.item()
+        cases = (("different recipe", item, patch.object(self.provider, "replacement_recipe", lambda item: "b" * 64)),
+                 ("generation or leases changed", dict(item, revision=item["revision"] - 1), contextlib.nullcontext()),
+                 ("still live", item, contextlib.nullcontext()),
+                 ("no resource budget", item, patch.object(host, "environment_placement", return_value={
+                     "version": host.ENVIRONMENT_PLACEMENT_VERSION, "profiles": {}})))
+        # Together the refusals ask for more slots than the guard has, so one kept entry starves a later one.
+        for turn in range(2):
+            for reason, asked, state in cases:
+                with self.subTest(reason=reason, turn=turn), \
+                        patch.object(host, "supervisor_alive", return_value=reason == "still live"), state:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        doctor.repair_baseline(self.registry, asked, timeout=10)
+                    self.assertEqual(self.owners(), [])
+        self.assertEqual(len(staged), 1)
+        with resources.Admission("later work", whole_host=True, timeout=0):
+            self.assertEqual(len(self.owners()), 1)
+
+    def test_an_unknown_end_of_staging_keeps_its_admission_for_inspection(self):
+        self.enterContext(patch.object(doctor, "ADMISSION_TIMEOUT", 0))
+        self.drifted_managed_baseline()
+        def stage(item, *, recipe, nonce, timeout): raise Crash("staging")
+        self.provider.stage_replacement = stage
+        with self.assertRaises(Crash):
+            doctor.repair_baseline(self.registry, self.item(), timeout=10)
+        self.assertEqual([owner.get("uncertain") for owner in self.owners()], [True])
+        self.assertIsNotNone(self.item()["doctorReplacement"]["owner"])
+
+    def test_replacement_fence_refuses_changed_authority_and_stays_fenced(self):
+        self.drifted_managed_baseline()
         inspect = self.provider.inspect
         self.provider.inspect = lambda provider, source: ({"id": "new-id", "ownership": "managed", "stopped": True}
                             if source == "new-source" else inspect(provider, source))
