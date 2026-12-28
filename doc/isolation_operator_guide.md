@@ -572,9 +572,9 @@ the Tart guest window with a disconnected link and clipboard, USB and audio
 integrations disabled. Tart documents the read-only directory mount at
 `/Volumes/My Shared Files/bootstrap` on macOS 13 or newer on both host and guest.
 An earlier compatible guest can use attended manual preparation with a separately
-qualified runner. **This boot can hold the whole Mac for up to two hours:** nothing else starts
-there until you shut the guest down, and nobody is reminded. After two hours Queuekeeper stops the
-guest. The plan and the command's output say so too. The setup journal charges the receiving Mac
+qualified runner. **This boot can hold the whole Mac for up to an hour:** nothing else starts
+there until you shut the guest down, and nobody is reminded. After an hour Queuekeeper stops the
+guest, and that candidate must be restored anew, so have everything ready before you start. The plan and the command's output say so too. The setup journal charges the receiving Mac
 until the guest is stopped and the staging directory removed. No guest workload
 or qualification runs during this boot.
 
