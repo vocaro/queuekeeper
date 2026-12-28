@@ -152,6 +152,20 @@ class PullRequestCheck(unittest.TestCase):
         self.assertEqual(self.ran, [])
         self.assertEqual(self.posted(), [])
 
+    def test_a_pass_says_when_the_pull_request_changes_what_the_lane_runs(self):
+        data = json.loads((self.project / "queuekeeper.json").read_text())
+        data["lanes"]["gate"]["command"] = ["echo", "nothing"]
+        self.write("queuekeeper.json", json.dumps(data))
+        self.head = self.commit("Loosen the gate")
+        self.git(self.project, "push", "-q", "origin", f"{self.head}:refs/pull/7/head")
+        self.pull_request()
+        with self.lane(0, 0): status, said = self.qk("7", "--lane", "build", "--lane", "gate")
+        self.assertEqual(status, 0, said)
+        self.assertIn("the pull request changes what gate runs", said)
+        passed = {context: description for state, context, description in self.posted() if state == "success"}
+        self.assertNotIn("changes what", passed["queuekeeper/build"])
+        self.assertIn("; the pull request changes what gate runs", passed["queuekeeper/gate"])
+
     def test_each_lane_named_gets_its_own_context_and_a_failure_fails_the_check(self):
         with self.lane(0, 1): status, said = self.qk("--lane", "build", "--lane", "gate")
         self.assertEqual(status, 1, said)

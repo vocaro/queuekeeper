@@ -38,10 +38,11 @@ def environment():
 
 
 def git(directory, *arguments):
-    """Git's standard output, stripped, or None when it failed."""
+    """Git's standard output, stripped, or None when it failed. A byte that is no UTF-8, as a file's name may hold,
+    becomes an escape."""
     try:
         done = subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, env=environment(), timeout=GIT_TIMEOUT)
+                              errors="backslashreplace", stdin=subprocess.DEVNULL, env=environment(), timeout=GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 else None

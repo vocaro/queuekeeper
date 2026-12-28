@@ -57,10 +57,11 @@ def pushed(root, lines, remote="origin", git=git_state.git):
         base = there if set(there) != {"0"} and git(root, "cat-file", "-e", f"{there}^{{commit}}") is not None else None
         for upstream in (f"refs/remotes/{remote}/main", git_state.UPSTREAM):
             base = base or git(root, "merge-base", local, upstream)
-        listed = (git(root, "diff", "--name-only", "--no-renames", base, local) if base
-                  else git(root, "ls-tree", "-r", "--name-only", local))
+        # Separated by NUL, since Git quotes a name with an accent otherwise, which then matches no lane's inputs.
+        listed = (git(root, "diff", "--name-only", "--no-renames", "-z", base, local) if base
+                  else git(root, "ls-tree", "-r", "--name-only", "-z", local))
         unread = unread or listed is None
-        changed |= set((listed or "").splitlines())
+        changed |= {path for path in (listed or "").split("\0") if path}
     return commits, None if unread else sorted(changed)
 
 

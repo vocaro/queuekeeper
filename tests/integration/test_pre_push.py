@@ -142,6 +142,10 @@ class PrePushTests(unittest.TestCase):
         moved = self.git("rev-parse", "HEAD")
         self.assertEqual(pre_push.pushed(self.root, [self.line(moved, head)]), ([moved], ["doc/a.md", "src/a.py"]))
 
+    def test_a_name_that_git_quotes_is_read_as_it_is(self):
+        head = self.commit({"src/café.py": "x\n"})
+        self.assertEqual(pre_push.pushed(self.root, [self.line(head, self.base)])[1], ["src/café.py"])
+
     def test_a_push_that_changes_no_path_runs_nothing_and_one_whose_paths_cannot_be_read_runs_the_gate(self):
         # A merge that keeps a landed branch's commits and has main's own tree (vocaro/queuekeeper#165).
         self.git("checkout", "-q", "-b", "landed", self.base)

@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import budgets, plugins, release_due, remote
+from queuekeeper import budgets, git_state, plugins, release_due, remote
 
 LANE = {"command": ["true"], "timeout": 60}
 DAY = 86400
@@ -95,6 +95,21 @@ class ReleaseDueTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         with patch.object(release_due.time, "time", return_value=now) if now is not None else contextlib.nullcontext():
             return release_due.warnings(self.root, config or self.config)
+
+    def test_a_name_that_git_quotes_counts_and_names_the_path_as_it_is(self):
+        start = self.git("rev-parse", "HEAD")
+        self.commit({"App/Café.swift": "x\n", "App/Two.swift": "x\n"})
+        self.commit({"App/é.rights": "x\n"})
+        self.commit({"doc/café.md": "x\n"})
+        self.assertEqual(release_due.code_commits(self.root, self.config, start, "main"), (2, ["App/é.rights"]))
+
+    def test_a_name_that_is_no_utf_8_is_read(self):
+        blob = self.git("hash-object", "-w", "-t", "blob", "/dev/null")
+        for reader in (remote.git, git_state.git):
+            with self.subTest(reader=reader.__module__):
+                subprocess.run(["git", "-C", str(self.root), "update-index", "-z", "--index-info"], check=True,
+                               input=f"100644 {blob}\t".encode() + b"App/caf\xe9.swift\0")
+                self.assertIn("App/caf\\xe9.swift", reader(self.root, "ls-files", "-z").split("\0"))
 
     def test_a_lane_counts_code_commits_since_its_own_pass(self):
         self.passed("device")

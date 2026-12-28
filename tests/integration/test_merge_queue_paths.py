@@ -185,6 +185,55 @@ class Inputs(PathLanes, Fixture):
         self.publish(config, "Select lanes by their inputs")
         self.ran = self.base / "hook-runs"
 
+    def test_a_name_that_git_quotes_selects_the_lanes_its_folder_does(self):
+        for name in ("src/café.py", 'src/q"uote.py', "src/back\\slash.py", "src/a\ttab.py"):
+            with self.subTest(name=name):
+                before = self.gates()
+                self.commit(name, "odd")
+                [identifier] = self.add("odd")
+                self.work()
+                self.assertEqual(self.state(identifier)["state"], "landed")
+                self.assertEqual((self.gates() - before, self.app_gates()), (1, 0))
+
+    def test_main_moving_a_file_out_of_a_lane_the_batch_ran_gates_again(self):
+        worker = mq.Worker(mq.Queue(self.repo))
+        self.commit("src/moved.py", "main-code", content="content\n" * 20)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        before = run(self.repo, "git", "rev-parse", "HEAD")
+        (self.repo / "app").mkdir(exist_ok=True)
+        run(self.repo, "git", "mv", "src/moved.py", "app/moved.py")
+        run(self.repo, "git", "commit", "-qm", "Move it to the other lane")
+        worker.checkout = self.repo
+        self.assertEqual(set(worker.changed(before, run(self.repo, "git", "rev-parse", "HEAD"))),
+                         {"src/moved.py", "app/moved.py"})
+
+    def test_a_stack_whose_merge_edits_another_lanes_file_does_not_begin(self):
+        tip = self.commit("app/one.py", "app-change")
+        [identifier] = self.add("app-change")
+        queue = mq.Queue(self.repo)
+        [entry] = queue.waiting()
+        worker = mq.Worker(queue)
+        base = run(self.repo, "git", "rev-parse", mq.MAIN)
+        paths = worker.own_paths(entry)
+        config = self.config()
+        for extra, begins in (("app/two.py", True), ("src/hidden.py", False)):
+            with self.subTest(extra=extra):
+                # As a merge commit's own edit is: on top of the base, but in no commit the entry names.
+                self.commit(extra, "extra", start=tip)
+                head = run(self.repo, "git", "rev-parse", "HEAD")
+                runner = mq.Beside(worker, label="stacked", settles=False)
+                def integrate(entries, base, **_):
+                    runner.reset(head)
+                    return entries
+                stack = mq.Stack(worker, runner, [entry], base, ["app"], (), paths=paths, config=config)
+                with patch.object(runner, "integrate", integrate), patch.object(runner, "gate", return_value=(0, None)) as gate:
+                    self.assertEqual(stack.begin(), begins)
+                    if begins:
+                        stack.wait()
+                        self.assertIn(extra, stack.paths)
+                    self.assertEqual(gate.called, begins)
+                if not begins: self.assertIsNotNone(stack.tip)  # so that the worker waits before it looks again
+
     def test_a_path_no_rule_covers_runs_every_lane(self):
         """With inputs, such a path runs no gate lane: the batch lands on the docs check, which is no gate."""
         self.commit("tools/make.txt", "x")
@@ -770,6 +819,43 @@ class PrePushHooks(Fixture):
         self.assertEqual(self.state(identifier)["state"], "landed")
         self.assertEqual(len(self.runs()), 1)
         self.assertTrue((self.base / "saw-tree").exists())
+
+    def test_the_batchs_own_hook_does_not_run_here_when_its_lanes_require_isolation(self):
+        self.hook("exit 1", self.repo / "hooks")
+        run(self.repo, "git", "add", "hooks")
+        run(self.repo, "git", "commit", "-qm", "Track the hook")
+        run(self.repo, "git", "push", "-q", "--no-verify", "origin", "HEAD:main")
+        run(self.repo, "git", "fetch", "-q", "origin")
+        worker = mq.Worker(mq.Queue(self.repo))
+        worker.prepare()
+        run(self.repo, "git", "config", "core.hooksPath", "hooks")
+        head = run(self.repo, "git", "rev-parse", "origin/main")
+        worker.reset(head)
+        status, log = worker.pre_push(head, isolated=True)
+        self.assertEqual((status, self.runs()), (0, []))
+        self.assertIn("hooks/pre-push is part of the commit", log.read_text())
+        self.assertEqual(worker.pre_push(head)[0], 1)
+        self.assertEqual(len(self.runs()), 1)
+        # A link that the commit holds is its own hook, wherever it leads.
+        self.hook("exit 1", self.repo.parent / "outside")
+        own = worker.checkout / "hooks/pre-push"
+        own.unlink()
+        own.symlink_to(self.repo.parent / "outside/pre-push")
+        self.assertEqual(worker.pre_push(head, isolated=True)[0], 0)
+        self.assertEqual(worker.pre_push(head)[0], 1)
+        # So is a hook that Git's settings define, which Git before 2.54 does not run at all.
+        run(self.repo, "git", "config", "hook.own.event", "pre-push")
+        run(self.repo, "git", "config", "hook.own.command", "exit 1")
+        self.assertEqual(worker.configured_hooks(), ["-c", "hook.own.enabled=false"])
+        run(self.repo, "git", "config", "core.hooksPath", "/dev/null")
+        self.assertEqual(worker.pre_push(head, isolated=True)[0], 0)
+        run(self.repo, "git", "config", "--remove-section", "hook.own")
+        # The owner's own hook, outside the batch, runs as before.
+        run(self.repo, "git", "config", "--unset", "core.hooksPath")
+        self.hook("exit 0")
+        before = len(self.runs())
+        self.assertEqual(worker.pre_push(head, isolated=True)[0], 0)
+        self.assertEqual(len(self.runs()), before + 1)
 
     def test_the_hook_runs_before_any_connection(self):
         """The drop on 2026-10-31 came from a connection held open through the hook's wait."""

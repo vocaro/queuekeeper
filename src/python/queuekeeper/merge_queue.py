@@ -893,6 +893,17 @@ def text(directory, *arguments):
     return git(directory, *arguments, check=True).stdout.strip()
 
 
+def git_paths(directory, command, *arguments):
+    """The paths a Git command such as `diff --name-only` lists, each as it is. Without -z Git quotes a name that holds
+    an accent, a quote, a backslash or a tab, and the quoted name matches no lane's inputs, so its lanes would not run.
+    A byte that is no UTF-8 becomes an escape, which leaves the folders and the suffix that the rules read."""
+    done = subprocess.run(["git", "-C", str(directory), command, "-z", *arguments], capture_output=True,
+                          stdin=subprocess.DEVNULL, env=environment(), timeout=GIT_TIMEOUT)
+    said = done.stderr.decode(errors="replace")
+    checked(subprocess.CompletedProcess(done.args, done.returncode, "", said), (command, *arguments))
+    return [name.decode(errors="backslashreplace") for name in done.stdout.split(b"\0") if name]
+
+
 def altered(checkout, head):
     """The tracked paths checkout no longer has as head has them, staged or not, with "HEAD" first when its HEAD moved
     off head: what a lane that passed changed of the tree it tested. The queue pushes head, the commit it built, so a
@@ -1640,7 +1651,7 @@ def preflight_before_queued(root, queue, tip, config):
         return
     if replayed != tip:
         check_landing(root, config, isolation_data(root, replayed),
-                      lambda: text(root, "diff", "--name-only", "--no-renames", base, replayed).splitlines())
+                      lambda: git_paths(root, "diff", "--name-only", "--no-renames", base, replayed))
     for name in names: preflight_lane_before_queued(root, queue, tip, replayed, base, name)
 
 
@@ -2074,6 +2085,17 @@ def flake_failure(log, test):
     return []
 
 
+# What a flaky test's output may hold that its issue must not: the sign-in part of a URL, and tokens by the shapes that
+# GitHub, Slack, AWS and `Authorization` headers give them.
+SECRET = re.compile(r"(?<=://)[^/\s@]+(?=@)|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bxox[a-z]-[\w-]{10,}"
+                    r"|\bAKIA[0-9A-Z]{16}\b|(?i:(?<=bearer )|(?<=basic ))[\w.~+/=-]{16,}")
+
+
+def for_tracker(words):
+    """words as an issue, which may be public, may show them: a home folder as ~, and no secret SECRET knows."""
+    return SECRET.sub("[removed]", re.sub(r"/Users/(?!Shared\b)[\w.-]*\w", "~", words))
+
+
 def hardening(checkout, flake, gh=None):
     """(the issue's URL, None) once the project's tracker has the flake: a comment on the first open issue a search
     made just before finds naming the test's name, or a new hardening issue; (None, why) when gh could not, which
@@ -2098,6 +2120,7 @@ def hardening(checkout, flake, gh=None):
             + (f"- Failed rerun: `{flake['failedRerun']}`\n" if flake.get("failedRerun") else "")
             + f"- Mac: {flake.get('mac') or 'this Mac'}\n\n"
             "Recorded by the merge queue.\n")
+    body = for_tracker(body)
     listed = gh("issue", "list", "--state", "open", "--search", f"\"{name}\" in:title,body,comments", "--json",
                 "number,url,title", "--limit", "10")
     if listed.returncode:
@@ -3387,7 +3410,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     protected = isolation_data(root, MAIN) if present else {}
     candidate = isolation_data(root, tip)
     required = check_landing(root, protected, candidate,
-                  lambda: text(root, "diff", "--name-only", "--no-renames", f"{MAIN}...{tip}").splitlines()
+                  lambda: git_paths(root, "diff", "--name-only", "--no-renames", f"{MAIN}...{tip}")
                   if present else [])
     if required and no_gate: raise isolation.Invalid("--no-gate cannot skip a required isolated lane")
     if start_project and not required: start_project()
@@ -3504,8 +3527,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     queue.lapse()
     closure = queue.closed()
     if closure: raise closed_refusal(tip, closure)
-    changed = {path for path in git(root, "log", "--no-walk", "--format=", "--name-only", "--no-renames", "-z",
-                                    *commits, check=True).stdout.split("\0") if path}
+    changed = set(git_paths(root, "log", "--no-walk", "--format=", "--name-only", "--no-renames", *commits))
     check_reserved_paths(waiting, changed, branch, tip)
     # A branch added again replaces what it added before; main names nobody's work in particular.
     replaced = [entry for entry in waiting
@@ -4188,9 +4210,8 @@ def landing_estimates(queue, root, state, waiting, at=None):
         def paths_of(entry):
             if entry["id"] not in paths:
                 commits = entry.get("commits") or []
-                paths[entry["id"]] = {path for path in text(queue.main_checkout, "log", "--no-walk", "--format=",
-                                                            "--name-only", "--no-renames", *commits).splitlines()
-                                      if path} if commits else set()
+                paths[entry["id"]] = set(git_paths(queue.main_checkout, "log", "--no-walk", "--format=", "--name-only",
+                                                   "--no-renames", *commits)) if commits else set()
             return paths[entry["id"]]
         def changed(batch): return sorted(set().union(*(paths_of(entry) for entry in batch)))
         def kind_of(batch, alone, left):
@@ -6338,7 +6359,7 @@ class Worker:
                     conflicted = diff.stdout.split("\0")[:-1]
                 except UnicodeDecodeError:
                     # Git's quoted names still let a non-UTF-8 conflict come back.
-                    conflicted = text(self.checkout, "diff", "--name-only", "--diff-filter=U").splitlines()
+                    conflicted = git_paths(self.checkout, "diff", "--name-only", "--diff-filter=U")
                 if not conflicted and not git(self.checkout, "status", "--porcelain").stdout.strip():
                     # main already has this commit's change, as another route may have landed it.
                     git(self.checkout, "cherry-pick", "--skip", hooks=False, check=True)
@@ -6373,7 +6394,7 @@ class Worker:
         merged = git(self.checkout, "merge", "--no-ff", "--no-edit", "-m", merge_message(entry["pullRequest"]),
                      entry["tip"], hooks=False)
         if merged.returncode == 0: return None
-        conflicted = text(self.checkout, "diff", "--name-only", "--diff-filter=U").splitlines()
+        conflicted = git_paths(self.checkout, "diff", "--name-only", "--diff-filter=U")
         git(self.checkout, "merge", "--abort", hooks=False)
         self.reset(before)
         self.conflicted, self.hunks = conflicted, []
@@ -6390,8 +6411,8 @@ class Worker:
         self.only_ahead, self.maybe_ahead = [], None
         if not ahead:
             return f"{commit[:12]} conflicts with origin/main, in {files}: rebase onto origin/main and add it again"
-        touching = [other["id"] for other in ahead if other["id"] not in whole and set(conflicted) & set(text(
-            self.checkout, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"]).splitlines())]
+        touching = [other["id"] for other in ahead if other["id"] not in whole and set(conflicted) & set(git_paths(
+            self.checkout, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"]))]
         if conflicted and not touching:
             return f"{commit[:12]} conflicts with origin/main, in {files}: rebase onto origin/main and add it again"
         if touching and not git(self.checkout, "diff", "--quiet", f"{commit}^", MAIN, "--", *conflicted).returncode:
@@ -7423,7 +7444,8 @@ class Worker:
         return f"{lane} per-test results: {kept} in {folder}, on this Mac; its next run here replaces them" if kept else None
 
     def changed(self, old, new):
-        return text(self.checkout, "diff", "--name-only", old, new).split("\n")
+        """The paths that differ between two commits, a moved file by both its old name and its new one."""
+        return git_paths(self.checkout, "diff", "--name-only", "--no-renames", old, new)
 
     def carry_passes(self, commands):
         """Whether every command exits 0 in the checkout, each bounded and with a log of its own. One that
@@ -7448,7 +7470,7 @@ class Worker:
         since every batch runs them."""
         new_base = text(self.checkout, "rev-parse", MAIN)
         batch_files = set(self.changed(base, head))
-        moved = [path for path in self.changed(base, new_base) if path]
+        moved = self.changed(base, new_base)
         ruled = [path for path in moved if not carried_over(path, config, batch_files)
                  and carried_by_rules(path, config, batch_files, ran, members)]
         refused = [path for path in moved if not carried_over(path, config, batch_files) and path not in ruled]
@@ -7509,8 +7531,7 @@ class Worker:
         """push's tries, each attempt it pushes added to attempts."""
         head = self.head()
         gated_on = base
-        changed = [path for path in text(self.checkout, "diff", "--name-only", "--no-renames", base,
-                                         head).splitlines() if path]
+        changed = self.changed(base, head)
         required = self.isolation_for(isolation_data(self.checkout, head), docs or lanes_of(config, changed))
         if any(not self.isolated_pass(name, request, head) for name, request in required.items()):
             self.say('the landing candidate lacks a verified required isolation receipt; gating again')
@@ -7567,7 +7588,7 @@ class Worker:
                 self.say(f"no pre-push hook: main's queue.hookCoveredBy says {', '.join(covered)} cover it"
                          + (", and this landing skips them" if ungated and not set(covered) <= set(ungated["lanes"]) else ""))
             elif checked != head:
-                result, log = self.pre_push(head)
+                result, log = self.pre_push(head, bool(required))
                 if result in NO_VERDICT and not unsure:
                     unsure = True
                     self.say(f"the pre-push hook gave no verdict (exit {result})")
@@ -7950,17 +7971,48 @@ class Worker:
             said = pushed.stderr.strip()
             if pushed.returncode == 0 or not AUTHENTICATION.search(said): return pushed, ""
 
-    def pre_push(self, head):
+    def hook_of_batch(self):
+        """The pre-push hook's path in the checkout, when the hook is a file of the commit it checks, as a relative
+        core.hooksPath makes it, or None: none, or one that stays outside, as in Git's own folder. A link counts by
+        where it is and by where it leads, since the commit chooses the one or holds the other."""
+        # As Git's settings name them: --path-format=absolute would follow the links.
+        path, metadata = (Path(os.path.abspath(Path(self.checkout) / text(self.checkout, "rev-parse", *words)))
+                          for words in (("--git-path", "hooks/pre-push"), ("--git-common-dir",)))
+        if not path.is_file(): return None
+        tops = {Path(os.path.abspath(self.checkout)), Path(self.checkout).resolve()}
+        for place in (path, path.parent.resolve() / path.name, path.resolve()):
+            if any(place.is_relative_to(own) for own in (metadata, metadata.resolve())): continue
+            for top in tops:
+                if place.is_relative_to(top): return place.relative_to(top)
+        return None
+
+    def configured_hooks(self):
+        """The Git settings, as words of a Git command, that turn off the hooks which the configuration defines as
+        hook.NAME.command (Git 2.54): Git runs those in the checkout, where a command may name a file of the commit."""
+        named = git(self.checkout, "config", "--name-only", "--get-regexp", r"^hook\..*\.command$").stdout
+        return [word for key in dict.fromkeys(named.splitlines())
+                for word in ("-c", key.removesuffix("command") + "enabled=false")]
+
+    def pre_push(self, head, isolated=False):
         """(status, log) of the project's pre-push hook for pushing head to main, called as Git would
-        call it, before any connection to the remote. Status 0 when the project has none."""
+        call it, before any connection to the remote. Status 0 when the project has none, and when head's lanes
+        required isolation (isolated) and the hook is a file of head: it would run head's own code on this Mac."""
         log = self.queue.logs / f"{time.strftime('%Y%m%d-%H%M%S')}-{head[:8]}-pre-push.log"
+        own, off = (self.hook_of_batch(), self.configured_hooks()) if isolated else (None, [])
+        if own:
+            said = (f"no pre-push hook: {own} is part of the commit, whose lanes must run in isolation, so it does not "
+                    "run on this Mac. Make what it checks a lane")
+            self.say(said)
+            log.write_text(said + "\n")
+            return 0, log
         told = self.queue.directory / "pre-push.stdin"
         # Git's all-zero name for a main the push creates (#10).
         told.write_text(f"HEAD {head} refs/heads/main {main_commit(self.checkout) or '0' * 40}\n")
         url = text(self.checkout, "remote", "get-url", "--push", "origin")
-        self.say(f"pre-push hook on {head[:12]}")
+        self.say(f"pre-push hook on {head[:12]}" + (
+            ", without those that Git's settings define (hook.NAME.command), since its lanes must run in isolation" if off else ""))
         try:
-            result = processes.run(["git", "hook", "run", "--ignore-missing", f"--to-stdin={told}", "pre-push", "--",
+            result = processes.run(["git", *off, "hook", "run", "--ignore-missing", f"--to-stdin={told}", "pre-push", "--",
                                     "origin", url], cwd=self.checkout, log_path=log, timeout=LANE_LIMIT,
                                    env={**self.run_environment(), pre_push.QUEUE_VARIABLE: "1"})
         except pins.Unpinned as error:
@@ -8183,8 +8235,7 @@ class Worker:
                 named = self.adder(applied, added, changed, [flake["test"] for flake in mixed])
                 return Evidence(failure_evidence.NAMED, named=named, **seen) if named else Evidence(**seen)
         elif mixed: return Evidence(self.gate_flaky_again(applied, flakes, mixed), **seen)
-        paths = {path for path in text(self.checkout, "log", "--format=", "--name-only", "--no-renames",
-                                         f"{base}..{head}").splitlines() if path}
+        paths = set(git_paths(self.checkout, "log", "--format=", "--name-only", "--no-renames", f"{base}..{head}"))
         touching = {}
         # A gate --fail-fast stopped at a failure that repeated alone there ran only part of the suite, as did a group
         # its first failed lane ended under failFast, so failures that all pass alone here cannot land the batch: it
@@ -8459,8 +8510,7 @@ class Worker:
             return Evidence(**seen)
         if ran.mixed: return Evidence(self.gate_flaky_again(applied, flakes, ran.mixed), **seen)
         paths = settings.get("paths") or []
-        changed = [path for path in text(self.checkout, "log", "--format=", "--name-only", "--no-renames",
-                                         f"{base}..{head}").splitlines() if path]
+        changed = git_paths(self.checkout, "log", "--format=", "--name-only", "--no-renames", f"{base}..{head}")
         reached = sorted({path for path in changed if any(names_path(path, key) for key in paths)})
         why = (None if paths and not reached else
                f"{lane}'s failedTests list no paths its tests depend on, so any change may reach them" if not paths else
@@ -8862,13 +8912,13 @@ class Worker:
         checkout of the queue shares its objects with and which is there before any round has made the queue's own.
         An entry that records no commits changes nothing, and so is no docs-only entry (docs_lanes)."""
         if not entry.get("commits"): return set()
-        return {path for path in text(self.queue.main_checkout, "log", "--no-walk", "--format=", "--name-only",
-                                      "--no-renames", *entry["commits"]).splitlines() if path}
+        return set(git_paths(self.queue.main_checkout, "log", "--no-walk", "--format=", "--name-only", "--no-renames",
+                             *entry["commits"]))
 
     def changed_by(self, entry):
         """The paths entry's commits change, each by its name before and after a move."""
-        return {path for path in text(self.checkout, "log", "--no-walk", "--format=", "--name-only", "--no-renames",
-                                      *entry["commits"]).splitlines() if path}
+        return set(git_paths(self.checkout, "log", "--no-walk", "--format=", "--name-only", "--no-renames",
+                             *entry["commits"]))
 
     def weigh_passed(self, applied, lane, said, config):
         """What a failed gate of lane, whose log said says qk unittest's verdict was OK, makes of applied: no failed
@@ -9417,8 +9467,7 @@ class Worker:
         ungated = self.ungated(applied, config)
         self.ungating = bool(ungated)
         # Without renames, so that a file moved into a docs path also names the path it left.
-        changed = [path for path in text(self.checkout, "diff", "--name-only", "--no-renames", base, head).splitlines()
-                   if path]
+        changed = self.changed(base, head)
         docs = None if ungated else docs_lanes(config, changed)
         named = unread_named(config, changed) if docs else {}
         if docs: self.say(f"no code lane reads any path the batch changes, by main's queue.unread"
@@ -9580,7 +9629,7 @@ class Worker:
         self.reset(tip)
         self.gating = (entry["id"],)
         config = as_batch(self.judged(f"the entry at {tip[:12]}"))
-        changed = text(self.checkout, "ls-tree", "-r", "--name-only", tip).splitlines()
+        changed = git_paths(self.checkout, "ls-tree", "-r", "--name-only", tip)
         try: lanes = lanes_of(config, changed)
         except ValueError as error:
             queue.settle(entry, FAILED, why=f"origin has no main yet, and this entry's queuekeeper.json, which would "
@@ -9626,14 +9675,14 @@ class Worker:
         if any(not self.isolated_pass(name, request, tip) for name, request in required.items()):
             self.queue.mark([entry], QUEUED)
             return True
-        result, log = self.pre_push(tip)
+        result, log = self.pre_push(tip, bool(required))
         if result in NO_VERDICT:
             busy = self.settle("the pre-push hook runs")
             if busy:
                 self.send_back_publication([entry], log, f"the pre-push hook gave no verdict, exit {result}, on "
                                            f"{tip[:12]}, which would create main, and {busy}")
                 return True
-            result, log = self.pre_push(tip)
+            result, log = self.pre_push(tip, bool(required))
         if result in NO_VERDICT:
             self.send_back_publication([entry], log, f"the pre-push hook gave no verdict, exit {result}, twice on "
                                        f"{tip[:12]}, which would create main")
@@ -9801,8 +9850,7 @@ class Worker:
         if not landing_: return
         head = runner.head()
         main = config_at(self.queue.main_checkout, base)
-        lanes = docs_lanes(main, [path for path in text(runner.checkout, "diff", "--name-only", "--no-renames", base,
-                                                        head).splitlines() if path])
+        lanes = docs_lanes(main, runner.changed(base, head))
         if not lanes: return
         self.queue.mark(landing_, TESTING)
         runner.say(f"{len(landing_)} docs-only entr{'y' if len(landing_) == 1 else 'ies'} at {head[:12]} on "
@@ -9833,7 +9881,7 @@ class Worker:
         """Whether new, a commit of main, differs from old only by documents the passed result of entries, gated on
         old, carries over (carried_over), as docs entries landed beside its gate make it differ."""
         files = set().union(*(self.own_paths(entry) for entry in entries))
-        return all(carried_over(path, config, files) for path in self.changed(old, new) if path)
+        return all(carried_over(path, config, files) for path in self.changed(old, new))
 
     def begun(self, round_name, head, base, applied, beside=None, adopted=False, workload=None):
         """Start the round's account (ROUND_FILE): its batch, and, while bisecting, how many entries the bisect
@@ -10454,10 +10502,12 @@ class Worker:
         if excluded is not None: other.environment = {**other.environment, remote.QUEUE_GATE_EXCLUDE: excluded}
         other.checks = checks
         stacked = Stack(self, other, fresh, head, lanes, where, below=() if isolating else applied, paths=paths,
-                        said_where=said_where, isolating=isolating, parallel_config=config if parallel else None)
+                        said_where=said_where, isolating=isolating, parallel_config=config if parallel else None,
+                        config=config)
         if not stop.is_set():
             if stacked.begin(): self.pending = stacked
-            elif parallel: self.stack_retry_after = time.monotonic() + STACK_ADMISSION_BACKOFF
+            # Entries that apply but select other lanes there do so at every look.
+            elif parallel or stacked.tip: self.stack_retry_after = time.monotonic() + STACK_ADMISSION_BACKOFF
 
     def stack_room(self, hosts, excluded, where, lanes, lane, *, vm_placement="either", config=None):
         """None when a Mac a stacked gate may go to (apart: hosts but excluded, and this Mac unless where keeps it
@@ -10578,6 +10628,14 @@ class Worker:
                      f"{', '.join(entry['id'] for entry in other.unreachable)} does not apply to origin/main without it")
             return None
         if not newer: return None
+        # What the newer half changes on main may be more than its commits name, as a merge commit's own edits are.
+        lanes = lanes_of(config, set(changed).union(other.changed(base, other.head()),
+                                                    *(self.own_paths(entry) for entry in rest)))
+        why = offerable(config, lanes)
+        if why:
+            other.forget(newer)
+            self.say(f"the newer {len(rest)} of the bisect wait for the older half, since {why}")
+            return None
         other.newer, other.tip, other.lanes = newer, other.head(), lanes
         self.queue.mark(newer, TESTING)
         self.say(f"testing the newer {len(newer)} entr{'y' if len(newer) == 1 else 'ies'} of the bisect at "
@@ -10971,7 +11029,7 @@ class Worker:
         as one that leaves main's as it is, holds the queue for main's."""
         self.protected = isolation_data(self.checkout, base)
         check_landing(self.queue.main_checkout, self.protected, isolation_data(self.checkout, head),
-                      lambda: text(self.checkout, "diff", "--name-only", "--no-renames", base, head).splitlines())
+                      lambda: self.changed(base, head))
         self.reset(base)
         unreadable = None
         try: config = self.judged(f"main at {base[:12]}") if has_config(self.checkout, base) else None
@@ -11466,6 +11524,11 @@ class Beside(Worker):
         self.kept_for.append(entry["id"])
         super().noted(entry, **fields)
 
+    def forget(self, entries):
+        """Clear what noted recorded of entries, whose resolutions on this base are thrown away."""
+        for entry in entries:
+            if entry["id"] in self.kept_for: self.queue.record(entry, kept=[])
+
     def both(self, worker, lanes, round_name):
         """Gate both halves on different Macs. A waiting newer lane may also use its companion's Mac once the
         older gate has ended with a verdict. The newer lane owns placement throughout, and can offer elsewhere
@@ -11742,8 +11805,9 @@ class Stack:
     without moving main and the stack has already finished. Otherwise it is thrown away (drop), with its entries
     queued again. It settles nothing itself."""
     def __init__(self, worker, runner, entries, base, lanes, where, below=(), paths=(),
-                 said_where="on another Mac if it can start them now", isolating=False, parallel_config=None):
-        self.parallel_config, self.members = parallel_config, None
+                 said_where="on another Mac if it can start them now", isolating=False, parallel_config=None,
+                 config=None):
+        self.parallel_config, self.members, self.config = parallel_config, None, config
         self.worker, self.runner, self.entries, self.base, self.lanes = worker, runner, entries, base, lanes
         self.paths = set(paths)  # what entries change, by which lanes_of chose lanes and adopted checks them
         self.where, self.said_where, self.tip, self.name = where, said_where, None, None
@@ -11758,12 +11822,21 @@ class Stack:
         applied = self.runner.integrate(self.entries, self.base, below=self.below)
         if not applied: return False
         self.entries, self.tip = applied, self.runner.head()
+        actual = set(self.runner.changed(self.base, self.tip))
+        # A merge commit's own edits, or a file main moved, change paths that the entries' commits do not name. Lanes
+        # they alone select are not among those chosen for the stack, so a round of the entries' own gates them.
+        if self.config is not None and lanes_of(self.config, self.paths | actual) != self.lanes:
+            self.runner.forget(applied)
+            self.worker.say(f"{', '.join(entry['id'] for entry in applied)} wait for a round of their own: on top of the "
+                            "batch they change files of other lanes than their commits name")
+            return False
         if self.parallel_config is not None:
             # Confirm the plan against the integrated tree: conflicts or canceled-out edits can change its footprint.
-            actual = set(text(self.runner.checkout, "diff", "--name-only", "--no-renames", self.base,
-                              self.tip).splitlines())
-            if actual != self.paths: return False
+            if actual != self.paths:
+                self.runner.forget(applied)
+                return False
             self.members = group_members(self.parallel_config, self.lanes, actual)
+        self.paths |= actual  # adopted reads them under the configuration that lands below, which may give them lanes
         self.name = f"{time.strftime('%Y%m%d-%H%M%S')}-{self.tip[:8]}"
         self.worker.queue.mark(applied, TESTING)
         kind = (" with disjoint paths and gate lanes" if self.parallel_config is not None
@@ -11837,8 +11910,7 @@ class Stack:
         self.cancel.set()
         if self.thread is not None: self.thread.join()
         # A resolution on top of a batch that did not land is no entry's: the next integration records its own.
-        for entry in self.entries:
-            if entry["id"] in self.runner.kept_for: self.worker.queue.record(entry, kept=[])
+        self.runner.forget(self.entries)
         self.worker.say(f"the gate of {', '.join(entry['id'] for entry in self.entries)} stacked on {self.base[:12]} is "
                         f"thrown away, since {why}: queued again")
         self.worker.queue.mark(self.entries, QUEUED)
@@ -11920,7 +11992,7 @@ class HostedOperations:
         if result in NO_VERDICT: return found("no verdict", log)
         if result: return found("failed", log)
         if not config.get("queue", {}).get("hookCoveredBy"):
-            status, log = worker.pre_push(head)
+            status, log = worker.pre_push(head, bool(worker.required_isolation))
             if status in NO_VERDICT: return found("no verdict", log, hook=True)
             if status: return found("failed", log, hook=True)
         if worker.head() != head or not self._isolated(head): return found("unverified")
@@ -12046,8 +12118,8 @@ def trial(queue, entry, ahead, base):
         if why:
             conflicted = set(getattr(worker, "conflicted", ()))
             for other in (other for other in against if not holds_all(entry, other)):
-                changed = text(path, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"])
-                if conflicted & set(changed.splitlines()): touching.append(other["id"])
+                changed = git_paths(path, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"])
+                if conflicted & set(changed): touching.append(other["id"])
         waits = list(getattr(worker, "only_ahead", ())) if why else []
         # origin/main has changed the files in conflict as well, as after one entry ahead of several landed: whether
         # the conflict is with it, which no wait ends, is what the entry alone on it says (vocaro/queuekeeper#440).
@@ -12162,7 +12234,7 @@ def linear(queue, root, tip, conflicts=None, sources=None):
             if git(path, "cherry-pick", commit, hooks=False).returncode == 0:
                 if sources is not None: sources[text(path, "rev-parse", "HEAD")] = commit
                 continue
-            files = text(path, "diff", "--name-only", "--diff-filter=U").split()
+            files = git_paths(path, "diff", "--name-only", "--diff-filter=U")
             if files or git(path, "status", "--porcelain").stdout.strip():
                 if conflicts is not None:
                     conflicts.append((commit, text(root, "log", "-1", "--format=%s", commit), files,
