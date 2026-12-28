@@ -574,6 +574,8 @@ def main(argv):
                            help="install only this toolchain, of the projects named or of all (repeatable)")
     preparing.add_argument("--allow-shared-changes", action="store_true", help="allow the steps whose plan says that "
                            "they upgrade installed packages or that their effects cannot be known")
+    preparing.add_argument("--zsh-lines", action="store_true", help="only add to ~/.zshenv there the lines the plan "
+                           "lists, which also change your own terminals and scripts on that Mac; NAME can be `here`")
     keeping_off = operations.add_parser("exclude", help="keep the work of a project, work that needs a declared "
                                         "toolchain, or one lane, off a Mac, or with --off let it go there again: a setting of "
                                         "that Mac's own, which wins over any check")
@@ -647,6 +649,9 @@ def main(argv):
             print(f"Foreground lanes now go to: {', '.join(taken) or 'no Mac'}")
         elif args.operation == "setup":
             from . import mac_setup
+            if args.zsh_lines:
+                if args.project or args.toolchain or args.allow_shared_changes: raise ValueError("--zsh-lines goes alone")
+                return mac_setup.add_zsh_lines(args.name)
             return mac_setup.main(args.name, args.project, args.toolchain, approved=args.allow_shared_changes)
         elif args.operation == "exclude":
             if bool(args.reason and args.reason.strip()) == args.off:

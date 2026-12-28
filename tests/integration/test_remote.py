@@ -78,11 +78,12 @@ class HostCommandTests(unittest.TestCase):
                     patch.object(offload_host, "device_record", return_value={"deferTo": None}), \
                     patch.object(offload_host, "python_crash_reports", return_value=[]), \
                     patch.object(offload_host, "host_health", return_value=None), \
+                    patch.object(offload_host, "zsh_lacks", return_value=[]), \
                     patch.object(offload_host.shutil, "which", return_value=None):
                 result = offload_host.answer({"toolchain": "/Applications/Selected/Contents/Developer"})
                 self.assertEqual(result, {"name": "Example", "xcode": selected_xcode,
                                           "deviceRecord": {"deferTo": None}, "pythonCrashes": [], "hostHealth": None,
-                                          "qkOnPath": None})
+                                          "qkOnPath": None, "zshLacks": []})
                 output.assert_not_called()
 
     def test_the_maintained_program_and_large_request_fit_the_ssh_packet(self):

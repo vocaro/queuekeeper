@@ -4731,6 +4731,7 @@ folder without first inspecting what it holds. The farm's own working and pinned
 qk farm setup NAME                       # read only: what every project needs there, and what the Mac can take now
 qk farm setup NAME --project PROJECT     # install what this project declares (repeatable)
 qk farm setup NAME --toolchain LABEL     # install only this toolchain, of the projects named or of all (repeatable)
+qk farm setup NAME --zsh-lines           # only add the zsh settings below; NAME can be `here`
 ```
 
 The command covers every project with a main checkout in `~/Development` (or `QUEUEKEEPER_CHECKOUTS_DIR`), as it
@@ -4753,6 +4754,28 @@ It ends with the work the Mac can take now, lane by lane, from fresh checks, and
 add no label: a Mac takes the lanes whose tools pass there. It also names the steps that it does not check, such
 as Xcode and keychains. The plan exits 1 if a step conflicts with another project or a project cannot be read, and
 an install exits 1 if anything named is not in place.
+
+#### zsh settings for agents
+
+Agents write commands for bash, but macOS runs them in zsh, where two differences can leave a command waiting
+forever. A pattern that matches no file is an error, so `grep WORD $(echo DIR/*/log)` ends up reading standard
+input. And `time` prints no line that starts with `real`, so a loop that waits for one never ends. Two lines in
+`~/.zshenv` remove both:
+
+```sh
+setopt NO_NOMATCH
+TIMEFMT=$'\nreal\t%*E\nuser\t%*U\nsys\t%*S'
+```
+
+`qk doctor` notes each Mac, this one and the farm's, whose zsh lacks either setting, and `qk farm setup NAME` lists
+the missing lines. Neither changes the file or its exit code for them, because **the lines also change your own
+terminals and zsh scripts on that Mac**: a pattern that matches no file is passed on as it is, instead of stopping
+the command, and `time` prints as in bash. To add the missing lines, run `qk farm setup NAME --zsh-lines`, or
+`qk farm setup here --zsh-lines` for this Mac. It appends them and leaves the rest of the file as it is. To undo
+it, delete the lines.
+
+Queuekeeper starts zsh to see whether the settings work, and never reads or shows `~/.zshenv`. It says nothing of
+a Mac that it cannot reach or whose account uses another shell.
 
 #### Tools
 

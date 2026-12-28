@@ -138,6 +138,35 @@ def takes(host, projects, reading):
         for reason, held in refused.items(): print(f"    not {', '.join(held)}: {reason}")
 
 
+ZSH_EFFECT = ("They also change your own terminals and zsh scripts there: a pattern that matches no file is passed on as it "
+              "is, instead of stopping the command, and `time` prints its times on three lines, as in bash.")
+
+
+def show_zsh_lines(host):
+    """Print the ~/.zshenv lines the Mac lacks: advice, so nothing here fails the setup."""
+    mac = remote.called(host)
+    print("\nzsh settings that keep agents' commands from hanging:")
+    try: lacks = remote.zsh_lines(host)
+    except (ValueError, remote.Unavailable) as error: return print(f"  not known: {error}")
+    if lacks is None: return print("  not known: the account's shell is not zsh, or zsh did not answer")
+    if not lacks: return print("  in place")
+    print(f"  missing from ~/.zshenv on {mac}:")
+    for line in lacks: print(f"    {line}")
+    print(f"  {ZSH_EFFECT}\n  To add them: `{shlex.join(['qk', 'farm', 'setup', mac, '--zsh-lines'])}`")
+
+
+def add_zsh_lines(name):
+    host = None if name.lower() in remote.farm.THIS_MAC else remote.farm.find(name)["ssh"]
+    mac = remote.called(host) if host else "this Mac"
+    added = remote.zsh_lines(host, add=True)
+    if not added: print(f"zsh on {mac} has these settings already; nothing was changed")
+    else:
+        print(f"Added to ~/.zshenv on {mac}:")
+        for line in added: print(f"  {line}")
+        print(f"{ZSH_EFFECT} To undo it, delete the lines.")
+    return 0
+
+
 def main(name, projects_named=(), labels=(), *, approved=False):
     host = remote.farm.find(name)["ssh"]
     mac = remote.called(host)
@@ -151,6 +180,7 @@ def main(name, projects_named=(), labels=(), *, approved=False):
     print("\nTools every project's gates use:", flush=True)
     common = remote.setup(host, [], [], True)
     if common: print(f"  To install them: `{shlex.join(['qk', 'remote', 'setup', '--host', mac])}`")
+    show_zsh_lines(host)
     failed, stopped, waiting = [], None, {}
     if install:
         before = remote.capacity_there(host)

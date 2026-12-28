@@ -2691,6 +2691,7 @@ def perform(argv, report, *, start_project=None):
                 "missingCommands": missing, "errors": errors, "warnings": warnings,
                 "notes": list(dict.fromkeys([*(note for hosts in compared for note in remote.python_crash_notes(hosts)),
                                              *(note for hosts in compared for note in remote.qk_path_notes(hosts)),
+                                             *remote.zsh_notes(compared),
                                              *lane_coverage.skipping_notes(affected),
                                              *plugin_notes, *agent_notes, *link_notes,
                                              *([launcher_note] if launcher_note else []),

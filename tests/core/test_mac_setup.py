@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from queuekeeper import config, mac_setup, remote, toolchain_install
+from queuekeeper import config, mac_setup, offload_host, remote, toolchain_install
 
 
 def project(name, tools, lanes):
@@ -32,6 +32,7 @@ class MacSetup(unittest.TestCase):
         self.installed = []
         self.planned = Mock(return_value=0)
         self.said, self.ends, self.trials = {}, {}, []
+        self.zsh = Mock(return_value=[])
 
     def exclude(self, host, kind, name, reason):
         self.assertEqual(kind, "lanes")
@@ -63,6 +64,7 @@ class MacSetup(unittest.TestCase):
                 patch.object(remote, "capacity_there", side_effect=lambda host: self.reading), \
                 patch.object(remote, "toolchain_refusal", side_effect=refuse), \
                 patch.object(remote, "setup", return_value=0) as common, \
+                patch.object(remote, "zsh_lines", side_effect=self.zsh), \
                 patch.object(remote, "plan_declared_toolchains", self.planned), \
                 patch.object(toolchain_install, "install", side_effect=self.install), \
                 patch.object(remote, "exclude", side_effect=self.exclude), \
@@ -81,6 +83,17 @@ class MacSetup(unittest.TestCase):
         self.assertEqual(self.installed, [])
         self.assertIn("Nothing was installed", output)
         self.assertIn("`qk farm setup studio --project book`", output)
+
+    def test_the_plan_lists_the_zsh_lines_the_mac_lacks_and_never_fails_by_them(self):
+        for answer, expected in (([offload_host.ZSH_LINES[1]], "    " + offload_host.ZSH_LINES[1]), ([], "  in place"),
+                                 (None, "not known"), (remote.Unavailable("away"), "not known: away")):
+            with self.subTest(answer=answer):
+                self.zsh.side_effect = [answer]
+                status, output = self.run_setup()
+                self.assertEqual(status, 0, output)
+                self.assertIn(expected, output)
+                self.assertEqual("`qk farm setup studio --zsh-lines`" in output, bool(answer) and isinstance(answer, list))
+                self.assertEqual(self.zsh.call_args.args[1:], (), "the plan adds nothing")
 
     def test_it_installs_only_what_is_named(self):
         self.assertEqual(self.run_setup(["game"], ["metal"], approved=True)[0], 0)
