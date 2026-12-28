@@ -40,7 +40,8 @@ that ended from SINCE, for `qk admissions waits` (wait_log); given `{"admissions
 admission now, for `qk admissions now` (admissions_now); given `{"screen": true}`, whether its console screen is locked, for
 `qk host screen --remote` (screen); given `{"checkpointHold": STEP}`, one step of a checkpoint hold on its copy of
 the farm's holds, for `qk checkpoint-hold` (checkpoint_hold); given `{"activeLanding": ID}`, whether a queue for that
-push destination is active on this Mac.
+push destination is active on this Mac; given `{"zshLines": "add"}`, it adds to ~/.zshenv the lines its zsh lacks, and
+with any other value only names them, for `qk farm setup` (add_zsh_lines).
 """
 import base64
 import contextlib
@@ -1539,12 +1540,51 @@ def host_health():
     return reading
 
 
+# The ~/.zshenv lines that keep a command an agent wrote for bash from waiting forever in zsh: without them a pattern
+# that matches no file is an error, which leaves `grep WORD $(echo DIR/*/log)` reading standard input, and `time`
+# prints no line that starts with `real`. Two such commands ran for 20 and 29 hours (vocaro/queuekeeper#726).
+ZSH_LINES = ("setopt NO_NOMATCH", r"TIMEFMT=$'\nreal\t%*E\nuser\t%*U\nsys\t%*S'")
+ZSH_CHECK = ('[[ -o nomatch ]] && a=0 || a=1; [[ $TIMEFMT == *real* ]] && b=1 || b=0; '
+             'builtin echo; builtin echo "queuekeeper-zsh $a $b"')
+
+
+def zsh_lacks():
+    """Which of ZSH_LINES have no effect in a new zsh of this account, or None when its shell is not zsh or did not say.
+    zsh itself is asked, and nothing it printed is kept: ~/.zshenv can hold private values."""
+    shell = pwd.getpwuid(os.getuid()).pw_shell
+    if Path(shell).name != "zsh": return None
+    fresh = {name: value for name, value in os.environ.items() if name not in ("ZDOTDIR", "TIMEFMT")}
+    try: printed = output([shell, "-c", ZSH_CHECK], fresh, timeout=5) or ""
+    except UnicodeDecodeError: return None
+    said = re.search(r"^queuekeeper-zsh ([01]) ([01])$", printed, re.MULTILINE)
+    return [line for line, works in zip(ZSH_LINES, said.groups()) if works == "0"] if said else None
+
+
+def add_zsh_lines():
+    """Append those of ZSH_LINES that have no effect to ~/.zshenv, without reading it, and return them. Lines that still
+    have none, as after a `return` in the file, are taken out again, so that a repeat never piles them up."""
+    lacks = zsh_lacks()
+    if lacks is None: raise ValueError("the account's shell is not zsh, or zsh did not answer")
+    if not lacks: return []
+    path = Path.home() / ".zshenv"
+    added = "\n".join(["", "# For commands that agents write for bash (qk farm setup --zsh-lines)", *lacks, ""]).encode()
+    with path.open("ab") as file:
+        before = file.tell()
+        file.write(added)
+    if zsh_lacks() == []: return lacks
+    if path.stat().st_size != before + len(added):
+        raise ValueError("the lines were added to ~/.zshenv but had no effect, and the file has changed since: check its end")
+    os.truncate(path, before)
+    raise ValueError("the lines had no effect at the end of ~/.zshenv, so they were taken out again. The file may return "
+                     "early, or ZDOTDIR may name another folder: add them by hand where zsh reads them")
+
+
 def toolchain(developer_dir):
     """The Mac's identity and local diagnostics that `qk doctor` compares. A platform's own inventory, such as the
     Apple plugin's default Xcode and simulator runtimes, comes from its plugin's host program."""
     return {**identity(developer_dir), **environment_inventory(),
             "deviceRecord": device_record(), "pythonCrashes": python_crash_reports(), "hostHealth": host_health(),
-            "qkOnPath": shutil.which("qk")}
+            "qkOnPath": shutil.which("qk"), "zshLacks": zsh_lacks()}
 
 
 class Usage(ctypes.Structure):
@@ -5296,6 +5336,9 @@ def answer(request):
         wanted = request["exclude"]
         try: return {"mac": mac_name(), **exclude(wanted["kind"], wanted["name"], wanted.get("reason"))}
         except (OSError, ValueError) as error: return {"mac": mac_name(), "error": str(error)}
+    if "zshLines" in request:
+        try: return {"added": add_zsh_lines()} if request["zshLines"] == "add" else {"lacks": zsh_lacks()}
+        except (OSError, ValueError) as error: return {"error": str(error)}
     # The Farm tab asks for health beside pressure; the merge queue, which reads pressure between runs, does not.
     if "pressure" in request: return {**pressure(), **({"health": host_health()} if request.get("health") else {})}
     if "capacity" in request:
@@ -6947,7 +6990,7 @@ if __name__ == "__main__":
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
     if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
             "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "exclude", "sandbox", "checkpointHold",
-            "activeLanding", "environments", *MOVED_REQUESTS} \
+            "zshLines", "activeLanding", "environments", *MOVED_REQUESTS} \
             & request.keys():
         print(json.dumps(answer(request)))
     else:

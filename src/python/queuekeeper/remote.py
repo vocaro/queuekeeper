@@ -3996,6 +3996,15 @@ def exclude(host, kind, name, reason):
     return found
 
 
+def zsh_lines(host, add=False):
+    """The lines that zsh lacks on the Mac at host, or on this one with None (offload_host.zsh_lacks). With add, add them
+    to ~/.zshenv there and return those added."""
+    request = {"zshLines": "add" if add else "read"}
+    found = offload_host.answer(request) if host is None else ask(host, request, timeout=CENSUS_TIMEOUT)
+    if found.get("error"): raise ValueError(f"{called(host) if host else 'This Mac'}: {found['error']}")
+    return found["added" if add else "lacks"]
+
+
 def farm_mac(host):
     """What a record keeps of the farm's Mac at host beside its SSH destination: its name in the farm (farmMac) and
     its hardware UUID (macId), which stays the Mac's own when the owner renames it; nothing for a destination the
@@ -6461,6 +6470,19 @@ def qk_path_notes(hosts):
     return [f"{hosts['host']} has no `qk` on its login PATH; `qk remote admit -- qk ...` still runs it there, as the "
             "toolkit sent, but a command typed on that Mac needs `python3 tools/install-checkout.py` run there in its "
             "Queuekeeper checkout"]
+
+
+def zsh_notes(compared):
+    """A note for each Mac whose zsh lacks a line of offload_host.ZSH_LINES: advice, since the lines also change the
+    owner's own shells. A Mac that was not reached, or whose shell is not zsh, has none."""
+    here = compared[0].get("local") or {}
+    macs = [("this Mac", "here", here["zshLacks"] if "zshLacks" in here else offload_host.zsh_lacks())]
+    macs += [(hosts["host"], hosts.get("name") or hosts["host"], hosts["remote"].get("zshLacks"))
+             for hosts in compared if hosts.get("remote")]
+    return [f"zsh on {mac} lacks {len(lacks)} of {len(offload_host.ZSH_LINES)} settings without which a command that an "
+            f"agent wrote for bash can hang; `qk farm setup {name} --zsh-lines` adds them to ~/.zshenv there, which "
+            "also changes your own terminals and scripts on that Mac (\"zsh settings for agents\" in the user guide)"
+            for mac, name, lacks in macs if lacks]
 
 
 def compare_hosts(host=None, *, timing_project=None):
