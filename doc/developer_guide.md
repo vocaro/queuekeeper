@@ -3140,7 +3140,10 @@ checks the commit out detached with the toolkit beside it, and runs `qk run` or 
   cannot write to the one that later runs load. Without a cache each `qk` the work starts compiled every module again, about 0.5 s each.
   Deleting it loses nothing. The checkout slots' fixed paths bound what the checkouts themselves add. Work that runs
   Python from temporary folders adds each folder's bytecode for good, so `qk unittest` gives its tests a cache of
-  the run's own (`parallel.own_bytecode`).
+  the run's own (`parallel.own_bytecode`), deleted when the run ends or a signal stops its tests. A folder
+  left all the same, as by a killed run, is deleted by the next run with the same temporary directory
+  (`parallel.sweep_bytecode`), once the process its name gives, by PID and start, has ended and no test process
+  holds the folder's lock.
 - **`QUEUEKEEPER_DISPATCHED_FROM`** is set to the sender's name. Code tests only that it is set.
 
 **Warm pushes.** A push learns what the receiver has only from advertised refs, so each repository
