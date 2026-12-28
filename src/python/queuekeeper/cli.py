@@ -1323,7 +1323,7 @@ def provisioned_here(root, config, lane, receipt, inherited, directory, on_stop=
     A provision lane that fails here ends lane as one that fails on another Mac does (remote.execute): with
     remote.MISCONFIGURED, this Mac's environment and no verdict on lane's commit, which the merge queue holds for
     and does not send back (the owner's decision, 2026-11-15). One that got no admission or ended unmeasured ran
-    nothing to judge, and lane ends as it did.
+    nothing to judge, and lane ends as it did. One whose command itself exited 75 failed (offload_host.command_exited).
 
     tree is the worktree of what was sent, when lane runs from it (admitted_tree). The provision lane runs there.
     Its own log goes with the worktree, so what qk run said of it is kept in the lane's run directory, beside its
@@ -1333,9 +1333,11 @@ def provisioned_here(root, config, lane, receipt, inherited, directory, on_stop=
     # With the toolkit the lane runs with: the one that was sent, once its checkout has moved (admitted_tree).
     toolkit = Path(receipt.get("sentTree", {}).get("toolkit") or receipt.get("sentToolkit", {}).get("toolkit")
                    or TOOLKIT_ROOT)
-    said = directory / "provision.log"
+    said, declined = directory / "provision.log", directory / "provision-declined.txt"
     sent, root = tree is not None, root if tree is None else tree
-    with resources.child_requests():
+    declined.unlink(missing_ok=True)
+    began = time.time()
+    with resources.child_requests(), patch_environment({offload_host.DECLINED: str(declined)}):
         status = processes.run([sys.executable, str(toolkit / "bin/qk"), "--project", str(root), "run", "--here",
                                 "provision"], cwd=root, log_path=said, on_stop=on_stop)
     if not status:
@@ -1345,9 +1347,11 @@ def provisioned_here(root, config, lane, receipt, inherited, directory, on_stop=
         return None
     separate_run = directory != root / ".build/queuekeeper" / lane
     log = said if sent or separate_run else root / ".build/queuekeeper/provision/run.log"
-    if status in (BUSY, lane_results.UNMEASURED):
-        print(f"queuekeeper: {lane} not run on this Mac: its provision lane gave no verdict here (exit {status}); what "
-              f"qk run said of it is in {said}", file=sys.stderr, flush=True)
+    if status == lane_results.UNMEASURED or status == BUSY and not offload_host.command_exited(
+            root / ".build/queuekeeper/provision/source.json", BUSY, began, declined):
+        why = offload_host.declined_note(declined) if status == BUSY else ""
+        print(f"queuekeeper: {lane} not run on this Mac: its provision lane gave no verdict here (exit {status})"
+              f"{f': {why}' if why else ''}; what qk run said of it is in {said}", file=sys.stderr, flush=True)
         return status
     print(f"queuekeeper: {lane} not run: {this_mac()} {remote.UNPROVISIONED}: the provision lane exited {status} in "
           f"{f'the worktree of what was sent, {root}' if sent else root}, so {lane} did not run here; its log is {log}\n"
@@ -3373,8 +3377,9 @@ def perform(argv, report, *, start_project=None):
     except (isolation.Unavailable, remote.ToolchainMisconfigured) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         return remote.MISCONFIGURED
-    except remote.Paused as error:
-        # The Mac it waited on was paused and no other can run it: nothing ran, and it can be sent again.
+    except remote.Busy as error:
+        # The Mac it was sent to was busy, or was paused while it waited, and no other can run it: nothing ran, and it
+        # can be sent again.
         print(f"queuekeeper: not run: {error}", file=sys.stderr)
         return BUSY
     except (remote.Lost, plugins.Unavailable) as error:

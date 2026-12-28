@@ -355,15 +355,30 @@ def declined_offer(path, identifier):
     return (" ".join(reason.split())[:DECLINED_LIMIT] or None) if isinstance(reason, str) else None
 
 
+def declined_note(path):
+    """What a declining admission wrote in path (cli.record_admission_decline), on one line, or "" for none."""
+    try: return " ".join(path.read_text().split())[:DECLINED_LIMIT] if path is not None else ""
+    except OSError: return ""
+
+
+def command_exited(receipt, status, since, note):
+    """Whether the lane whose receipt this is ran its command since that time and it exited status. `qk run` exits 75
+    too when no admission came, but then writes no receipt, and an admission that declined, its own or one that a self
+    lane's script asked for, leaves note (vocaro/queuekeeper#711)."""
+    try:
+        if receipt.stat().st_mtime < since: return False
+        found = json.loads(receipt.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(found, dict) and found.get("exitStatus") == status and not declined_note(note)
+
+
 def declined_reason(path):
     """Why another Mac's queue declined offered work, for the dispatcher's Busy: what its admission wrote in path,
     such as the exclusive request queued ahead that holds every later one back, or only that its queue could not
     take the work, from a toolkit that writes nothing (2026-11-12: the dispatcher saw only that, and the cause, an
     exclusive request queued there, took a look at another Mac's own admission log)."""
-    try:
-        said = " ".join(path.read_text().split())[:DECLINED_LIMIT] if path is not None else ""
-    except OSError:
-        said = ""
+    said = declined_note(path)
     return f"its heavy-work queue cannot take the lane now: {said}" if said else "its heavy-work queue cannot take the lane now"
 
 
@@ -6779,9 +6794,9 @@ def main(plan):
             environment["QUEUEKEEPER_LANE_PROGRESS_RUN"] = os.urandom(16).hex()
             wait.unlink(missing_ok=True)
         # Where `qk run --if-free` or `qk admit --if-free` writes why its admission declined (cli.admitted_here),
-        # which the decline below says instead of naming only the queue.
-        declined = checkout / DECLINED_NOTE if plan.get("decline") else None
-        if declined is not None:
+        # which the decline below says instead of naming only the queue. A provision lane always has it written.
+        declined = checkout / DECLINED_NOTE
+        if plan.get("decline"):
             environment[DECLINED] = str(declined)
             if plan.get("admissionOffer"): environment[ADMISSION_OFFER] = plan["admissionOffer"]
             if offer_deadline is not None: environment[ADMISSION_OFFER_DEADLINE] = str(offer_deadline)
@@ -6798,9 +6813,9 @@ def main(plan):
             _start.enter(begun=True)
             # Neither an earlier dispatch nor provision can establish this step's admission.
             if wait is not None: wait.unlink(missing_ok=True)
-            if declined is not None: declined.unlink(missing_ok=True)
-            begun, began = True, time.monotonic()
-            work_environment = environment
+            declined.unlink(missing_ok=True)
+            begun, began, step_started = True, time.monotonic(), time.time()
+            work_environment = {**environment, DECLINED: str(declined)} if stage == "provision" else environment
             if stage == "work" and "cleanupSeconds" in (plan.get("lease") or {}):
                 work_environment = {**environment, "QUEUEKEEPER_DEVICE_WINDOW": environment["QUEUEKEEPER_DEVICE_LEASE"]}
             if stage == "work" and plan.get("checkLaneLabels"):
@@ -6837,9 +6852,17 @@ def main(plan):
             dispatch = (control or _journal).directory.name
             if dispatch_withdrawal(dispatch) is not None:
                 result["withdrawn"] = dispatch
+        # A provision lane that no admission took, however long it could wait, is a busy Mac's. One whose command ran and
+        # exited 75 itself is not, and goes back as it ended (vocaro/queuekeeper#711).
+        provisioning = result.get("stage") == "provision" and result["exitStatus"] == plan["busy"]
+        ran = provisioning and command_exited(checkout / ".build/queuekeeper/provision/source.json", plan["busy"],
+                                              step_started, declined)
+        waited = provisioning and not ran and not plan.get("decline") and not result["stopped"]
+        if waited and _journal is not None and dispatch_withdrawal(_journal.directory.name) is not None:
+            result.update(withdrawn=_journal.directory.name, withdrawnWhile="while its provision lane waited")
         # `qk run --if-free` declined the lane, or its provision lane, before running it, and wrote no receipt.
-        if plan.get("decline") and result.get("stage") in ("provision", "work") and result["exitStatus"] == plan["busy"] \
-                and not fresh and "withdrawn" not in result:
+        if (waited or plan.get("decline") and not ran) and result.get("stage") in ("provision", "work") \
+                and result["exitStatus"] == plan["busy"] and not fresh and "withdrawn" not in result:
             if offer := plan.get("admissionOffer"):
                 if reason := declined_offer(declined, offer):
                     result.update(refused=f"its heavy-work queue cannot take the lane now: {reason}",

@@ -3548,10 +3548,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
               f"{local.get('macOS')} ({local.get('build')}): the result qualifies that Mac's platform",
               file=sys.stderr, flush=True)
     if result.get("stage") == "provision" and status and not result["stopped"]:
-        # A lane that got no admission says nothing of that Mac's tools.
-        if status == BUSY:
-            raise Busy(f"{called(host)} is busy: the provision lane got no admission there, so {name} did not run; its log is "
-                       f"{own / 'run.log'}")
+        # One that got no admission was refused as busy above (offload_host.command_exited), so its command ran.
         raise Misconfigured(f"{host} {UNPROVISIONED}: the provision lane exited {status} in "
                             f"{result.get('checkout')}, so {name} did not run there; its log is {own / 'run.log'}",
                             f"give {host} what provisioning needs, which that log names, such as a tool "

@@ -136,6 +136,22 @@ class RemoteWithdrawalTests(RemoteCase):
             self.assertIn("not run: fake is paused (going away", log.read_text())
             self.assertNotIn("work ran", log.read_text())
 
+    def test_a_dispatch_whose_provision_lane_waits_is_paused_or_withdrawn_not_called_busy(self):
+        provision = {"command": [sys.executable, "-c", "pass"]}
+        for ends in ("pause", "withdraw"):
+            with self.subTest(ends=ends), self.busy_mac(), \
+                    self.dispatched_admit(sys.executable, "-c", "print('work ran')",
+                                          provision=provision) as (dispatcher, journal, log):
+                self.wait_for(self.waiting_there, "the provision lane never waited there")
+                if ends == "pause": farm.pause("fake", "going away")
+                else: self.assertEqual(self.qk("admissions", "withdraw", journal)[0], 0)
+                self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+                self.assertIn("not run: fake is paused (going away" if ends == "pause" else
+                              "withdrawn on fake while its provision lane waited; nothing ran", log.read_text())
+                self.assertNotIn("did not take it", log.read_text())
+                self.assertNotIn("work ran", log.read_text())
+            farm.resume("fake")
+
     def test_a_mac_paused_while_the_commits_are_sent_has_the_work_taken_back(self):
         send = remote.send
         def paused_meanwhile(*arguments, **options):

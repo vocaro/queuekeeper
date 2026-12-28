@@ -5612,6 +5612,9 @@ port answers within 3 seconds, and `ssh HOST true` finishes within 30.
 - **Misconfigured** stops the lane for the owner, with exit 78 and the fix: a refused login or
   changed host key, a failing login shell, a different Xcode build, every checkout left changed, a
   failing `provision` lane. In the merge queue that is a run with no verdict.
+- **Busy** is neither. A `provision` lane that got no admission there means only that: `qk remote run` and
+  `qk remote admit` exit 75, having run nothing, and say what held the Mac. Try again later. A `provision` lane whose own
+  command exits 75 has failed, as with any other status.
 - **Lost after sending**: the run is unmeasured rather than run again here, since it may still be
   running there.
 
