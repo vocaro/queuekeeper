@@ -293,6 +293,17 @@ class UnittestRunnerTests(unittest.TestCase):
         self.assertIn(f"== test_hung: timed out after {limit}s (0 tests", output)
         self.assertIn("== test_quick: OK (1 tests", output)
         self.assertIn(f"UNMEASURED: test_hung (timed out after {limit}s)", output)
+        # After the summary, with no failure, no reasons and no kept output: only what did not finish, and the command
+        # that runs it alone (vocaro/queuekeeper#37). Checked on this run, since another would wait out the limit again.
+        after = self.after_summary(output)
+        self.assertRegex(after[0], r"^Not reached or not finished, 1 of 2 tests in 1 modules \(timed out\); "
+                                   r"the whole list is in .*/unreached\.txt:$")
+        self.assertEqual(after[1:], ["    test_hung: all 1 tests",
+                                     f"Run only these: python3 {os.path.relpath(ENG, root.resolve())} unittest -s {root} test_hung"])
+        listing = Path(after[0].split("the whole list is in ", 1)[1][:-1])
+        self.assertTrue(listing.is_relative_to((root / parallel.UNREACHED_RUNS).resolve()), listing)
+        self.assertIn("    test_hung.H.test_hung", listing.read_text())
+        self.assertFalse((root / parallel.FAILED_RUNS).exists())
         status, output = failed
         self.assertEqual(status, 1, output)
         self.assertRegex(output, r"FAILED: test_fail .*; UNMEASURED: test_hung")
@@ -390,22 +401,6 @@ class UnittestRunnerTests(unittest.TestCase):
         self.assertEqual(self.after_summary(output), [])
         # No failure record and no list of tests not reached; only the progress folder every run keeps (#22).
         self.assertEqual([path.name for path in (root / ".build/queuekeeper").iterdir()], ["runs"])
-
-    def test_a_process_that_timed_out_is_named_after_the_summary_with_the_command_that_runs_it_alone(self):
-        # No failure, so no reasons and no kept output: only what did not finish (vocaro/queuekeeper#37).
-        root = self.suite(module("test_hung", "class H(unittest.TestCase):\n    def test_hung(self): time.sleep(600)\n"),
-                          module("test_quick", "class Q(unittest.TestCase):\n    def test_quick(self): pass\n"))
-        status, output = self.run_suite(root, "--timeout", "1")
-        self.assertEqual(status, lane_results.UNMEASURED, output)
-        after = self.after_summary(output)
-        self.assertRegex(after[0], r"^Not reached or not finished, 1 of 2 tests in 1 modules \(timed out\); "
-                                   r"the whole list is in .*/unreached\.txt:$")
-        self.assertEqual(after[1:], ["    test_hung: all 1 tests",
-                                     f"Run only these: python3 {os.path.relpath(ENG, root.resolve())} unittest -s {root} test_hung"])
-        listing = Path(after[0].split("the whole list is in ", 1)[1][:-1])
-        self.assertTrue(listing.is_relative_to((root / parallel.UNREACHED_RUNS).resolve()), listing)
-        self.assertIn("    test_hung.H.test_hung", listing.read_text())
-        self.assertFalse((root / parallel.FAILED_RUNS).exists())
 
     def stopped_run(self, root, *arguments, also_the_process=False):
         """qk unittest on root, with its results in root/results as a lane's are, stopped by SIGTERM once the test that
