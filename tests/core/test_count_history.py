@@ -140,7 +140,7 @@ class CountHistoryTests(unittest.TestCase):
                 why, _ = self.run_parted(head, devices)
                 self.assertIn(what, why)
                 self.assertIn("add the trailer `Tests-Removed: gate`", why)
-                self.assertTrue(merge_queue.COUNT_SHORT.search(why), why)
+                self.assertEqual(merge_queue.short_counts(f"queuekeeper: {why}"), [why])
         # A lower total is told once, of the lane.
         self.assertIn("gate executed 139 tests, 1 fewer than the 140", self.run_parted(head, {"phone": 99, "pad": 40})[0])
         # A new device beside them is no loss.
@@ -253,7 +253,7 @@ class CountHistoryTests(unittest.TestCase):
         self.assertIn(f"add the trailer `Tests-Removed: gate` to a commit after {base[:12]}", why)
         # The merge queue reads the fall as a gate that ran too few (Worker.weigh_passed).
         from queuekeeper import merge_queue
-        self.assertTrue(merge_queue.COUNT_SHORT.search(why))
+        self.assertEqual(merge_queue.short_counts(f"queuekeeper: {why}"), [why])
         # The negative control: a test that skips on worker and runs here, or skips here and runs there, is no fall.
         self.assertEqual(self.run_at(head, 3201, mac="workstation"), (None, []))
         self.assertEqual(self.run_at(head, 3199, mac="workstation", skipped=2), (None, []))
@@ -264,6 +264,7 @@ class CountHistoryTests(unittest.TestCase):
         self.assertIsNone(why)
         self.assertIn("held to worker's", said[0])
         self.assertIn("which a commit since says with Tests-Removed: gate", said[0])
+        self.assertEqual(merge_queue.short_counts(f"queuekeeper: {said[0]}"), [])  # vocaro/queuekeeper#727
 
     def test_a_macs_own_pass_is_its_baseline_however_old_or_short_beside_another_macs(self):
         own = self.commit()
@@ -344,6 +345,7 @@ class CountHistoryTests(unittest.TestCase):
         why, said = self.run_at(head, 29, skipped=2)
         self.assertIsNone(why)
         self.assertIn("which main's own count explains", said[0])
+        self.assertEqual(merge_queue.short_counts(f"queuekeeper: {said[0]}"), [])  # vocaro/queuekeeper#727
         self.assertIn("2 fewer than the 30", self.run_at(head, 28, skipped=2)[0])
         # The Mac with the newest pass has no later one to explain it.
         self.assertIn("1 fewer than the 30", self.run_at(head, 29, mac="mac-b", skipped=2)[0])
@@ -697,6 +699,7 @@ class DeclaredFallTests(unittest.TestCase):
         self.assertIn("gate executed 3095 tests, 18 fewer than the 3113", said[0])
         self.assertIn("which the lanes within it explain, each with a commit since that says Tests-Removed: "
                       "debug (10 fewer), optimized (10 fewer), ios (10 fewer)", said[0])
+        self.assertEqual(merge_queue.short_counts(f"queuekeeper: {said[0]}"), [])  # vocaro/queuekeeper#727
         # The gate's own fall is told on, to a lane around it, as one fall and not its lanes' again.
         self.assertEqual(falls, [count_history.fall("gate", None, 18, first)])
         # As much as they lost together is explained, and nothing fell at all with no lane named.
@@ -713,7 +716,7 @@ class DeclaredFallTests(unittest.TestCase):
         self.assertIn("The lanes within it explain 20 of these, each with a commit since that says Tests-Removed: "
                       "debug (10 fewer), ios (10 fewer), which leaves 5 unexplained", why)
         self.assertIn(f"add the trailer `Tests-Removed: gate` to a commit after {first[:12]}", why)
-        self.assertTrue(merge_queue.COUNT_SHORT.search(why), why)
+        self.assertEqual(merge_queue.short_counts(f"queuekeeper: {why}"), [why])
         self.assertEqual((said, falls), ([], []))
         # With no lane declared the message is the one it was.
         self.assertNotIn("unexplained", self.run_gate(head, 3088, [])[0])

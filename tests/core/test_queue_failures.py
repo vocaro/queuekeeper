@@ -14,7 +14,10 @@ from queuekeeper import merge_queue as mq
 
 COMMAND = ["qk", "unittest", "-s", "tests"]
 ONE, TWO = "test_a.A.test_one", "test_a.A.test_two"
-SHORT = "gate executed 2 tests, 1 fewer than the 3 its last passing whole run on Fixture-Mac executed at 0123456789ab"
+# As qk run prints a fall that nothing explains (count_history.fallen).
+SHORT = ("queuekeeper: gate executed 2 tests, 1 fewer than the 3 its last passing whole run on Fixture-Mac executed at "
+         "0123456789ab (run.log). If tests were removed on purpose, add the trailer `Tests-Removed: gate` to a commit "
+         "after 0123456789ab; otherwise find what stopped running")
 
 
 def failed_log(*tests, stopped=False):

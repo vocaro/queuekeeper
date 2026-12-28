@@ -375,21 +375,18 @@ UNITTEST_SUMMARY = re.compile(r"^queuekeeper unittest: \d+ tests \(\d+ skipped\)
                               r"[\d.]+s: (.*)$", re.M)
 # What qk unittest prints when it refuses a suite before running anything (parallel.refusals).
 REFUSAL = re.compile(r"^queuekeeper unittest: .*; nothing ran$", re.M)
-# Why qk run failed a lane whose tests all passed, as it ran too few of them: fewer than the lane's last passing whole
-# run on main on the same Mac, or on any Mac where it has none (count_history.dropped), or than its minimumTests
-# (lane_results.require_tests).
-COUNT_SHORT = re.compile(r"\S+ executed \d+ tests, \d+ fewer than the \d+ its last passing whole run[^\n]*"
-                         r"|Expected (?:at least|exactly) \d+ executed tests; observed[^\n]*")
-# The same, when main took commits since that run, one of which may have removed the tests the gate lacks
-# (count_history.MAIN_MOVED, vocaro/queuekeeper#446): the queue blames no entry for it.
-COUNT_SHORT_MAIN_MOVED = re.compile(COUNT_SHORT.pattern.split("|")[0] + r"[^\n]*\. Since that run "
-                                    + re.escape(count_history.MAIN_MOVED) + r" \d+ commits?[^\n]*")
-# A line by which qk run, or a dispatch, fails a lane for its count, as a send-back quotes it (short_counts): not the line
-# for a fall that a trailer, main or a lane within it explains, which offers no remedy and fails nothing.
+# A line by which qk run, or a dispatch, fails a lane whose tests all passed, as it ran too few of them: fewer than the
+# lane's last passing whole run on main on the same Mac, or on any Mac where it has none (count_history.dropped), or than
+# its minimumTests (lane_results.require_tests). It is not the line for a fall that a trailer, main or a lane within it
+# explains, which starts with the same words, offers no remedy and fails nothing (vocaro/queuekeeper#727).
 COUNT_REFUSED = re.compile(r"^(?:queuekeeper|remote|  why): (?:\S+: )?"
                            r"(\S+(?: on [^\n]+?)? executed \d+ tests, \d+ fewer than the [^\n]*"
                            r"\. If tests were removed on purpose, [^\n]*"
                            r"|Expected (?:at least|exactly) \d+ executed tests; observed[^\n]*)", re.M)
+# Such a line when main took commits since that run, one of which may have removed the tests the gate lacks
+# (count_history.MAIN_MOVED, vocaro/queuekeeper#446): the queue blames no entry for it.
+COUNT_SHORT_MAIN_MOVED = re.compile(r"\S+ executed \d+ tests, \d+ fewer than the \d+ its last passing whole run[^\n]*"
+                                    r"\. Since that run " + re.escape(count_history.MAIN_MOVED) + r" \d+ commits?[^\n]*")
 # Where a count line names the run it is held to: the short id after "executed at" or "'s at".
 COUNT_BASELINE = re.compile(r"(?:executed at|'s at) ([0-9a-f]{7,40})\b")
 # A test's definition in any language a lane may test, as a diff line adds or removes it: Python's def test, Swift's
@@ -8946,10 +8943,11 @@ class Worker:
         test definitions from the suite than they add (NAMED), as no rerun would change the count; with none or
         several, the queue holds at once for a session, naming the count. Any other failure after tests that all
         passed is no verdict on them, as a step after the tests, such as the dispatch's teardown, is no entry's
-        (VOIDED), and runs again within queue.noVerdictRuns. Returns that Evidence."""
-        short = COUNT_SHORT.findall(said)
+        (VOIDED), and runs again within queue.noVerdictRuns. So does one whose log only says that a fall in tests is
+        explained, which refuses nothing (vocaro/queuekeeper#727). Returns that Evidence."""
+        short = short_counts(said)
         error = None if short else self.receipt_error()
-        line = short[-1].strip() if short else None
+        line = short[-1] if short else None
         removing = self.removers(applied, lane, config) if short else {}
         found, identifier, words = failure_evidence.passed_gate(
             lane, line, removing, len(applied), shortened(error) if error else None)
