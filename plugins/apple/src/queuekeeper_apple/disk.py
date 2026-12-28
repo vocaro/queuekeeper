@@ -367,8 +367,8 @@ def runtimes_there(second):
 def across(host, item, build):
     """A runtime candidate as another Mac's copy of it leaves it. The Macs keep the same runtimes
     (historical issue 123): `qk remote setup --runtimes` deletes a runtime only one Mac lists from that Mac
-    when no simulator on its identifier uses it there, and copies it to another Mac otherwise. So a build
-    removed here while another Mac's copy counts as used would only be copied back."""
+    when no simulator on its identifier uses it there, and downloads it on the Mac that lacks it otherwise. So a
+    build removed here while another Mac's copy counts as used would only be downloaded again."""
     macs = host.offload_hosts or tuple(filter(None, [host.offload_host]))
     if not macs or item.status != CANDIDATE: return item
     def kept(why): return Item(item.category, item.path, KEPT, f"{item.reason}; but {why}", item.size, None, item.idle)
@@ -379,17 +379,17 @@ def across(host, item, build):
         second = farm.named(mac)
         if "error" in there:
             return kept(f"{second}'s runtimes could not be read ({there['error']}), so whether `qk remote setup "
-                        "--runtimes` would copy it back is unknown")
+                        "--runtimes` would download it again is unknown")
         copies = [image for image in there["images"] if isinstance(image, dict) and image.get("build") == build]
         if not copies:
             item.reason += f"; {second} holds no copy, so removing it here also leaves the Macs alike"
         elif any(image.get("users") is None for image in copies):
             return kept(f"{second} holds a copy whose simulators could not be listed, so whether `qk remote setup "
-                        "--runtimes` would copy it back is unknown")
+                        "--runtimes` would download it again is unknown")
         elif any(image["users"] for image in copies):
             users = max(len(image["users"]) for image in copies)
             return kept(f"{second} holds a copy, which the {users} simulators on its identifier there count as used, so "
-                        f"`qk remote setup --runtimes` would copy it back here; it can go once {second}'s copy can")
+                        f"`qk remote setup --runtimes` would download it here again; it can go once {second}'s copy can")
         else:
             item.reason += (f"; {second} holds a copy no simulator uses there, which `qk remote setup --runtimes` then "
                             "deletes, leaving the Macs alike")

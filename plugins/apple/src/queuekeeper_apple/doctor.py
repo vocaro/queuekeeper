@@ -78,21 +78,26 @@ def compare_toolchains(report, developer):
         differences = simulator_runtimes.runtime_differences(here["runtimes"], there["runtimes"], host)
         report["runtimesDiffer"] = True
         report["errors"].append(f"the simulator runtimes of the Xcode at {developer} differ: {'; '.join(differences)}; "
-                                "`qk doctor` evens them out itself, deleting a runtime that no simulator but Xcode's "
-                                "defaults uses and copying any other to the Mac that lacks it, and it could not here: "
-                                f"see its `runtimes:` lines, or run `{qk_said('remote setup --runtimes')}`")
+                                f"to fix it, run `{qk_said('remote setup --runtimes')}`, which downloads each missing "
+                                "runtime from Apple, several GB each; "
+                                "`qk doctor` itself only deletes a runtime that no simulator but Xcode's defaults uses")
 
 
 def fix_hosts(root, hosts):
-    """What `doctor` fixes of remote.compare_hosts' report itself (the owner's decision, 2026-11-03): runtimes that
-    differ, which it evens out (simulators.runtimes.match_runtimes) and then compares again; stale pool simulators on
+    """What `doctor` fixes of remote.compare_hosts' report itself (the owner's decision, 2026-11-03): runtimes only
+    one Mac has that nothing uses, which it deletes (simulators.runtimes.match_runtimes) before it compares again. One
+    that is missing it lists in runtimesMissing, with its size and the command that brings it, since a repair that
+    takes gigabytes is not a diagnosis' to start (the owner's decision, 2026-12-28, vocaro/queuekeeper#661); stale pool simulators on
     the Macs, which it shuts down (simulators.pool.reap_reports) and lists in reaped; and Xcode's default simulators
     on this Mac, which it deletes as `disk --delete` does, checking each again first, and lists in
     deletedDefaults. Its progress goes to standard error, so that standard output stays the report."""
     if hosts.pop("runtimesDiffer", False):
-        with contextlib.redirect_stdout(sys.stderr): simulator_runtimes.match_runtimes(hosts["host"], check=False)
+        missing = []
+        with contextlib.redirect_stdout(sys.stderr):
+            simulator_runtimes.match_runtimes(hosts["host"], check=False, missing=missing)
         hosts = remote.compare_hosts(hosts["host"])
         hosts.pop("runtimesDiffer", None)
+        if missing: hosts["runtimesMissing"] = missing
     # Another Mac only when it answered the comparison: one away is no error, and is not waited for.
     # A diagnostic stops no leftover process: it lists those reap would stop.
     reaped = simulator_pool.reap_reports(None, root, dry_run=False, here="remote" not in hosts, stop_leftovers=False)

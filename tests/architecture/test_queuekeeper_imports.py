@@ -232,11 +232,10 @@ assert plugins.kept_here(["xcrun", "simctl", "boot", "5B0E6C51-2D3A-4F7B-9C1E-0A
 assert plugins.COMMAND_OPTIONS == {} and plugins.OPERATIONS == {}
 assert not any(hasattr(remote, name) for name in ("match_runtimes", "runtime_plan", "download_command", "download_runtime"))
 # The runtime images' reads and changes are the Apple plugin's (queuekeeper_apple/simulators/runtime_host.py); the core
-# keeps only the transport that sends a plugin's host program and a file (ask, send_file, fetch_file).
+# keeps only the transport that sends a plugin's host program (ask).
 from queuekeeper import offload_host
-assert not any(hasattr(remote, name) for name in ("runtime_images", "send_runtime", "fetch_runtime"))
+assert not any(hasattr(remote, name) for name in ("runtime_images", "send_runtime", "fetch_runtime", "send_file", "fetch_file"))
 assert not any(hasattr(offload_host, name) for name in ("images", "delete_runtime", "receive", "stage", "image_file"))
-assert all(callable(getattr(remote, name)) for name in ("send_file", "fetch_file"))
 assert "--runtimes" not in cli.command_parser(True)[1]["remote"].format_help()
 with (
     patch.object(remote, "connection", return_value={}),

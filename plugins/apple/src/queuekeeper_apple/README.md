@@ -209,8 +209,8 @@ The Apple plugin adds two of its own:
 ## Keeping Macs alike
 
 Test results from two Macs are comparable only if the tools match. `qk doctor` compares the
-Xcode build and the installed simulator runtimes on every Mac. It evens out the runtimes by copying
-a runtime image to the Mac that lacks it, or deleting one that nothing uses. `qk disk`
+Xcode build and the installed simulator runtimes on every Mac. It deletes a runtime that only one Mac has and nothing uses, and names any other
+that a Mac lacks; `qk remote setup --runtimes` downloads those from Apple. `qk disk`
 lists stale DerivedData folders, SwiftPM caches, unused runtimes, superseded and beta device
 support folders and large caches of macOS tools, and deletes them on request.
 Neither deletes a runtime while any simulator on that Mac is running, since the deletion can crash

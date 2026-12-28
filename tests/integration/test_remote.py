@@ -2630,10 +2630,8 @@ class FarmMacDoctorTests(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertEqual(len(found["errors"]), 1, found)
             self.assertIn("only this Mac has iOS 27.2 (24C5028f)", found["errors"][0])
-            # Doctor evens them out itself (cli.fix_hosts, which host_isolation leaves out); the error remains
-            # only when that fails.
-            self.assertIn("`qk doctor` evens them out itself, deleting a runtime that no simulator but Xcode's "
-                          "defaults uses and copying any other to the Mac that lacks it", found["errors"][0])
+            self.assertRegex(found["errors"][0], "to fix it, run `.*remote setup --runtimes`, which downloads each "
+                             "missing runtime from Apple, several GB each")
             self.assertNotIn("runtimesDiffer", found)
 
     def test_a_legacy_remote_inventory_can_report_xcode_without_runtimes(self):
@@ -3296,10 +3294,8 @@ class LeftoverCensusTests(unittest.TestCase):
 # Two Macs' simulator runtimes on one file system, for qk remote setup --runtimes. FAKE_MAC names
 # the Mac a command runs on, and FAKE_RUNTIMES/MAC holds its runtime images as simctl's storage
 # holds cryptexes: NAME.asset/AssetData/Restore/BUILD.dmg, a file whose first line is the runtime
-# it holds and whose size is its image's, with its lastUsedAt when it names one. An image whose record
-# says unreadable is listed with another size, so no file is its image. MAC/matches.json is what
-# `simctl runtime match list -j` prints there. FAKE_RUNTIMES/catalog holds what xcodebuild downloads, and
-# FAKE_ADD_FAIL makes simctl refuse every image it is given. Nothing reaches the real runtimes.
+# it holds and whose size is its image's, with its lastUsedAt when it names one. MAC/matches.json is what
+# `simctl runtime match list -j` prints there. FAKE_RUNTIMES/catalog holds what xcodebuild downloads. Nothing reaches the real runtimes.
 # These queries only read fixture text. Answer them without starting Python for each inventory of each Mac;
 # mutations below still change the actual fake images and publish their inventories afterward.
 RUNTIME_QUERIES = """#!/bin/sh
@@ -3354,21 +3350,12 @@ elif arguments[:3] == ["simctl", "runtime", "delete"]:
     log("deletes.log")
     try: delete_image(store, arguments[3])
     except LookupError: sys.exit(1)
-elif arguments[:3] == ["simctl", "runtime", "add"]:
-    log("adds.log")
-    if os.environ.get("FAKE_ADD_FAIL"):
-        print("simctl: the image could not be verified", file=sys.stderr)
-        sys.exit(1)
-    image = pathlib.Path(arguments[3])
-    with image.open("rb") as file: install(image, json.loads(file.readline()))
-    if "--move" in arguments: image.unlink()
 else:
     sys.exit(1)
 """
 
 
-# ssh to another Mac, which is another Mac. FAKE_CUT drops the connection once that many bytes
-# have gone either way.
+# ssh to another Mac, which is another Mac.
 RUNTIME_SSH = """#!/bin/sh
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -3379,20 +3366,12 @@ while [ $# -gt 0 ]; do
 done
 shift
 cd "$FAKE_HOME" || exit 255
-if [ -n "$FAKE_CUT" ]; then
-    head -c "$FAKE_CUT" | FAKE_MAC=there HOME="$FAKE_HOME" SHELL="$FAKE_SHELL" /bin/sh -c "$*" | head -c "$FAKE_CUT"
-    exit
-fi
 FAKE_MAC=there HOME="$FAKE_HOME" SHELL="$FAKE_SHELL" exec /bin/sh -c "$*"
 """
 
 
-# A runtime image's bytes in these tests, and where a copy drops the connection: past every answer,
-# short of an image.
-IMAGE = 1 << 20
-
-
-CUT = 300000
+# A runtime image's bytes in these tests.
+IMAGE = 1 << 12
 
 
 # What each Mac held on 2026-10-26: this Mac four runtimes another Mac lacked, and another Mac
@@ -3414,6 +3393,7 @@ class DoctorFixTests(unittest.TestCase):
     """cli.fix_hosts, the real one host_isolation keeps as FIX_HOSTS, over fakes of what it calls."""
     REPORT = {"stopped": [{"name": "Example iPhone 1", "udid": "U", "pid": 7, "reason": "stale"}], "failed": [],
               "skipped": [], "eligible": [], "kept": [], "problem": None}
+    missing = ()
 
     def fix(self, first, again=None, update=None, root=Path("/project"), missing=None):
         calls = []
@@ -3422,27 +3402,34 @@ class DoctorFixTests(unittest.TestCase):
             dict(update or {"state": "current", "path": "kit"}), missing)
         with patch.object(remote, "compare_hosts", return_value=again) as compare, \
                 patch.object(remote, "update_there", side_effect=updating), \
-                patch.object(simulator_runtimes, "match_runtimes", side_effect=lambda host, check: calls.append((host, check)) or
-                             print("runtimes: progress")) as match, \
+                patch.object(simulator_runtimes, "match_runtimes", side_effect=lambda host, check, missing: calls.append((host, check)) or
+                             missing.extend(self.missing) or print("runtimes: progress")) as match, \
                 patch.object(apple_doctor.simulator_pool, "reap_reports", return_value=[("this Mac", self.REPORT)]) as reap, \
                 patch.object(apple_doctor, "delete_defaults", return_value=["removed: U iPhone 17"]), \
                 contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(StringIO()) as error:
             fixed = host_isolation.FIX_HOSTS(root, first)
         return fixed, calls, compare, reap, output.getvalue(), error.getvalue()
 
-    def test_differing_runtimes_are_evened_out_and_compared_again(self):
+    def test_differing_runtimes_are_compared_again_once_the_unused_are_deleted(self):
         first = {"host": "fake", "remote": {}, "errors": ["the simulator runtimes differ"], "runtimesDiffer": True}
         fixed, calls, compare, reap, output, error = self.fix(first, {"host": "fake", "remote": {}, "errors": []})
         self.assertEqual(calls, [("fake", False)])
         self.assertEqual(compare.call_count, 1)
         self.assertEqual(fixed["errors"], [])
         self.assertNotIn("runtimesDiffer", fixed)
+        self.assertNotIn("runtimesMissing", fixed)
         # Its progress is on standard error, so standard output stays doctor's JSON.
         self.assertEqual((output, error), ("", "runtimes: progress\n"))
         reap.assert_called_once_with(None, Path("/project"), dry_run=False, here=False, stop_leftovers=False)
         self.assertEqual(len(fixed["reaped"]), 1)
         self.assertIn("on this Mac, stopped Example iPhone 1 (U), PID 7: stale", fixed["reaped"][0])
         self.assertEqual(fixed["deletedDefaults"], ["removed: U iPhone 17"])
+
+    def test_a_missing_runtime_is_listed_and_its_error_stays(self):
+        self.missing = ["iOS 27.2 (C), 7.8 GiB, is missing on this Mac"]
+        differ = lambda: {"host": "fake", "remote": {}, "errors": ["the simulator runtimes differ"], "runtimesDiffer": True}
+        fixed = self.fix(differ(), differ())[0]
+        self.assertEqual((fixed["errors"], fixed["runtimesMissing"]), (["the simulator runtimes differ"], self.missing))
 
     def test_matching_runtimes_change_nothing_and_an_unreached_farm_mac_is_not_reaped(self):
         first = {"host": "fake", "errors": [], "unchecked": ["fake, which cannot be reached"]}
@@ -3551,11 +3538,10 @@ class RemoteRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         base = Path(self.temp.name).resolve()
-        # Another Mac's home and this Mac's, each with the staging folder a copy to it uses.
+        # Another Mac's home and this Mac's.
         self.home, self.local = base / "second-mac-home", base / "home"
         self.home.mkdir()
         self.local.mkdir()
-        self.staging = {"here": self.local / simulator_runtimes.LOCAL_RUNTIME_STAGING, "there": self.home / simulator_runtimes.RUNTIME_STAGING}
         tools = base / "bin"
         tools.mkdir()
         for name, text in [("ssh", RUNTIME_SSH), ("login-shell", FAKE_SHELL),
@@ -3583,7 +3569,7 @@ class RemoteRuntimeTests(unittest.TestCase):
             "FAKE_RUNTIME_XCRUN": str(tools / "runtime-xcrun")})
         self.environment.start()
         farm_fixture.use(self, "fake")
-        for name in ("DEVELOPER_DIR", "FAKE_CUT", "FAKE_ADD_FAIL"): os.environ.pop(name, None)
+        for name in ("DEVELOPER_DIR",): os.environ.pop(name, None)
         # The real volumes' free space decides nothing here; the space test sets its own margin.
         self.patches = [patch.object(remote, "developer_directory", return_value=str(self.developer)),
                         patch.object(simulator_runtimes, "RUNTIME_MARGIN", 0)]
@@ -3618,10 +3604,14 @@ class RemoteRuntimeTests(unittest.TestCase):
         path = self.runtimes / mac / name
         return path.read_text().splitlines() if path.exists() else []
 
-    def staged(self, mac):
-        """What a copy left in the Mac's staging folder, but the lock."""
-        folder = self.staging[mac]
-        return sorted(path.name for path in folder.iterdir() if path.name != ".lock") if folder.exists() else []
+    def offer(self, runtimes):
+        """What Apple offers for download."""
+        self.give("catalog", runtimes)
+
+    def empty(self):
+        for mac in ("here", "there"):
+            shutil.rmtree(self.runtimes / mac)
+            (self.runtimes / mac).mkdir()
 
     def qk(self, *arguments):
         with contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(StringIO()) as error:
@@ -3639,61 +3629,56 @@ class RemoteRuntimeTests(unittest.TestCase):
         status, output, error = self.qk()
         self.assertEqual(status, 0, output + error)
         self.assertEqual(output.strip(), self.same(["iOS 27.0 (24A434)", "iOS 27.0 (24A5423a)"]))
-        self.assertEqual(self.logged("here", "adds.log") + self.logged("there", "adds.log"), [])
-        # What an earlier copy left staged, as a reboot leaves it, the next run removes on the Macs.
-        for mac in ("here", "there"): (self.staging[mac] / "24A5423a.dmg.partial").write_bytes(b"part")
-        status, output, error = self.qk()
-        self.assertEqual(status, 0, output + error)
-        for side in ("this Mac", "fake"):
-            self.assertIn(f"runtimes: removed 24A5423a.dmg.partial, which an earlier copy left staged on {side}", output)
-        self.assertEqual((self.staged("here"), self.staged("there")), ([], []))
+        self.assertEqual(self.logged("here", "downloads.log") + self.logged("there", "downloads.log"), [])
 
-    def test_a_runtime_only_here_is_copied_there_and_added(self):
-        self.give("here", [("iOS 27.0", "24A434"), ("iOS 27.1", "24A94401")])
-        self.give("there", [("iOS 27.0", "24A434")])
-        status, output, error = self.qk()
-        self.assertEqual(status, 0, output + error)
-        for line in ["runtimes: iOS 27.1 (24A94401), 0.0 GiB: copying from this Mac to fake",
-                     "runtimes: iOS 27.1 (24A94401): 0.0 GiB of 0.0 GiB copied",
-                     "runtimes: iOS 27.1 (24A94401): added on fake",
-                     self.same(["iOS 27.0 (24A434)", "iOS 27.1 (24A94401)"])]:
-            self.assertIn(line, output)
-        self.assertTrue(output.strip().endswith(self.same(["iOS 27.0 (24A434)", "iOS 27.1 (24A94401)"])), output)
-        # Added from another Mac's staging folder with --move, which leaves no second copy there.
-        self.assertEqual(self.logged("there", "adds.log"),
-                         [f"simctl runtime add {self.staging['there'] / '24A94401.dmg'} --move"])
-        self.assertEqual(self.staged("there"), [])
-        self.assertEqual(self.held("there"), self.held("here"))
-
-    def test_a_runtime_only_there_is_copied_here_and_added(self):
-        self.give("here", [("iOS 27.0", "24A434")])
-        self.give("there", THERE_RUNTIMES)
-        status, output, error = self.qk()
-        self.assertEqual(status, 0, output + error)
-        self.assertIn("runtimes: iOS 27.0 (24A5423a), 0.0 GiB: copying from fake to this Mac", output)
-        self.assertIn("runtimes: iOS 27.0 (24A5423a): added on this Mac", output)
-        self.assertEqual(self.logged("here", "adds.log"),
-                         [f"simctl runtime add {self.staging['here'] / '24A5423a.dmg'} --move"])
-        self.assertEqual(self.staged("here"), [])
-        self.assertEqual(self.held("here"), ["iOS 27.0 (24A434)", "iOS 27.0 (24A5423a)"])
+    def test_a_runtime_only_one_mac_has_is_downloaded_on_the_other(self):
+        self.offer([("iOS 27.1", "24A94401"), ("iOS 27.0", "24A5423a")])
+        for source, target, name in [("here", "there", "fake"), ("there", "here", "this Mac")]:
+            with self.subTest(target):
+                self.empty()
+                self.give(source, [("iOS 27.0", "24A434"), ("iOS 27.1", "24A94401")])
+                self.give(target, [("iOS 27.0", "24A434")])
+                status, output, error = self.qk()
+                self.assertEqual(status, 0, output + error)
+                command = "xcodebuild -downloadPlatform iOS -buildVersion 24A94401 -architectureVariant arm64"
+                self.assertIn(f"runtimes: iOS 27.1 (24A94401), 0.0 GiB: downloading on {name} with `{command}`", output)
+                self.assertIn(f"runtimes: {name}: Downloading iOS Simulator: 100%", output)
+                self.assertIn(f"runtimes: iOS 27.1 (24A94401): downloaded on {name}", output)
+                self.assertTrue(output.strip().endswith(self.same(["iOS 27.0 (24A434)", "iOS 27.1 (24A94401)"])), output)
+                self.assertEqual((self.logged(target, "downloads.log"), self.logged(source, "downloads.log")),
+                                 ([command], []))
+                self.assertEqual(self.held(target), self.held(source))
 
     def test_both_directions_at_once_give_both_macs_the_union_and_delete_nothing(self):
         self.give("here", HERE_RUNTIMES)
         self.give("there", THERE_RUNTIMES)
+        self.offer({*HERE_RUNTIMES, *THERE_RUNTIMES})
         status, output, error = self.qk()
         self.assertEqual(status, 0, output + error)
-        self.assertEqual(output.count("added on fake"), 4, output)
-        self.assertEqual(output.count("added on this Mac"), 1, output)
+        self.assertEqual(output.count("downloaded on fake"), 4, output)
+        self.assertEqual(output.count("downloaded on this Mac"), 1, output)
         self.assertTrue(output.strip().endswith(self.same(EVERY_RUNTIME)), output)
         self.assertEqual((self.held("here"), self.held("there")), (EVERY_RUNTIME, EVERY_RUNTIME))
-        # Each copy is its source's image, byte for byte.
-        for mac, other, build in [("there", "here", "24B5110a"), ("here", "there", "24A5423a")]:
-            path = f"{build}.asset/AssetData/Restore/{build}.dmg"
-            self.assertEqual((self.runtimes / mac / path).read_bytes(), (self.runtimes / other / path).read_bytes())
-        self.assertEqual((self.staged("here"), self.staged("there")), ([], []))
         # Run again, there is nothing to do.
         status, output, error = self.qk()
         self.assertEqual((status, output.strip()), (0, self.same(EVERY_RUNTIME)), output + error)
+
+    def test_doctors_run_downloads_nothing_and_names_each_missing_runtime_and_its_command(self):
+        """The owner's decision of 2026-12-28 (vocaro/queuekeeper#661). Only what nothing uses is still deleted."""
+        self.give("here", [("iOS 26.5", "23F73"), ("iOS 27.0", "24A434")])
+        self.give("there", THERE_RUNTIMES)
+        self.offer(THERE_RUNTIMES)
+        self.devices("here", {"iOS 27.0": ["Example iPhone 1"]})
+        missing = []
+        with contextlib.redirect_stdout(StringIO()) as output:
+            self.assertEqual(simulator_runtimes.match_runtimes("fake", check=False, missing=missing), 1)
+        self.assertEqual(len(missing), 1, output.getvalue())
+        self.assertRegex(missing[0], r"^iOS 27\.0 \(24A5423a\), 0\.0 GiB, is missing on this Mac; to bring it there, "
+                                     r"run `.*remote setup --runtimes`$")
+        self.assertIn(f"runtimes: {missing[0]}", output.getvalue())
+        self.assertEqual(self.logged("here", "downloads.log") + self.logged("there", "downloads.log"), [])
+        self.assertEqual(self.logged("here", "deletes.log"), ["simctl runtime delete 23F73"])
+        self.assertEqual(self.held("here"), ["iOS 27.0 (24A434)"])
 
     def devices(self, mac, runtimes, defaults=(), booted=()):
         """A Mac's simulators, as {runtime name: [device name]}; those named in defaults are Xcode's defaults,
@@ -3727,8 +3712,8 @@ class RemoteRuntimeTests(unittest.TestCase):
         self.assertIn("runtimes: iOS 26.5 (23F73): deleted from fake", output)
         self.assertTrue(output.strip().endswith(self.same(["iOS 27.0 (24A434)"])), output)
         self.assertEqual(self.logged("there", "deletes.log"), ["simctl runtime delete 23F73"])
-        # Nothing was copied either way, and this Mac kept what it had.
-        self.assertEqual(self.logged("here", "adds.log") + self.logged("there", "adds.log"), [])
+        # Nothing was downloaded either way, and this Mac kept what it had.
+        self.assertEqual(self.logged("here", "downloads.log") + self.logged("there", "downloads.log"), [])
         self.assertEqual((self.held("here"), self.held("there")), (["iOS 27.0 (24A434)"], ["iOS 27.0 (24A434)"]))
 
     def test_a_runtime_only_here_that_nothing_uses_is_deleted_here(self):
@@ -3741,8 +3726,9 @@ class RemoteRuntimeTests(unittest.TestCase):
         self.assertEqual(self.logged("here", "deletes.log"), ["simctl runtime delete 23F73"])
         self.assertEqual(self.held("here"), ["iOS 27.0 (24A434)"])
 
-    def test_a_runtime_a_simulator_uses_is_copied_and_never_deleted(self):
+    def test_a_runtime_a_simulator_uses_is_downloaded_and_never_deleted(self):
         # The negative controls: a pool member on it, or simulators that cannot be listed, keep it.
+        self.offer([("iOS 26.5", "23F73")])
         for case, listed in [("used", True), ("unlisted", False)]:
             with self.subTest(case):
                 for mac in ("here", "there"): shutil.rmtree(self.runtimes / mac)
@@ -3752,7 +3738,7 @@ class RemoteRuntimeTests(unittest.TestCase):
                 if listed: self.devices("there", {"iOS 26.5": ["Example iPhone 1", "iPhone 17"]}, defaults={"iPhone 17"})
                 status, output, error = self.qk()
                 self.assertEqual(status, 0, output + error)
-                self.assertIn("runtimes: iOS 26.5 (23F73): added on this Mac", output)
+                self.assertIn("runtimes: iOS 26.5 (23F73): downloaded on this Mac", output)
                 self.assertEqual(self.logged("there", "deletes.log"), [])
                 self.assertEqual(self.held("there"), ["iOS 26.5 (23F73)", "iOS 27.0 (24A434)"])
                 self.assertEqual(self.held("here"), self.held("there"))
@@ -3898,6 +3884,7 @@ class RemoteRuntimeTests(unittest.TestCase):
     def test_a_superseded_build_only_one_mac_lists_is_deleted_there_unless_the_toolkit_pins_it(self):
         # historical issue 190: another Mac's copy of a superseded build goes, as qk disk's does here, and
         # the pins this Mac's toolkit names reach another Mac in the request.
+        self.offer([self.OLD])
         for pinned in (False, True):
             with self.subTest(pinned=pinned):
                 for mac in ("here", "there"):
@@ -3912,7 +3899,7 @@ class RemoteRuntimeTests(unittest.TestCase):
                     status, output, error = self.qk()
                 self.assertEqual(status, 0, output + error)
                 if pinned:
-                    self.assertIn("runtimes: iOS 27.0 (24Z5423a): added on this Mac", output)
+                    self.assertIn("runtimes: iOS 27.0 (24Z5423a): downloaded on this Mac", output)
                     self.assertEqual(self.logged("there", "deletes.log"), [])
                     self.assertEqual(self.held("here"), ["iOS 27.0 (24Z434)", "iOS 27.0 (24Z5423a)"])
                 else:
@@ -3921,7 +3908,7 @@ class RemoteRuntimeTests(unittest.TestCase):
                     self.assertIn("runtimes: iOS 27.0 (24Z5423a): deleted from fake", output)
                     self.assertEqual(self.logged("there", "deletes.log"), ["simctl runtime delete 24Z5423a"])
                     self.assertEqual(self.held("there"), ["iOS 27.0 (24Z434)"])
-                    self.assertEqual(self.logged("here", "adds.log"), [])
+                    self.assertEqual(self.logged("here", "downloads.log"), [])
 
     def test_check_says_what_it_would_do_and_changes_nothing(self):
         self.give("here", HERE_RUNTIMES)
@@ -3929,66 +3916,18 @@ class RemoteRuntimeTests(unittest.TestCase):
         status, output, error = self.qk("--check")
         self.assertEqual(status, 1, output + error)
         for runtime in ["iOS 26.5 (23F73)", "iOS 27.1 (24A94401)", "iOS 27.2 (24B5110a)", "iOS 27.2 (24B91011)"]:
-            self.assertIn(f"runtimes: {runtime}, 0.0 GiB: would be copied from this Mac to fake, which has ", output)
-        self.assertIn("runtimes: iOS 27.0 (24A5423a), 0.0 GiB: would be copied from fake to this Mac, which has ", output)
-        self.assertIn("runtimes: 5 runtime(s) differ; `qk remote setup --runtimes` or `qk doctor` evens them out",
+            self.assertIn(f"runtimes: {runtime}, 0.0 GiB: would be downloaded on fake, which has ", output)
+        self.assertIn("runtimes: iOS 27.0 (24A5423a), 0.0 GiB: would be downloaded on this Mac, which has ", output)
+        self.assertIn("runtimes: 5 runtime(s) differ; `qk remote setup --runtimes` evens them out",
                       output)
-        self.assertNotIn("copying", output)
+        self.assertNotIn("downloading", output)
         self.assertEqual((self.held("here"), self.held("there")),
                          (sorted(f"{n} ({b})" for n, b in HERE_RUNTIMES), sorted(f"{n} ({b})" for n, b in THERE_RUNTIMES)))
-        self.assertEqual(self.logged("here", "adds.log") + self.logged("there", "adds.log"), [])
-        # Not even a staging folder or the lock is made.
-        self.assertFalse(self.staging["here"].exists())
-        self.assertFalse(self.staging["there"].exists())
+        self.assertEqual(self.logged("here", "downloads.log") + self.logged("there", "downloads.log"), [])
+        # Not even the lock is made.
+        self.assertFalse((self.local / simulator_runtimes.LOCK_FOLDER).exists())
 
-    def test_a_copy_that_fails_adds_nothing_and_leaves_nothing_staged(self):
-        self.give("here", [("iOS 27.0", "24A434"), ("iOS 27.1", "24A94401")])
-        self.give("there", THERE_RUNTIMES)
-        before = (self.held("here"), self.held("there"))
-        for failure, variables, lines in [
-                ("dropped", {"FAKE_CUT": str(CUT)},
-                 [f"runtimes: iOS 27.1 (24A94401): not added on fake: received {CUT} of its {IMAGE} bytes; nothing of it "
-                  "stays staged there",
-                  f"runtimes: iOS 27.0 (24A5423a): not added on this Mac: received {CUT} of its {IMAGE} bytes; nothing of "
-                  "it stays staged there"]),
-                ("refused", {"FAKE_ADD_FAIL": "1"},
-                 ["runtimes: iOS 27.1 (24A94401): not added on fake: simctl runtime add exited 1: simctl: the image "
-                  "could not be verified; nothing of it stays staged there",
-                  "runtimes: iOS 27.0 (24A5423a): not added on this Mac: simctl runtime add exited 1: simctl: the image "
-                  "could not be verified; nothing of it stays staged there"])]:
-            with self.subTest(failure), patch.dict(os.environ, variables):
-                status, output, error = self.qk()
-                self.assertEqual(status, 1, output + error)
-                for line in lines: self.assertIn(line, output)
-                self.assertIn(f"runtimes: the runtimes of {XCODE} at {self.developer} still differ: only this Mac has "
-                              "iOS 27.1 (24A94401); only fake has iOS 27.0 (24A5423a)", output)
-                self.assertEqual((self.held("here"), self.held("there")), before)
-                self.assertEqual((self.staged("here"), self.staged("there")), ([], []))
-        # Only the refused images reached simctl: a dropped copy was never added.
-        self.assertEqual(len(self.logged("here", "adds.log") + self.logged("there", "adds.log")), 2)
-
-    def test_a_stop_during_a_copy_adds_nothing_and_leaves_nothing_staged(self):
-        def stopping(runtime, size):
-            def report(done):
-                if done >= size // 2: raise processes.Interrupted(signal.SIGTERM, f"while copying {runtime}")
-            return report
-        # Small reads, so the stop comes halfway through the image.
-        with patch.object(remote, "SEND_CHUNK", 1 << 16), patch.object(runtime_host, "CHUNK", 1 << 16), \
-                patch.object(simulator_runtimes, "reporter", stopping):
-            for direction, here, there in [("to another Mac", [("iOS 27.1", "24A94401")], []),
-                                           ("from another Mac", [], [("iOS 27.0", "24A5423a")])]:
-                with self.subTest(direction):
-                    for mac, runtimes in [("here", here), ("there", there)]:
-                        shutil.rmtree(self.runtimes / mac)
-                        (self.runtimes / mac).mkdir()
-                        self.give(mac, runtimes)
-                    with self.assertRaises(processes.Interrupted):
-                        self.qk()
-                    self.assertEqual(self.held("here") + self.held("there"), [f"{n} ({b})" for n, b in here + there])
-                    self.assertEqual((self.staged("here"), self.staged("there")), ([], []))
-        self.assertEqual(self.logged("here", "adds.log") + self.logged("there", "adds.log"), [])
-
-    def test_a_copy_that_would_leave_too_little_free_space_is_refused_before_it_starts(self):
+    def test_a_download_that_would_leave_too_little_free_space_is_refused_before_it_starts(self):
         self.give("here", [("iOS 27.0", "24A434"), ("iOS 27.1", "24A94401")])
         self.give("there", THERE_RUNTIMES)
         with patch.object(simulator_runtimes, "RUNTIME_MARGIN", 1 << 62):
@@ -4001,33 +3940,19 @@ class RemoteRuntimeTests(unittest.TestCase):
             self.assertIn(f"runtimes: {runtime}, 0.0 GiB: refused on {mac}: ", output)
         self.assertIn("more would leave less than the 4294967296.0 GiB it must keep free; free space there, then run it "
                       "again", output)
-        self.assertNotIn("copying", output)
+        self.assertNotIn("downloading", output)
         self.assertIn("still differ", output)
-        self.assertEqual(self.logged("here", "adds.log") + self.logged("there", "adds.log"), [])
-        self.assertEqual((self.staged("here"), self.staged("there")), ([], []))
+        self.assertEqual(self.logged("here", "downloads.log") + self.logged("there", "downloads.log"), [])
 
-    def test_a_runtime_whose_image_cannot_be_read_is_downloaded_by_its_build(self):
-        self.image("here", "iOS 27.0", "24A5423a", unreadable=True)
-        status, output, error = self.qk("--check")
-        self.assertEqual(status, 1, output + error)
-        self.assertIn("runtimes: iOS 27.0 (24A5423a), 0.0 GiB: would be downloaded on fake, which has ", output)
-        self.assertIn("free, with `xcodebuild -downloadPlatform iOS -buildVersion 24A5423a -architectureVariant arm64`, "
-                      "since its image on this Mac cannot be copied: ", output)
-        self.assertIn(f"/24A5423a.asset/AssetData holds no single disk image of its {IMAGE + 1} bytes", output)
-        # Apple no longer offers the build: the download fails, and the runtime stays on this Mac only.
+    def test_a_runtime_apple_no_longer_offers_stays_on_one_mac_and_is_named(self):
+        self.give("here", [("iOS 27.0", "24A5423a")])
         status, output, error = self.qk()
         self.assertEqual(status, 1, output + error)
         self.assertIn("runtimes: fake: xcodebuild: error: no such runtime is offered", output)
-        self.assertIn("runtimes: iOS 27.0 (24A5423a): xcodebuild exited 70 on fake", output)
+        self.assertIn("runtimes: iOS 27.0 (24A5423a): xcodebuild exited 70 on fake. If Apple no longer offers this "
+                      "build, move what uses it on this Mac to a runtime both Macs have", output)
         self.assertIn("still differ: only this Mac has iOS 27.0 (24A5423a)", output)
-        # It is offered.
-        self.image("catalog", "iOS 27.0", "24A5423a")
-        status, output, error = self.qk()
-        self.assertEqual(status, 0, output + error)
-        self.assertIn("runtimes: iOS 27.0 (24A5423a): downloaded on fake", output)
-        self.assertEqual(self.held("there"), ["iOS 27.0 (24A5423a)"])
-        self.assertEqual(self.logged("there", "downloads.log"),
-                         ["xcodebuild -downloadPlatform iOS -buildVersion 24A5423a -architectureVariant arm64"] * 2)
+        self.assertEqual((self.held("here"), self.held("there")), (["iOS 27.0 (24A5423a)"], []))
 
     def test_another_xcode_another_run_or_other_setup_work_is_refused_before_anything_changes(self):
         self.give("here", [("iOS 27.1", "24A94401")])
@@ -4056,19 +3981,7 @@ class RemoteRuntimeTests(unittest.TestCase):
             self.assertEqual(status, 1, output + error)
             self.assertIn("runtimes: fake cannot be reached", output)
         self.assertEqual(self.held("there"), [])
-        self.assertEqual(self.logged("there", "adds.log"), [])
-
-    def test_an_image_is_its_listed_file_or_the_one_its_asset_restores_at_its_size(self):
-        image = self.image("here", "iOS 26.5", "23F73")
-        size = image.stat().st_size
-        # A disk image simctl names by its own path, as iOS 26.5's, and a cryptex by its AssetData folder.
-        self.assertEqual(runtime_host.image_file({"path": str(image), "sizeBytes": size}), (str(image), None))
-        self.assertEqual(runtime_host.image_file({"path": str(image.parents[1]), "sizeBytes": size}), (str(image), None))
-        for record in [{"path": str(image.parents[1]), "sizeBytes": size + 1}, {"path": str(image), "sizeBytes": 1},
-                       {"path": str(image.parent / "missing.dmg"), "sizeBytes": size}, {"sizeBytes": size}]:
-            file, why = runtime_host.image_file(record)
-            self.assertIsNone(file, record)
-            self.assertTrue(why, record)
+        self.assertEqual(self.logged("there", "downloads.log"), [])
 
 
 class RenamedFarmMacTests(unittest.TestCase):
