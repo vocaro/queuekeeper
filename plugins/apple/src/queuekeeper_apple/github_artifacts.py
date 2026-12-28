@@ -10,23 +10,32 @@ cache that do not match are left as they are and refused.
 """
 import argparse
 import base64
+import contextlib
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from queuekeeper.config import load
+from queuekeeper.processes import stoppable_sleep
 
 ARTIFACT = re.compile(r'url:\s*"(https://github\.com/[^"\s]+/releases/download/[^"\s]+\.zip)"\s*,\s*'
                       r'checksum:\s*"([a-f0-9]{64})"')
 RELEASE = re.compile(r'https://github\.com/([\w.-]+)/([\w.-]+)/releases/download/([^/]+)/([^/?#]+\.zip)')
+# Seconds between the tries of a request that GitHub could not be reached for, and how long after the first try began
+# the last may begin. The run holds its slot meanwhile, so this rides out a brief failure and no more. One try that
+# waited out request's own 60 s still leaves time for a second.
+PAUSES, RETRY_WITHIN = (2, 5, 10), 120
 
 
 def token():
@@ -69,17 +78,70 @@ def request(path, credential, accept="application/vnd.github+json"):
     url = "https://api.github.com/" + path
     query = urllib.request.Request(url, headers={"Authorization": "Bearer " + credential,
                                                 "Accept": accept, "User-Agent": "queuekeeper"})
-    try:
+    with connection():
         return urllib.request.build_opener(Redirect()).open(query, timeout=60)
+
+
+class Unreachable(RuntimeError):
+    """The connection to GitHub failed, so the same request may succeed in a moment."""
+
+
+@contextlib.contextmanager
+def connection():
+    """Tell a connection that failed (Unreachable) from an answer that will not change by asking again.
+
+    urllib wraps what fails while it sends a request in URLError, and lets what fails while it reads the answer or its
+    body through: a timeout or a reset, both OSError as a failed name lookup is, or an answer cut short. HTTPError is
+    a URLError too, but GitHub did answer. So did a server whose certificate is not trusted. Wrap only network calls
+    in this: a full disk is an OSError as well. The messages name the failure's type alone, since its text may hold a
+    signed URL.
+    """
+    try:
+        yield
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"GitHub API returned HTTP {error.code}; check read access and token expiry") from None
-    except urllib.error.URLError:
-        raise RuntimeError("GitHub API could not be reached") from None
+    except (OSError, http.client.BadStatusLine, http.client.IncompleteRead) as error:
+        cause = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            raise RuntimeError("GitHub API's certificate could not be verified; check this Mac's clock and proxy") from None
+        raise Unreachable(f"GitHub API could not be reached ({type(cause).__name__})") from None
+
+
+def fetch(path, credential, receive, *accept):
+    """receive(response) for an API request, made again from the start when the connection fails before receive
+    returns: up to len(PAUSES) times, none begun later than RETRY_WITHIN seconds after the first."""
+    began = monotonic()
+    for tried, pause in enumerate((*PAUSES, None), 1):
+        try:
+            with request(path, credential, *accept) as response:
+                return receive(response)
+        except Unreachable as error:
+            if pause is None or monotonic() - began + pause > RETRY_WITHIN:
+                raise RuntimeError(f"{error}; tries made: {tried}") from None
+            print(f"queuekeeper: {error}; trying again in {pause} s", file=sys.stderr, flush=True)
+        stoppable_sleep(pause, "waiting to reach GitHub again")
 
 
 def api_json(path, credential):
-    with request(path, credential) as response:
-        return json.load(response)
+    def body(response):
+        with connection():
+            return response.read()
+    return json.loads(fetch(path, credential, body))
+
+
+def save(response, output):
+    """Write a response's body to the file output, in place of what a try before it left there."""
+    output.seek(0)
+    output.truncate()
+    while True:
+        with connection():
+            chunk = response.read(1024 * 1024)
+            # A read of a given size reports a body cut short as its end; length is what Content-Length still promises.
+            if not chunk and getattr(response, "length", None):
+                raise http.client.IncompleteRead(b"", response.length)
+        if not chunk:
+            return
+        output.write(chunk)
 
 
 def cache_directory(cache_path=None):
@@ -124,11 +186,9 @@ def prepare_archive(url, expected, cache_path=None):
     descriptor, temporary = tempfile.mkstemp(prefix=".github-artifact-", dir=cache)
     temporary = Path(temporary)
     try:
-        with os.fdopen(descriptor, "wb") as output, request(
-                f"repos/{owner}/{repository}/releases/assets/{asset['id']}", credential,
-                "application/octet-stream") as source:
-            while chunk := source.read(1024 * 1024):
-                output.write(chunk)
+        with os.fdopen(descriptor, "wb") as output:
+            fetch(f"repos/{owner}/{repository}/releases/assets/{asset['id']}", credential,
+                  lambda response: save(response, output), "application/octet-stream")
             output.flush()
             os.fsync(output.fileno())
         check(temporary, expected)

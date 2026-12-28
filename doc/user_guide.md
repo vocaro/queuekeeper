@@ -7290,6 +7290,10 @@ is not admitted. A project without the key is unaffected.
   github.com, never with a prompt. The token needs read access to the repository, on every Mac that
   builds. It goes to GitHub's API alone, not to the storage GitHub redirects to, and is never printed.
   An archive already in the cache needs none.
+- **When GitHub cannot be reached.** A request whose connection fails, also partway through a download,
+  is made again up to three times, after 2, 5 and 10 seconds, and the output says so. No try starts more
+  than two minutes after the first, since the run holds its slot meanwhile. An HTTP error such as 401 or
+  404 stops the run at once.
 
 To prepare them by hand, as for a build started outside admission, or one that keeps its packages in a
 cache of its own (SwiftPM's `--cache-path`, Xcode's `-packageCachePath`):
