@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -96,7 +97,7 @@ class StaleKeyTests(unittest.TestCase):
         clock, starts = [0.0], iter([False, False, True])
         def sleep(seconds): clock[0] += seconds
         with patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
-             patch.object(state.time, "sleep", side_effect=sleep):
+             patch.object(state, "time", wraps=time, sleep=sleep):
             self.assertIs(state._read(public=lambda: True, running=lambda: next(starts)), True)
             self.assertLess(clock[0], state.WAIT)
             # Absent for the whole stretched wait: stale.
@@ -160,7 +161,7 @@ class StretchTests(unittest.TestCase):
                 patch.object(state.os, "cpu_count", return_value=10), \
                 patch.object(state.waiting, "busy_now", side_effect=lambda: 50.0 if clock[0] == 0 else 100.0), \
                 patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(state.time, "sleep", side_effect=sleep), \
+                patch.object(state, "time", wraps=time, sleep=sleep), \
                 self.assertRaises(state.TransitionFailed) as failed:
             state._set(lease, False, lambda: True, slow_key, poll=1)
         self.assertEqual(clock[0], 135)
@@ -187,7 +188,7 @@ class StretchTests(unittest.TestCase):
         with patch.object(state.os, "getloadavg", return_value=(19.12,) * 3), \
                 patch.object(state.os, "cpu_count", return_value=10), \
                 patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(state.time, "sleep", side_effect=sleep), \
+                patch.object(state, "time", wraps=time, sleep=sleep), \
                 self.assertRaises(state.TransitionFailed) as failed:
             state._set(lease, False, lambda: True, lambda: None, poll=1)
         self.assertEqual(clock[0], 36)
@@ -247,7 +248,7 @@ class AdaptiveStageTests(unittest.TestCase):
                 patch.object(state.os, "cpu_count", return_value=10), \
                 patch.object(state.waiting, "busy_now", side_effect=lambda: 100 if clock[0] >= 2 else 25), \
                 patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(state.time, "sleep", side_effect=sleep):
+                patch.object(state, "time", wraps=time, sleep=sleep):
             state._set(lease, False, lambda: clock[0] < 20, lambda: None, poll=1)
         self.assertEqual(clock[0], 20)
         self.assertEqual(lease.scopes, [[]])
@@ -594,7 +595,7 @@ class StateTests(unittest.TestCase):
             return not quitting[0]
         def settled(_seconds): quitting[0] = False
         with patch.object(state, "_ready_to_enable", side_effect=ready, create=True), \
-             patch.object(state.time, "sleep", side_effect=settled):
+             patch.object(state, "time", wraps=time, sleep=settled):
             with self.scope(target=False, toggle=toggle): self.assertFalse(self.enabled)
         self.assertTrue(self.enabled)
         self.assertEqual(keys, [(False, False), (True, False)])
@@ -605,7 +606,7 @@ class StateTests(unittest.TestCase):
         lease = state._Lease(self.owner, self.record)
         def sleep(seconds): clock[0] += seconds
         with patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
-             patch.object(state.time, "sleep", side_effect=sleep), self.assertRaises(state.NotReady):
+             patch.object(state, "time", wraps=time, sleep=sleep), self.assertRaises(state.NotReady):
             state._set(lease, True, self.read, self.toggle, ready=lambda *a, **kw: False)
         self.assertEqual(clock[0], 20)
         self.assertEqual(self.toggles(), [])

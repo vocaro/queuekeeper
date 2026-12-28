@@ -352,7 +352,7 @@ class Taking(unittest.TestCase):
                 self.record.release(name, owner="session-b", revision=held["revision"], outcome="Warmed for its tests",
                                     restoration="checked")
 
-        with patch.object(emulator_pool.time, "sleep", sleep), patch.object(avd, "create") as create:
+        with patch.object(emulator_pool, "time", wraps=time, sleep=sleep), patch.object(avd, "create") as create:
             lease = self.pool.take(IMAGE, "pixel_8", purpose="Tests")
         self.assertEqual(slept[0], emulator_pool.TEMPLATE_POLL)
         create.assert_not_called()

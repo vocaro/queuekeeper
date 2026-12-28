@@ -810,7 +810,7 @@ class RemoteWithdrawalTests(RemoteCase):
                 end()
             # The run's process ended before it could answer. The wait ends at the next look, not at its limit.
             with patch.object(offload_host, "WITHDRAW_SECONDS", 5), \
-                    patch.object(offload_host.time, "sleep", side_effect=ended_meanwhile):
+                    patch.object(offload_host, "time", wraps=time, sleep=ended_meanwhile):
                 answer = offload_host.withdraw_journal(directory)
             self.assertEqual((answer["withdraw"], len(looks)), ("ended", 1))
             self.assertFalse((directory / offload_host.WITHDRAW_FILE).exists())

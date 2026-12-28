@@ -5532,7 +5532,7 @@ class OfferAgainTests(unittest.TestCase):
                     patch.object(remote, "execute", return_value=0) as execute, patch.object(remote, "reachable"), \
                     patch.object(remote, "capacity_there",
                                  side_effect=lambda host, **options: self.FREE if host in free else full), \
-                    patch.object(remote.time, "sleep", side_effect=pause_while_it_waits), \
+                    patch.object(remote, "time", wraps=time, sleep=pause_while_it_waits), \
                     patch("sys.stderr", new_callable=StringIO):
                 # Macs that are full decline the first offers.
                 execute.side_effect = lambda *arguments, **options: 0 if free else self.decline()
@@ -5567,7 +5567,7 @@ class OfferAgainTests(unittest.TestCase):
                 offered.place, offered.label, offered.choosing = resources.Place(), "gate", False
                 with self.subTest(paused=paused), farm_fixture.only("resting", "fake"), \
                         patch.object(remote, "reachable"), patch.object(remote, "capacity_there", return_value=full), \
-                        patch.object(remote.time, "sleep", side_effect=pause_while_it_waits), \
+                        patch.object(remote, "time", wraps=time, sleep=pause_while_it_waits), \
                         patch("sys.stderr", new_callable=StringIO) as error:
                     status = remote.wait_beside(offered, lambda seconds: self.fail("waited for this Mac"), 5400,
                                                 remote.HERE, release)
