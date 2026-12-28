@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Running `qk land BRANCH` again now follows the branch's entry while it is queued or testing, whatever `main` has gained since. Before, once `main` held some of the branch's commits, or had moved under a branch refreshed by merging `main`, the command could say that the commit "is not queued" and advise a rebase, or replace the entry and lose its testing (vocaro/queuekeeper#688).
 - A `qk android emulator-tests` or `qk android cargo` lane that Queuekeeper stops, for a stall or at its time limit, now releases its emulators before it ends, which can take up to two minutes. Before, each stayed reserved until someone ran `qk android emulator-pool release-mine` or `reap`. If a run is killed outright, the next one that takes an emulator from the pool on that Mac releases what it left, once its emulator has stopped (vocaro/queuekeeper#683).
 - `qk android emulator-pool reap` releases abandoned emulators again, and a run that was killed no longer keeps its simulators until their reservation expires. Since VM profiles were added, both checks failed to list the Mac's processes, so neither happened (vocaro/queuekeeper#683).
 - A brief failure to connect to GitHub no longer ends a run that is preparing the release archives `githubArtifacts` names. The request is made again up to three times within two minutes, also when a download breaks off, and the output says so. An HTTP error such as 401 or 404 still stops the run at once (vocaro/queuekeeper#710).

@@ -1320,6 +1320,95 @@ class BuiltOnAnEntryAhead(Fixture):
         self.assertEqual(self.states(first, second), ["landed"] * 2)
         self.assertEqual(self.subjects(), ["Add lines", "Edit lines", "Edit other"])
 
+    def onto_main(self, *commits, **files):
+        """Land commits by hand under other IDs, and then a commit of each file named, leaving the queue's entries."""
+        run(self.repo, "git", "fetch", "-q", "origin")
+        run(self.repo, "git", "checkout", "-q", "--detach", "origin/main")
+        # A commit picked onto its own parent within the second it was made keeps its hash (vocaro/queuekeeper#678).
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2025-01-02T00:00:00+0000"}):
+            if commits: run(self.repo, "git", "cherry-pick", *commits)
+        for name, content in files.items(): self.edit(content, name)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+
+    def assert_followed(self, branch, identifier, state="queued"):
+        """Landing branch again finds identifier, which holds its tip, and queues and replaces nothing."""
+        before = [(entry["id"], entry["state"], entry["tip"]) for entry in mq.Queue(self.repo).all()]
+        again, said, error = self.land(branch)
+        self.assertIsNone(error, said)
+        self.assertEqual(again, identifier, said)
+        tip = run(self.repo, "git", "rev-parse", branch)
+        self.assertIn(f"{identifier} already holds {tip[:12]} ({state})", said)
+        self.assertEqual([(entry["id"], entry["state"], entry["tip"]) for entry in mq.Queue(self.repo).all()], before)
+
+    def followed_while_testing(self, *ahead):
+        """Queue the branches ahead, each in a round of its own, and two after them, and land two again in its gate."""
+        first = [self.queued(branch, front=True) for branch in ahead]
+        second, real, looked = self.queued("two"), mq.Worker.gate, []
+        def gate(worker, *words, **options):
+            if self.state(second)["state"] == mq.TESTING and not looked:
+                looked.append(self.states(*first))
+                self.assertTrue(mq.already_landed(self.repo, run(self.repo, "git", "rev-parse", "two")))
+                self.assert_followed("two", second, "testing")
+            return real(worker, *words, **options)
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2025-01-02T00:00:00+0000"}), \
+                patch.object(mq.Worker, "gate", gate):
+            self.worked()
+        self.assertEqual(looked, [["landed"] * len(ahead)])
+        self.assertEqual(self.states(*first, second), ["landed"] * (len(ahead) + 1))
+
+    def test_landed_again_in_its_gate_it_is_followed_once_the_entry_has_landed(self):
+        """Its other commit replays onto main as a new commit, which replaced the entry (vocaro/queuekeeper#688)."""
+        self.followed_while_testing("one")
+        self.assertEqual(self.subjects(), ["Add lines", "Edit lines", "Add more"])
+
+    def test_landed_again_in_its_gate_it_is_followed_though_its_replay_conflicts(self):
+        """Its other commit conflicts with main in a changelog, which a round settles and a plain replay does not, so
+        that it was refused as not queued (vocaro/queuekeeper#688)."""
+        start = "# Release notes\n\n## Unreleased\n\n- old\n"
+        self.onto_main(**{"CHANGELOG.md": start})
+        run(self.repo, "git", "fetch", "-q", "origin")
+        self.branches()
+        self.edit(start.replace("- old", "- two\n- old"), "CHANGELOG.md")
+        self.commit("CHANGELOG.md", "rival", start.replace("- old", "- rival\n- old"))
+        self.followed_while_testing("one", "rival")
+        run(self.repo, "git", "fetch", "-q", "origin")
+        self.assertIn("- two\n- rival\n- old", run(self.repo, "git", "show", "origin/main:CHANGELOG.md"))
+
+    def test_landed_again_while_queued_it_is_followed(self):
+        _, second = self.pieces()
+        self.onto_main("two~2", "two~1", more="theirs")
+        self.assert_followed("two", second)
+
+    def test_a_replayed_branch_landed_again_is_followed_once_main_has_moved(self):
+        """The entry's tip is a replay, and another replay onto the newer main is another commit."""
+        self.refreshed()
+        second = self.queued("two")
+        self.assertEqual(self.state(second)["replays"], run(self.repo, "git", "rev-parse", "two"))
+        self.onto_main(further="x")
+        self.assert_followed("two", second)
+
+    def test_a_branch_with_a_new_commit_still_replaces_its_entry_once_the_entry_ahead_has_landed(self):
+        """A negative control: the entry holds an earlier tip."""
+        _, second = self.pieces()
+        self.onto_main("two~2", "two~1")
+        run(self.repo, "git", "checkout", "-q", "two")
+        self.edit("x", "further")
+        again = self.queued("two")
+        self.assertEqual(self.states(second, again), ["removed", "queued"])
+
+    def test_a_branch_no_unfinished_entry_holds_is_still_refused_for_its_landed_commits(self):
+        """Negative controls: an entry withdrawn, or one sent back, no longer holds the branch."""
+        settled = [self.queued("two")]
+        mq.Queue(self.repo).settle(self.state(settled[0]), mq.REMOVED)
+        settled.append(self.queued("two"))
+        mq.Queue(self.repo).settle(self.state(settled[1]), mq.CONFLICT)
+        self.onto_main("two~2", "two~1", more="theirs")
+        identifier, _, error = self.land("two")
+        self.assertIsNone(identifier)
+        self.assertIn("already holds as an equal patch under another ID", str(error))
+        self.assertEqual(error.recovery["reasonCode"], "already-landed")
+        self.assertEqual(self.states(*settled), ["removed", "conflict"])
+
     def assert_comes_back(self, second, words):
         self.assertEqual(self.state(second)["state"], "conflict")
         self.assertIn(words, self.state(second)["why"])

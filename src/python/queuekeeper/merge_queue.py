@@ -3518,13 +3518,18 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     # A branch built on main's history from before a rewrite would put back what the rewrite removed, and carries a
     # replay of that whole history: refused before its merges are replayed or anything is checked (#287).
     if present: rewritten_before_queued(root, tip, reference)
+    # An unfinished entry that holds this tip, as it is or replayed, is followed below, whatever origin/main has gained
+    # since: once an entry it was built on lands under other IDs, the tip replayed again can conflict, or make another
+    # commit, which would replace the entry (vocaro/queuekeeper#688).
+    with queue.locked():
+        same = next((entry for entry in queue.waiting() if tip in (entry["tip"], entry.get("replays"))), None)
     # A landing that creates main has no base: every commit to its tip lands, as it is, merges and all.
     base = text(root, "merge-base", tip, MAIN) if present else None
     commits = text(root, "rev-list", "--reverse", f"{base}..{tip}" if present else tip).split()
-    merges = text(root, "rev-list", "--merges", f"{base}..{tip}").split() if present else []
+    merges = text(root, "rev-list", "--merges", f"{base}..{tip}").split() if present and not same else []
     # Commits that already landed, as a branch kept after its landing and given another commit holds, which replayed
     # can conflict with their own landed copies (#352).
-    landed = already_landed(root, tip) if present else []
+    landed = already_landed(root, tip) if present and not same else []
     replays, sources = None, {}
     if pull_request is not None and (merges or landed):
         # A pull request lands as one merge of its head (Worker.merge), so the merges in it, such as GitHub's Update
@@ -3573,9 +3578,8 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     branch = git(root, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip() if reference == "HEAD" else \
         git(root, "rev-parse", "--abbrev-ref", reference).stdout.strip()
     if pull_request is not None: branch = f"pull/{pull_request['number']}"
-    with queue.locked():
-        waiting = [entry for entry in queue.all() if entry["state"] in WAITING]
-        same = next((entry for entry in waiting if entry["tip"] == tip), None)
+    with queue.locked(): waiting = queue.waiting()
+    same = same or next((entry for entry in waiting if entry["tip"] == tip), None)
     if same:
         if (alone and not same.get("alone")) or (same.get("alone") and (front or no_gate)):
             raise Refused(f"{same['id']} already holds {tip[:12]}; --alone cannot be changed on a queued entry")

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -40,6 +41,27 @@ class AgentCli(Fixture):
         self.assertEqual(status, 75)
         self.assertEqual(waiting["recovery"]["reasonCode"], "wait-limit")
         self.assertTrue(waiting["recovery"]["retryable"])
+
+    def test_landing_again_follows_the_entry_once_main_holds_some_of_its_commits(self):
+        """Main gains the branch's first commit under another ID, and a change its second conflicts with, while the
+        entry waits (vocaro/queuekeeper#688)."""
+        first = self.commit("one", "feature")
+        self.commit("two", "feature", start="feature")
+        _, submitted, _ = self.invoke("land", "feature", "--json")
+        run(self.repo, "git", "checkout", "-q", "--detach", "origin/main")
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2025-01-02T00:00:00+0000"}):
+            run(self.repo, "git", "cherry-pick", first)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        self.commit("two", "theirs", "theirs")
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        for state in (mq.QUEUED, mq.TESTING):
+            mq.Queue(self.repo).mark([self.state(submitted["id"])], state)
+            for words, expected in (((), 0), (("--wait", "--limit", "0"), 75)):
+                with self.subTest(state=state, words=words):
+                    status, again, progress = self.invoke("land", "feature", *words, "--json")
+                    self.assertEqual(status, expected, progress)
+                    self.assertEqual((again["id"], again["state"], again["queued"]), (submitted["id"], state, True))
+                    self.assertIn(f"{submitted['id']} already holds", progress)
 
     def test_already_present_submission_and_refusal_are_structured(self):
         status, result, _ = self.invoke("land", "origin/main", "--json")
