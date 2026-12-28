@@ -279,6 +279,40 @@ class SummaryFacts(Fixture):
                       "9831 passed, 0 failed", why)
         self.assertNotIn("qk unittest summary", why)
 
+    # What the gate of vocaro/queuekeeper#718 printed: a group within the project's own gate script, one of whose lanes
+    # ran too few tests, and the counts of tests that all passed.
+    SHORT = ("gate-python executed 414 tests, 1 fewer than the 415 its last passing whole run on mac-b executed at "
+             "2d61e87fb84c (gate-suites.json). Since that run main took 2 commits (b0837346aafc Draw, a6a4030dc1e1 Keep), "
+             "none of which says Tests-Removed: gate-python. If tests were removed on purpose, add the trailer "
+             "`Tests-Removed: gate-python` to a commit after 2d61e87fb84c; otherwise find what stopped running")
+    PASSED = "Executed 1664 tests, with 0 failures (0 unexpected) in 100.0 (100.1) seconds\n"
+
+    def test_a_group_within_a_gate_script_that_ran_too_few_tests_is_said_with_its_count_and_remedy(self):
+        why = self.rejected(f"queuekeeper: gate-suites: {self.SHORT}\n{self.PASSED}", "Sources/Reader.swift")
+        self.assertIn("gate's summary names no failed test (its tests: 1664 passed, 0 failed", why)
+        self.assertIn(f"but the lane ran too few tests: {self.SHORT}", why)
+        self.assertNotIn("could not be determined", why)
+
+    def test_a_failed_test_is_still_named_beside_a_count_that_is_short(self):
+        why = self.rejected(f"queuekeeper: gate-suites: {self.SHORT}\n{self.SWIFT}", self.CELLS_FILE,
+                            "import Testing\n// changed\n")
+        self.assertIn(f"This entry changes {self.CELLS_FILE}, a file of the failed tests {self.NAMED}. The lane also ran "
+                      f"too few tests: {self.SHORT}", why)
+
+    def test_a_fall_that_a_trailer_explains_is_not_given_as_the_reason(self):
+        excused = self.SHORT.split(". Since")[0] + ", which a commit since says with Tests-Removed: gate-python"
+        why = self.rejected(f"queuekeeper: gate-suites: {excused}\n{self.PASSED}", "Sources/Reader.swift")
+        self.assertIn("Which tests failed could not be determined (gate's summary names no failed test", why)
+        self.assertNotIn("too few tests", why)
+
+    def test_short_counts_reads_each_refusal_once_and_none_that_a_test_printed(self):
+        other = "Expected at least 5 executed tests; observed 3"
+        printed = self.SHORT.replace("gate-python", "unit")
+        log = (f"queuekeeper: {self.SHORT}\n== core.test_a: OK (1 tests, 0.1s)\nqueuekeeper: {printed}\n"
+               "queuekeeper unittest: 1 tests (0 skipped) in 1 processes, 1 at a time, 0.1s: OK\n"
+               f"queuekeeper: {other}\n  why: {self.SHORT}\n    {printed}\n")
+        self.assertEqual(mq.short_counts(log), [self.SHORT, other])
+
     def test_a_gate_whose_qk_run_a_signal_ends_gives_no_verdict_and_runs_again(self):
         # vocaro/queuekeeper#373: a gate at a one-minute load of 930 gave the test above's entry the why of a log with
         # no summary at all, as a qk run that a signal ends leaves, and sent it back. Here the first run's lane stops

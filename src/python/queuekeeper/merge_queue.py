@@ -384,6 +384,12 @@ COUNT_SHORT = re.compile(r"\S+ executed \d+ tests, \d+ fewer than the \d+ its la
 # (count_history.MAIN_MOVED, vocaro/queuekeeper#446): the queue blames no entry for it.
 COUNT_SHORT_MAIN_MOVED = re.compile(COUNT_SHORT.pattern.split("|")[0] + r"[^\n]*\. Since that run "
                                     + re.escape(count_history.MAIN_MOVED) + r" \d+ commits?[^\n]*")
+# A line by which qk run, or a dispatch, fails a lane for its count, as a send-back quotes it (short_counts): not the line
+# for a fall that a trailer, main or a lane within it explains, which offers no remedy and fails nothing.
+COUNT_REFUSED = re.compile(r"^(?:queuekeeper|remote|  why): (?:\S+: )?"
+                           r"(\S+(?: on [^\n]+?)? executed \d+ tests, \d+ fewer than the [^\n]*"
+                           r"\. If tests were removed on purpose, [^\n]*"
+                           r"|Expected (?:at least|exactly) \d+ executed tests; observed[^\n]*)", re.M)
 # Where a count line names the run it is held to: the short id after "executed at" or "'s at".
 COUNT_BASELINE = re.compile(r"(?:executed at|'s at) ([0-9a-f]{7,40})\b")
 # A test's definition in any language a lane may test, as a diff line adds or removes it: Python's def test, Swift's
@@ -1752,6 +1758,17 @@ def unittest_passed(log):
     still failed did so after its tests, as qk run judged their count or another step of the lane failed."""
     summaries = UNITTEST_SUMMARY.findall(log)
     return bool(summaries) and summaries[-1].strip() == "OK"
+
+
+def short_counts(log):
+    """The distinct lines by which a lane's log says that it, or a lane within it, ran too few tests (COUNT_REFUSED),
+    each without its prefix. What the processes of a qk unittest run printed is left out, as a test may print one."""
+    kept, start = [], 0
+    for summary in UNITTEST_SUMMARY.finditer(log):
+        header = SHARD_HEADER.search(log, start, summary.start())
+        kept.append(log[start:header.start() if header else summary.start()])
+        start = summary.end()
+    return list(dict.fromkeys(line.strip() for part in [*kept, log[start:]] for line in COUNT_REFUSED.findall(part)))
 
 
 def failed_tests(log):
@@ -8987,10 +9004,12 @@ class Worker:
                  + (f" and gating the other {rest} at once instead of bisecting" if rest else ""))
         return (entry, why), None
 
-    def touched_words(self, entry, log, config):
+    def touched_words(self, entry, log, config, given=""):
         """Name changed modules and imports of failed tests, and changed paths their failure output names.
         Say when the worker cannot tell whether the tests read other changed files. For a log without a qk unittest
-        summary, read the lane's summary instead (summary_words)."""
+        summary, read the lane's summary instead (summary_words). Where no failed test is named and the log says that
+        a lane ran too few, say that instead (vocaro/queuekeeper#718), without its line when given, the reason the
+        rejection already gives, holds it."""
         said = Path(log).read_text(errors="replace")
         failures, why = unittest_failures(said)
         tests = list(failures) if failures is not None else None
@@ -9005,11 +9024,15 @@ class Worker:
         # (vocaro/queuekeeper#193).
         alone = member is not None and tests is not None and set(self.group_failed) <= {member}
         if ended is not None and (UNITTEST_SUMMARY.search(said) is None or (group and not alone)):
-            words = self.summary_words(entry, ended)
+            words = self.summary_words(entry, ended, short_counts(said))
             if not group or not self.group_failed: return words
             failed = self.group_failed
             return f"{self.failed_lane}'s lane{'' if len(failed) == 1 else 's'} {', '.join(failed)} did not pass. {words}"
-        if tests is None: return f"Which tests failed could not be determined ({why}), {unknown}"
+        if tests is None:
+            short = short_counts(said) if unittest_passed(said) or not UNITTEST_SUMMARY.search(said) else []
+            if short and all(line in given for line in short): return "No failed test is named"
+            if short: return f"No failed test is named ({why}), but the lane ran too few tests: {'; '.join(short)}"
+            return f"Which tests failed could not be determined ({why}), {unknown}"
         more = len(tests) - REJECTION_SHOWN
         named = ", ".join(tests[:REJECTION_SHOWN]) + (f" and {more} more" if more > 0 else "")
         command = rerun_command(lanes.get(member or self.failed_lane, {}).get("command"))
@@ -9039,14 +9062,22 @@ class Worker:
         return (f"This entry changes none of the modules or direct imports of the failed tests {named}. "
                 "Their failure output names no changed path. Whether the tests read other changed files is unknown")
 
-    def summary_words(self, entry, ended):
+    def summary_words(self, entry, ended, short=()):
         """touched_words for a failed lane whose log has no qk unittest summary but ends with qk run's
         (lane_report.summary, ended), as a Swift gate's does (vocaro/queuekeeper#83): each failed test as the summary
         names it, with the file and line it failed at, and whether entry's commits change that file. Swift and Python
         files are placed in the repository by placed_file. A test named with no such file, one not placed, and a
-        failure the summary counts but does not name leave it unknown, as they say."""
+        failure the summary counts but does not name leave it unknown, as they say. short, the lines that say a lane
+        ran too few tests (short_counts), stand in for the failed tests when the summary neither names nor counts one,
+        and follow them otherwise."""
         unknown = "so whether this entry changes their files is unknown"
         lane = self.failed_lane
+        if short:
+            lines = "; ".join(short)
+            if ended["names"] or ended["more"] or ended["failed"]:
+                return f"{self.summary_words(entry, ended)}. The lane also ran too few tests: {lines}"
+            counted = f" (its tests: {ended['tests']})" if ended["tests"] else ""
+            return f"{lane}'s summary names no failed test{counted}, but the lane ran too few tests: {lines}"
         names = ended["names"]
         unnamed = max(ended["more"], (ended["failed"] or 0) - len(names))
         if not names:
@@ -9083,16 +9114,17 @@ class Worker:
         return words or (f"This entry changes no file of the failed tests {named}: only the files they failed in are "
                          "compared, not the code they test")
 
-    def rejection_facts(self, entry, log, config, base=None):
+    def rejection_facts(self, entry, log, config, base=None, given=""):
         """The sentences a rejection of entry adds after its reason, so that its author can tell a change that broke
         the lane from a load-sensitive test: the load during the failed lane, whether
         entry changes a file of the failed tests, and, for a check that takes seconds, whether origin/main, base,
         fails it too (main_fails). Only information: what it cannot read it says so, and nothing it raises reaches the
-        rejection. A lane that passed but changed the tree it tested (unaltered) is said instead."""
+        rejection. A lane that passed but changed the tree it tested (unaltered) is said instead. given is the reason
+        the rejection already gives, which these do not repeat."""
         if self.altered_files: return f" {self.altered_files}."
         stopped = f" {self.stopped_note}." if self.stopped_note else ""
         load = self.failed_load or "The load during the failed lane could not be determined"
-        try: touched = self.touched_words(entry, log, config)
+        try: touched = self.touched_words(entry, log, config, given)
         except Exception as error:  # noqa: BLE001
             touched = f"Whether this entry changes a file of the failed tests could not be determined: {error}"
         try: main = self.main_fails(base, log, config)
@@ -10171,7 +10203,8 @@ class Worker:
             if not flakes:
                 blamed, unblamed = answer or runner.blame(applied, found)
                 if blamed:
-                    self.send_back(applied, log, *blamed, runner.rejection_facts(blamed[0], log, config, base), runner=runner)
+                    self.send_back(applied, log, *blamed,
+                                   runner.rejection_facts(blamed[0], log, config, base, blamed[1]), runner=runner)
                     if not self.alone: self.limit, self.suspects = None, 0
                     self.blamed = True
                     return FAILED
@@ -11587,7 +11620,7 @@ class Beside(Worker):
                     self.outcome = QUEUED
                     return
                 if blamed:
-                    self.send_back(self.newer, log, *blamed, self.rejection_facts(blamed[0], log, config, base))
+                    self.send_back(self.newer, log, *blamed, self.rejection_facts(blamed[0], log, config, base, blamed[1]))
                     self.outcome = FAILED
                 elif len(self.newer) == 1:
                     self.failed(self.newer, log, self.rejection_facts(self.newer[0], log, config, base))
