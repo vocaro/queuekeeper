@@ -59,7 +59,7 @@
     }
   },
   "testLanes": {
-    "selects": {"repository-rules": ["tests/architecture/"], "sim-key-smoke": []},
+    "selects": {"sim-key-smoke": []},
     "skip": {
       "tests/apple/fixtures/XCTestShards/": "a Swift package the XCTest shard tests stand in for; built by hand against the real toolchain as their positive control, and FailingTests fails on purpose",
       "tests/apple/fixtures/SimulatorSmoke/": "a Swift package kept as a fixture for simulator tests, not a suite of Queuekeeper's own",

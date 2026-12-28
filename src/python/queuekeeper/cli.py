@@ -1598,30 +1598,18 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
             return lane_results.UNMEASURED
 
 
-# What a runner takes to run with no admission, on this Mac, as it is started: the one way around admission and
-# placement, which the caller has to write out.
-UNADMITTED = "--unadmitted"
-# The words that start each of the core's runners (plugins.RUNNERS holds the plugins').
-RUNNERS = {("unittest",)}
-
-
-def runner_named(words):
-    """The words that name the runner words start, such as ("unittest",) or ("apple", "xctest"), or None."""
-    return next((runner for runner in RUNNERS | plugins.RUNNERS if tuple(words[:len(runner)]) == runner), None)
-
-
 def bare_runner(argv, first):
     """(argv, whether it names a runner that no admission holds), for argv whose command starts at first. A runner
     is a command that runs tests or other heavy work itself, as a lane's command does: `qk unittest`, and
     those the plugins name (plugins.RUNNERS). Under `qk run` or `qk admit` it inherits their
     admission. Started by itself it would take no slot and run on this Mac whatever else ran there, so it is admitted
-    first (admitted_runner). --unadmitted, which is taken out of argv, and a request for help run it as it is."""
+    first (admitted_runner). --unadmitted, which is taken out of argv (plugins.without_unadmitted), and a request for
+    help run it as it is."""
     words = argv[first:]
+    if plugins.runner_named(words) is None: return argv, False
+    kept = plugins.without_unadmitted(words)
+    if kept != words: return argv[:first] + kept, False
     own = words[:words.index("--")] if "--" in words else words
-    if runner_named(words) is None: return argv, False
-    if UNADMITTED in own:
-        at = first + own.index(UNADMITTED)
-        return argv[:at] + argv[at + 1:], False
     return argv, not (os.environ.get(resources.TOKEN) or "-h" in own or "--help" in own)
 
 
@@ -1667,7 +1655,7 @@ def admitted_runner(root, argv, first):
         # unittest` and `qk apple xctest` print alike, indented so log readers do not count another suite
         # (vocaro/queuekeeper#139, #206).
         # A platform's runner begins its lines with its own name, not the platform's: `qk apple xctest`, xctest.
-        ends = re.compile(rf"^queuekeeper {re.escape((runner_named(argv[first:]) or argv[first:first + 1])[-1])}: \d+ tests ")
+        ends = re.compile(rf"^queuekeeper {re.escape((plugins.runner_named(argv[first:]) or argv[first:first + 1])[-1])}: \d+ tests ")
         with contextlib.suppress(OSError):
             summary = None
             with outcome["output"].open(errors="replace") as output:
@@ -1689,7 +1677,7 @@ def runner_placement(root, words):
     try: config = load(root)
     except (OSError, ValueError, subprocess.SubprocessError): return [], None
     options, line = lane_placement(root, config, words)
-    reads = plugins.CALLER_VARIABLES.get(runner_named(words))
+    reads = plugins.CALLER_VARIABLES.get(plugins.runner_named(words))
     if not (names := reads(config, os.environ) if reads else []): return options, line
     # Names alone: a value can be a secret.
     kept = (f"stays here: it reads {', '.join(names)} from this shell, whose variables do not go to another Mac. To let "
@@ -1731,7 +1719,7 @@ def lane_placement(root, config, words):
 
 def admitted_run(root, argv, first):
     words = argv[first:]
-    named = " ".join(runner_named(words) or words[:1])
+    named = " ".join(plugins.runner_named(words) or words[:1])
     if (root / CONFIG_FILE).is_file():
         global RUN_AGAIN
         previous, RUN_AGAIN = RUN_AGAIN, runner_command(root, words)

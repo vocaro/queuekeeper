@@ -564,8 +564,9 @@ class TestReader:
         return set()
 
     def selection(self, root, words):
-        """The Selection of a command, whose words begin with its tool, "qk" for Queuekeeper's own; None when it is no
-        command of this plugin's; or Unread raised, with why, for one of its own that cannot be read."""
+        """The Selection of a command, whose words begin with its tool, "qk" for Queuekeeper's own, whose runners' come
+        without --unadmitted; None when it is no command of this plugin's; or Unread raised, with why, for one of its
+        own that cannot be read."""
         return None
 
 
@@ -626,6 +627,11 @@ GROUPS = {}
 # does, such as ("apple", "xctest") or ("unity", "test"). Started outside an admission, such a command is admitted and placed
 # as `qk admit -- COMMAND` would be (cli.bare_runner).
 RUNNERS = set()
+# The words that start each of the core's own runners.
+CORE_RUNNERS = {("unittest",)}
+# What a runner takes to run with no admission, on this Mac, as it is started: the one way around admission and
+# placement, which the caller has to write out.
+UNADMITTED = "--unadmitted"
 # The words that start one of RUNNERS -> variables(config, environ): the names of the variables set in environ that it
 # reads from the shell that starts it. A shell's variables do not go to another Mac, so while any is set, such a
 # command started by hand stays on this one (cli.runner_placement).
@@ -783,6 +789,21 @@ def asked(args):
 
 def forwarded(args):
     return [word for options in options_of(args) for word in options.forwarded(args)]
+
+
+def runner_named(words):
+    """The words that name the runner words start, such as ("unittest",) or ("apple", "xctest"), or None."""
+    return next((runner for runner in CORE_RUNNERS | RUNNERS if tuple(words[:len(runner)]) == runner), None)
+
+
+def without_unadmitted(words):
+    """The words after qk as the command they name gets them: a runner's without its --unadmitted, which no runner's own
+    parser knows, and any other command's as they are. One after -- belongs to the command there. The command line
+    (cli.bare_runner) and qk doctor's reading of a lane (lane_coverage) both take it out here, so that they agree."""
+    own = words[:words.index("--")] if "--" in words else words
+    if runner_named(words) is None or UNADMITTED not in own: return words
+    at = own.index(UNADMITTED)
+    return words[:at] + words[at + 1:]
 
 
 def add_group(name, line, heading, actions, runners=()):

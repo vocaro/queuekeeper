@@ -1125,8 +1125,7 @@ mode. The project names them, in order, in `queue.preflight` on `main`:
 - **The worker runs them first** in every round, without admission, so a few seconds of
   checking never wait behind a gate. One that runs longer than a minute runs again admitted.
 - **A `qk unittest` lane here needs `--unadmitted`**, after `unittest`. Without it the command
-  waits for admission itself. `qk doctor` cannot read which tests such a lane runs, so name them in
-  [`testLanes.selects`](#every-test-has-a-lane).
+  waits for admission itself.
 - **`qk preflight` runs them now** on your working tree, uncommitted changes included.
   `qk preflight LANE` runs one. It exits 0 when all pass, 1 on a finding, and 3 when one could
   not run.

@@ -55,6 +55,16 @@ class Reading(Project):
         self.package()
         self.assertEqual(self.selected("python3", "scripts/qk", "apple", "xctest", "--jobs", "6")["result"], EVERY_TEST_HAS_A_LANE)
 
+    def test_unadmitted_changes_nothing_of_what_a_runner_selects(self):
+        self.package()
+        self.write("Tests/PTests/Other.swift", XCTEST.format(name="Other"))
+        runners = {("apple", "xctest"), ("apple", "simulator-tests")}
+        for words in (["xctest", "--unadmitted", "--filter", "Covered"],
+                      ["simulator-tests", "--unadmitted", "-only-testing:PTests/Covered"]):
+            with self.subTest(words), patch.object(plugins, "RUNNERS", runners):
+                result = self.selected("qk", "apple", *words)
+                self.assertEqual((result["unreadLanes"], result["noLane"]), ({}, ["Tests/PTests/Other.swift: Other"]))
+
     def test_a_filter_selects_the_classes_it_matches_and_skip_removes_them(self):
         self.package()
         self.write("Tests/PTests/Other.swift", XCTEST.format(name="Other"))

@@ -143,6 +143,8 @@ def eng_command(root, words):
     if words[0] == "--project": words = words[2:]
     elif words[0].startswith("--project="): words = words[1:]
     if not words: raise Unread("it runs queuekeeper with no command")
+    # Whether a runner waits for admission changes nothing of what it selects (vocaro/queuekeeper#702).
+    words = plugins.without_unadmitted(words)
     # A platform's commands are named by two words, as qk apple xctest.
     size = 2 if words[0] == "apple" else 1
     action, rest = " ".join(words[:size]), words[size:]
