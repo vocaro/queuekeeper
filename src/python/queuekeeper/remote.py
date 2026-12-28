@@ -2954,6 +2954,12 @@ class Unchecked(str):
     """A toolchain_refusal without a whole check behind it, which says nothing of the Mac's tools."""
 
 
+def toolchain_check(host, labels):
+    """The command that checks the toolchains labels on the Mac at host, or with None on the Mac it is run on."""
+    return shlex.join(["qk", "remote", "setup", "--check", *[word for label in labels for word in ("--toolchain", label)],
+                       "--host", farm.named(host) if host else farm.THIS_MAC[0]])
+
+
 def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, independent=False, found=None):
     declarations = toolchains.required(config, labels)
     if not declarations:
@@ -2973,11 +2979,13 @@ def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, in
     except (Unavailable, OSError, ValueError) as error:
         return Unchecked(f"{mac}: toolchain check unavailable: {error}")
     if not toolchains.complete(declarations, checks):
-        return Unchecked(f"{mac}: toolchains {', '.join(declarations)} unverified; run `qk remote setup --check` on the Mac")
+        return Unchecked(f"{mac}: toolchains {', '.join(declarations)} unverified; "
+                         f"run `{toolchain_check(host, declarations)}`")
     if toolchains.passed(checks):
         if found is not None: found.update(checks)
         return None
-    return f"{mac}: {'; '.join(toolchains.lines(checks))}; verify with `qk remote setup --check`"
+    failed = [label for label, tools in checks.items() if not toolchains.passed({label: tools})]
+    return f"{mac}: {'; '.join(toolchains.lines(checks))}; verify with `{toolchain_check(host, failed)}`"
 
 
 def toolchain_doctor(root, config, *, check_only=False):
@@ -3429,8 +3437,11 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         if result.get("busy"): raise Busy(f"{host} did not take it: {result['refused']}")
         # Its repository there is another project's: no fault of that Mac's settings, and this Mac can run it.
         if result.get("otherProject"): raise Unavailable(f"{host} did not take it: {result['refused']}; {result['fix']}")
-        error = ToolchainMisconfigured if result.get("toolchainRefusal") else Misconfigured
-        raise error(f"{host} refused it: {result['refused']}",
+        # Only this Mac knows the name that its farm gives the other.
+        if result.get("toolchainRefusal"):
+            raise ToolchainMisconfigured(f"{host} refused it: {result['refused']}",
+                                         f"repair the tools and run `{toolchain_check(host, declared)}`")
+        raise Misconfigured(f"{host} refused it: {result['refused']}",
                             result.get("fix") or f"repair on {host} what that names")
     if result is None:
         # A lost dispatch has no receipt. Keep its destination beside the log for queue diagnostics.
@@ -3660,7 +3671,9 @@ def main(root, config, args):
         if receipt.get("keptResults"):
             print(f"Its results are kept in {store(root) / receipt['commit'] / receipt['keptResults']}")
         return 0
-    host = chosen(args.host)
+    # A setup's check and plan also read the Mac they run on, which host None stands for.
+    here = args.operation == "setup" and (args.host or "").lower() in farm.THIS_MAC
+    host = None if here else chosen(args.host)
     if args.operation == "setup":
         named = getattr(args, "toolchain", None)
         revision = getattr(args, "rev", None)
@@ -3674,6 +3687,12 @@ def main(root, config, args):
                 raise ValueError("--plan only reviews declared toolchains; omit --check, formulae and --import")
             if approved: raise ValueError(f"{toolchain_safety.APPROVE} goes with an install; --plan says whether it is needed")
             return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
+        if here and not args.check:
+            raise ValueError(f"qk remote setup installs nothing on the Mac it runs on: --host {args.host} goes with --check "
+                             "or --plan, which shows the steps to run yourself")
+        if here and not (named or revision or declared or json_output):
+            raise ValueError(f"--host {args.host} checks declared toolchains only: declare them in queuekeeper.json, and "
+                             "omit formulae and --import")
         if named or revision or declared or json_output:
             if args.formulae or args.imports:
                 raise ValueError("Declared toolchain setup cannot be combined with formulae or --import")
@@ -4144,16 +4163,18 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
 
 
 def plan_declared_toolchains(root, host, names, revision=None, *, json_output=False):
-    plan = toolchain_plan.build(root, host, names, revision)
+    """Print the plan of the committed toolchains for the Mac at host, or with None for this one."""
+    plan = toolchain_plan.build(root, host or farm.THIS_MAC[0], names, revision)
     sent = toolchain_plan.for_target(plan)
     plan["knownProjects"] = sorted(entry["project"] for entry in sent["known"])
     try:
         safety = ask(host, {"plan": sent}, program=toolchain_safety.__file__,
-                     timeout=120 + 10 * len(plan["steps"]))
+                     timeout=120 + 10 * len(plan["steps"])) if host else toolchain_safety.report(sent, os.environ)
         if not isinstance(safety, dict) or not all(isinstance(safety.get(key), list)
                                                    for key in ("requirements", "uncertainties", "conflicts", "approvals")):
             raise ValueError("receiver returned an incomplete safety inventory")
     except (Unavailable, ValueError) as error:
+        if not host: raise
         safety = {"requirements": [], "uncertainties": [str(error)], "approvals": [],
                   "conflicts": [f"{host}: cannot establish compatibility: {error}; restore receiver access and replan"]}
     plan["safety"] = safety
@@ -4165,13 +4186,20 @@ def plan_declared_toolchains(root, host, names, revision=None, *, json_output=Fa
 
 
 def check_declared_toolchains(root, host, names, revision=None, *, json_output=False):
-    """Check the selected committed declaration in a remote login shell, with no installer or checkout."""
+    """Check the selected committed declaration with no installer or checkout: in a login shell of the Mac at host,
+    or with None on this Mac, in the environment that work started here has."""
     project, commit, tools = toolchain_plan.committed(root, names, revision)
+    there, host = host, host or farm.THIS_MAC[0]
     source = "explicit revision" if revision else "origin/main"
     print(f"setup: {project} at {commit} ({source}), host {host}",
           file=sys.stderr if json_output else sys.stdout, flush=True)
-    result = ask(host, {"project": project, "revision": commit, "toolchains": tools},
-                 program=toolchains.__file__, timeout=30 + 15 * sum(len(entry["tools"]) for entry in tools.values()))
+    if there:
+        result = ask(host, {"project": project, "revision": commit, "toolchains": tools}, program=toolchains.__file__,
+                     timeout=30 + 15 * sum(len(entry["tools"]) for entry in tools.values()))
+    else:
+        result = toolchains.verify_each(tools, os.environ)
+        try: toolchains.keep(project, commit, result, declarations=tools)
+        except OSError as error: print(f"queuekeeper: could not keep advisory toolchain checks: {error}", file=sys.stderr)
     if not toolchains.complete(tools, result):
         message = f"{host} returned an incomplete toolchain check"
         if json_output:

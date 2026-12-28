@@ -732,6 +732,7 @@ class RemoteTests(RemoteCase):
             status, output, error = self.qk("remote", "run", "check")
         self.assertEqual(status, remote.MISCONFIGURED, output + error)
         self.assertIn("declared toolchain check failed", error)
+        self.assertIn("`qk remote setup --check --toolchain compiler --host fake`", error)
         self.assertFalse((self.checkout(0) / ".build/provisioned").exists())
         wanted.touch()
         status, output, error = self.qk("remote", "run", "check")

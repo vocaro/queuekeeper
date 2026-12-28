@@ -4929,6 +4929,17 @@ It reports each tool and its resolved
 path, version when requested and verdict. It exits 1 if any check fails, and keeps the latest
 advisory result per project and toolchain on the receiving Mac. It changes no installed tool. Explicit formula setup continues to work.
 
+To check the Mac you are on, name it `here`:
+
+```sh
+qk remote setup --check --toolchain book-tools --host here
+```
+
+The report is the same. The check uses the `PATH` of the shell you run it in, as work you start there does, while
+another Mac is checked in its login shell. `--plan --host here` plans for this Mac too. Setup installs nothing on the
+Mac it runs on, so run the plan's steps there yourself. When a check keeps work off a Mac, the refusal gives
+the command that checks that Mac.
+
 If no Mac passes the check, nothing runs, and the lane exits 78 with each Mac's reason. The merge queue counts
 that as a run without a verdict. `qk doctor` warns of a toolchain that no Mac passes, and of a tool whose version
 differs between the Macs that pass, since a lane's result may then depend on the Mac.
