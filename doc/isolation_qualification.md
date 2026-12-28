@@ -58,7 +58,8 @@ peak memory and live instrumentation qualification remain outstanding.
 | Same CLI contract on sender and receiver | Measured for a remote-only fresh-provisioning policy | Additional contracts and placement combinations need separately approved pilots |
 | Direct archive installation | Verified external installation; managed activation pending | Separate approved managed activation on disposable equipment |
 | Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS pending | Approved restore image provenance and attended setup on earlier compatible hardware |
-| Local clean-user | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
+| Local clean-user, macOS 27 or later | Unsupported | None. The service [cannot delete its accounts there](user_guide.md#clean-user-service-pilot) |
+| Local clean-user, earlier macOS | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
 | Guest desktop, ordinary app (`ui`) | Measured for TextEdit, [recorded below](#desktop-tests-in-a-disposable-vm) | None for the same combination; the comparison with a physical Mac was not made |
 | Guest desktop, special `books` and `picker` modes | Unsupported: both refuse every run | No supported way to read Books' whole library and sync settings, or macOS's undecided Documents consent |
 | Networking in a VM or clean user | Not offered | None. [Isolated lanes have no network](user_guide.md#isolated-lanes-have-no-network) |

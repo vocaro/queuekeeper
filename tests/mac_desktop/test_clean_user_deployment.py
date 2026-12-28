@@ -90,6 +90,24 @@ class Deployment(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'physical parent'):
             self.review()
 
+    def test_a_new_installation_is_refused_where_accounts_cannot_be_deleted(self):
+        policy = ['tool', 'policy', '--supervisor-uid', '501', '--supervisor-group', '20', '--registry', '/registry.json',
+                  '--uid-min', '60000', '--uid-max', '60999', '--pool', 'cli-tests', '--os', 'macos-26.2',
+                  '--toolchain', 'python-3.14.2']
+        files = ['a.zip', 'a.sig', 'a.pem', 'a.json', '--signer-sha256', 'a']
+        for version, refused in (('26.5.1', False), ('27.0', True), ('27.3', True), ('28.1', True)):
+            with self.subTest(version=version), patch.object(deployment, 'system', return_value=version.encode() + b'\n'):
+                if not refused:
+                    deployment.require_removable_accounts()
+                    continue
+                for words in (policy, ['tool', 'plan', *files], ['tool', 'apply', *files, '--approve', 'a']):
+                    with patch('sys.argv', words), self.assertRaisesRegex(ValueError, 'not supported on macOS ' + version):
+                        deployment.main()
+        # A service installed before an upgrade to macOS 27 can still be drained and removed.
+        with patch.object(deployment, 'system', return_value=b'27.3\n'), patch('sys.argv', ['tool', 'drain']), \
+                patch.object(deployment, 'lifecycle_plan', return_value={'planId': 'a'}), redirect_stdout(io.StringIO()):
+            deployment.main()
+
     def test_farm_setup_without_helper_reports_pending_approval(self):
         with patch.object(isolated_execution, 'provider_for', return_value=None), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(farm.main(['users', 'setup', '--host', 'here', '--json']), 78)

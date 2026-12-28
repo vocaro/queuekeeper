@@ -2477,6 +2477,7 @@ what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`
 ```
 
 - `clean-user` requires an unused standard macOS account. It shares the host OS and System keychain.
+  It is [not supported on macOS 27 or later](#clean-user-service-pilot). Use `clean-vm` there.
 - `clean-vm` requires a fresh disposable clone of a specific approved, powered-off baseline.
 - `profile` names the starting conditions. Use up to 63 lowercase ASCII letters and digits, starting
   with a letter, with single hyphens between parts. Queuekeeper never interprets it as a host,
@@ -4464,6 +4465,13 @@ intact. On a host that has journaled attempts, an unreadable registry holds its 
 slots until the journal is readable again.
 
 ### Clean-user service pilot
+
+**Clean users are not supported on macOS 27 or later. Use a `clean-vm` profile there.** Tried on macOS 27.3,
+the service refused every account it created, and it could not delete them: `sysadminctl` no longer offers the
+option it uses, and `dscl` was refused without Full Disk Access, which only a person can grant. The deployment
+tool's `policy`, `plan` and `apply` therefore refuse on macOS 27 or later. `status`, `drain`, `recover` and
+`remove` still work for a service installed earlier, but `remove` is refused while an account it created
+remains. On earlier versions the service has not been tried with real accounts.
 
 The clean-user provider is independent of Tart. It is intended for command-line work on a
 shared host OS with a fresh standard account, a private home and real UID. System keychains,
