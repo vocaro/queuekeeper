@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk unittest --python PATH` discovers and runs a suite on the project's own Python, 3.12 or later, with its packages, such as `.venv/bin/python`. Without the option, tests still run on the Python that runs `qk`. An interpreter that is missing or too old ends the run with exit 127 before any test. The user guide has [a lane command for a uv project](doc/user_guide.md#qk-unittest) (vocaro/queuekeeper#721).
 - A lane's log and receipt now say what was ready to run when the Mac's load was highest, if it reached 200 while the lane's command ran: a line such as `queuekeeper host: highest load, over 5 s: 496.4 at 17:34:01, with 488 threads of this user's ready to run: 455 under launchd_sim (1 tree, 256 processes)`, and `hostReadings.peak` in the receipt. A booting simulator shows as `launchd_sim`. It is a reading only and changes no admission (vocaro/queuekeeper#724).
 - When another Mac starts a run that also waited here, the slots its place kept on this Mac are free within seconds. Before, they stayed empty for up to three minutes more (vocaro/queuekeeper#494).
 - Each Mac now keeps about eight days of its admission log, in up to five files of 8 MB, and `qk admissions log` and `qk admissions usage` read them all. Before, a busy Mac kept about three days. **If a script copies `admissions.1.jsonl` and `admissions.jsonl` from another Mac**, add the older files, `admissions.2.jsonl` to `admissions.4.jsonl` (vocaro/queuekeeper#494).

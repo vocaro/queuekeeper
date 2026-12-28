@@ -1524,7 +1524,7 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
 
 - **Rerun alone.** The worker reads the failed test IDs from unittest's `FAIL:` and `ERROR:` lines,
   waits for the Mac to settle, and reruns each alone with the lane's `-s`, `-p`, `-t`, `--split`,
-  `--batch-size` and `--timeout`, without `--fail-fast`, up to `RERUNS` (3) times. Which options a
+  `--batch-size`, `--timeout` and `--python`, without `--fail-fast`, up to `RERUNS` (3) times. Which options a
   rerun keeps comes from `qk unittest`'s own parser, `parallel.unittest_parser`, by each option's
   role in `parallel.UNITTEST_ROLES`, which `qk doctor`'s lane coverage reads too; a new option needs
   a role there, and `core.test_parallel.Options` fails until it has one. A first rerun that fails
@@ -1540,6 +1540,12 @@ saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, 
   before its summary, and `interpreters.differing` compares the logs. A test that passed under no version
   it failed under has both in its record's `pythons`, and no text calls it flaky for those runs alone.
   Reruns are not held to the gate's interpreter: another Mac need not have it at that path or version.
+  A lane that names one with `--python` keeps it, as every rerun has the option. Where a Mac lacks it, the
+  rerun exits 127, which is no verdict.
+- **A project's own Python.** Discovery imports the test modules, so with `--python` it runs in that
+  interpreter too (`parallel.discover_on`, vocaro/queuekeeper#721). `unittest_discovery.py` and
+  `function_recorder.py` load there by path, without the package, so both use only the standard library and
+  what `interpreters.OLDEST` can run. The parent gets the tests and their processes as JSON.
 - **A gate cut short.** A `--fail-fast` gate whose failed tests all pass alone does not land, since
   the rest of its suite never ran: it gates again, once for that commit, and bisects if it stops
   that way again. So does a `failFast` group that its first failed member ended: `parallel.lanes`

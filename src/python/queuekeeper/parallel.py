@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
-import fnmatch
 import glob
 import hashlib
 import io
@@ -33,7 +32,8 @@ import time
 import unittest
 
 from . import count_history, function_map, function_recorder, git_state, interpreters, lane_record, lane_results, lane_timing, \
-    offload_host, plugins, processes, resources, progress, run_progress, shims
+    offload_host, plugins, processes, resources, progress, run_progress, shims, unittest_discovery
+from .unittest_discovery import NO_TESTS, SPLITS
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -41,8 +41,6 @@ TAIL = 40
 SKIP_ARTIFACT_BYTES = 2 * 1024 * 1024
 # Processes `qk unittest` runs at a time unless --jobs says otherwise.
 DEFAULT_JOBS = 4
-# unittest's own exit status for a run that found no tests (Python 3.12 and later).
-NO_TESTS = 5
 # Seconds one test process of `qk unittest` or `qk apple xctest` may run before it is stopped and left
 # unmeasured, unless --timeout says otherwise: a backstop for a hang, which would otherwise hold the
 # whole run until its lane's limit. More than twice the slowest of the toolkit's own, test_remote's
@@ -383,28 +381,6 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
     return status
 
 
-def flattened(suite):
-    for test in suite:
-        if isinstance(test, unittest.TestSuite): yield from flattened(test)
-        else: yield test
-
-
-class OriginLoader(unittest.TestLoader):
-    """A TestLoader that records, by each test's id(), the module discovery loaded it from: the
-    test's own module, or the one whose load_tests loaded the test's module itself."""
-    def __init__(self):
-        super().__init__()
-        self.origins, self.depth = {}, 0
-
-    def loadTestsFromModule(self, module, *args, **kwargs):
-        self.depth += 1
-        try: suite = super().loadTestsFromModule(module, *args, **kwargs)
-        finally: self.depth -= 1
-        if not self.depth:
-            for test in flattened(suite): self.origins.setdefault(id(test), module.__name__)
-        return suite
-
-
 def loaded_from(module, folders):
     """Whether module was loaded from a file or package folder under one of folders."""
     places = [getattr(module, "__file__", None), *(getattr(module, "__path__", None) or ())]
@@ -438,59 +414,6 @@ def tree_imports(roots):
         packages = {name.split(".", 1)[0] for name in evicted}
         for name in [name for name in sys.modules if name.split(".", 1)[0] in packages]: del sys.modules[name]
         sys.modules.update(evicted)
-
-
-def addressable(test):
-    """Whether a fresh process can import the test's module by its name, as `python3 -m unittest`
-    does with the test's id. A module that a load_tests loaded from its file is not in sys.modules."""
-    return sys.modules.get(type(test).__module__) is not None
-
-
-# What one process runs, from coarsest to finest, as --split and a module's shard_by name it.
-SPLITS = ("module", "class", "test")
-
-
-def shards(suite, split, origins=None, members=None, *, batch_size=None):
-    """{shard name: [test ids]}, in discovery order. A shard is a module, class or test, as split
-    says, or finer where a module sets shard_by to "class" or "test": a module that alone bounds a
-    run splits itself without every module splitting. Tests whose class or module sets serial_group
-    share one shard, so they run one after another in one process. A module that failed to import is a shard of its own, which reports
-    the import error when it runs. A module whose load_tests loads a module that a fresh process
-    cannot import by name cannot be split: it runs whole in one shard, addressed by its own name,
-    which stands in for each of its tests. With batch_size, bound the number of tests in each class shard.
-    A members dict gets each shard's test ids."""
-    tests, origins = list(flattened(suite)), origins or {}
-    found = {}
-    class_counts = {}
-
-    def add(shard, entry, test):
-        found.setdefault(shard, []).append(entry)
-        if members is not None: members.setdefault(shard, []).append(test.id())
-
-    whole = {origins[id(test)] for test in tests if id(test) in origins and not addressable(test)}
-    for test in tests:
-        cls = type(test)
-        module = sys.modules.get(cls.__module__)
-        if cls.__module__ == "unittest.loader":
-            # A _FailedTest's name includes the full import path of the module or package.
-            name = test.id().removeprefix(f"{cls.__module__}.{cls.__qualname__}.")
-            add(name, name, test)
-            continue
-        origin = origins.get(id(test))
-        if origin in whole:
-            group = getattr(sys.modules.get(origin), "serial_group", None)
-            add(f"group:{group}" if group else origin, origin, test)
-            continue
-        finest = max(split, getattr(module, "shard_by", "module"), key=SPLITS.index)
-        group = getattr(module, "serial_group", None) if finest == "module" else \
-            getattr(cls, "serial_group", getattr(module, "serial_group", None))
-        unit = {"module": cls.__module__, "class": f"{cls.__module__}.{cls.__qualname__}", "test": test.id()}[finest]
-        if batch_size is not None and finest == "class" and not group:
-            count = class_counts.get(unit, 0)
-            class_counts[unit] = count + 1
-            unit = f"{unit}[{count // batch_size + 1}]"
-        add(f"group:{group}" if group else unit, test.id(), test)
-    return found
 
 
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
@@ -586,30 +509,15 @@ def marking():
         print(end, flush=True)
 
 
-def selection(patterns):
-    """unittest's -k patterns as fnmatch patterns: one without a * matches as a substring."""
-    return [pattern if "*" in pattern else f"*{pattern}*" for pattern in patterns]
-
-
-def selected(test, patterns, names):
-    """Whether a discovered test is selected: its id matches one of patterns, fnmatch patterns, when
-    there are any, and is one of names, or under one, when there are any. A module that failed to
-    import is always selected, so that its error reports as it would without a selection."""
-    if type(test).__module__ == "unittest.loader": return True
-    identity = test.id()
-    return (not patterns or any(fnmatch.fnmatchcase(identity, pattern) for pattern in patterns)) and \
-        (not names or any(identity == name or identity.startswith(f"{name}.") for name in names))
-
-
-def run_shard(name, tests, top, verbose, descriptors=(), timeout=PROCESS_LIMIT, chosen=None, halt=None):
-    """Run a shard's tests in a process of its own, which inherits descriptors and no other. It runs
-    in this process's directory, with top and then that directory on its sys.path, as `python3 -m
-    unittest discover` does. A name listed more than once runs once. With chosen, the ids of the
+def run_shard(name, tests, top, verbose, descriptors=(), timeout=PROCESS_LIMIT, chosen=None, halt=None, *, python):
+    """Run a shard's tests in a process of its own, of the interpreter python names (interpreters.own), which inherits
+    descriptors and no other. It runs in this process's directory, with top and then that directory on its sys.path,
+    as `python3 -m unittest discover` does. A name listed more than once runs once. With chosen, the ids of the
     shard's selected tests, a module the shard names whole runs only those. One still running after
     timeout seconds, or when a stop signal reaches this process (processes.forwarding_signals) or halt, a
     threading.Event, is set, is stopped, and its status is None. None when the stop came before it started."""
     patterns = None if chosen is None else [glob.escape(identity) for identity in dict.fromkeys(chosen)]
-    command = [sys.executable, "-c", SHARD, str(top), json.dumps(patterns), *(["-v"] if verbose else []),
+    command = [python["path"], "-c", SHARD, str(top), json.dumps(patterns), *(["-v"] if verbose else []),
                *dict.fromkeys(tests)]
     began = time.monotonic()
     halted = (lambda: False) if halt is None else halt.is_set
@@ -631,13 +539,11 @@ def run_shard(name, tests, top, verbose, descriptors=(), timeout=PROCESS_LIMIT, 
             "seconds": time.monotonic() - began}
 
 
-def unimported_result(name, placeholders):
+def unimported_result(name, failures):
     """The result of a shard that stands for a module that failed to import in discovery, in a run that selects tests,
-    without running it: its import error, as unittest reports one."""
-    stream = io.StringIO()
-    unittest.TextTestRunner(stream).run(unittest.TestSuite(placeholders))
+    without running it: its import error, as unittest reports one (unittest_discovery.recorded)."""
     output = (f"{name} failed to import in discovery, so it is not run: under a selection its own process would "
-              f"select none of its tests\n{stream.getvalue()}")
+              f"select none of its tests\n{''.join(failures)}")
     return {"name": name, "tests": [name], "status": 1, "output": output, "ran": 0,
             "result": "FAILED (failed to import in discovery)", "seconds": 0.0}
 
@@ -716,13 +622,13 @@ def reason_lines(reasons, saved):
 # What each option of qk unittest is to the code that reads a lane's command besides the runner, by its dest, so that
 # none of that code keeps a list of options of its own that a new one could miss (vocaro/queuekeeper#259):
 #   "suite": which modules make the suite. Lane coverage reads it, and a rerun of one failed test keeps it.
-#   "shape": how the tests are split into processes and stopped. A rerun keeps it, and lane coverage passes over it.
+#   "shape": how the tests are split into processes, run and stopped. A rerun keeps it, and lane coverage passes over it.
 #   "pace": how fast, how loudly or in what order the run goes. A rerun drops it, and lane coverage passes over it.
 #   "selection": which of the suite's tests run. A rerun names its own test instead, and lane coverage reads it.
 # An option with no role here makes merge_queue.rerun_command and lane_coverage.unittest_discovery give up on the
 # command, saying which option it was, and core.test_parallel.Options fails.
 UNITTEST_ROLES = {"start_directory": "suite", "pattern": "suite", "top_level_directory": "suite",
-                  "split": "shape", "batch_size": "shape", "timeout": "shape", "check_clean": "shape",
+                  "split": "shape", "batch_size": "shape", "timeout": "shape", "check_clean": "shape", "python": "shape",
                   "jobs": "pace", "verbose": "pace", "fail_fast": "pace", "record_map": "pace",
                   "selectors": "selection", "names": "selection"}
 
@@ -755,6 +661,10 @@ def unittest_parser(add_help=True):
     parser.add_argument("--timeout", type=float, default=PROCESS_LIMIT, metavar="SECONDS",
                         help=f"seconds one process may run before it is stopped and left unmeasured "
                         f"(default {PROCESS_LIMIT})")
+    parser.add_argument("--python", metavar="PATH",
+                        help="discover and run the tests on this interpreter, such as .venv/bin/python, instead of "
+                        "Queuekeeper's own: a path, relative to the working directory, or a name on the PATH; Python "
+                        f"{interpreters.said(interpreters.OLDEST)} or later")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("-k", dest="selectors", action="append", default=[], metavar="PATTERN",
                         help="run only tests whose id matches PATTERN, as unittest's -k does: an fnmatch "
@@ -932,9 +842,16 @@ def discover_and_run(args, progress, bytecode):
     if refused:
         for line in refused: print(line, file=sys.stderr)
         return 1
+    python = interpreters.own()
+    if args.python is not None:
+        try: python = interpreters.chosen(args.python)
+        except ValueError as error:
+            # Not 1: that says that a test failed, and the merge queue would blame a rerun's entry for it.
+            print(f"queuekeeper unittest: --python {args.python}: {error}; nothing ran", file=sys.stderr)
+            return lane_results.NOT_STARTED
     # Not a run that a test of this lane starts, whose environment is the lane's too.
     if os.environ.get(RESULTS_VARIABLE) and not os.environ.get(SHARD_VARIABLE):
-        interpreters.keep(os.environ[RESULTS_VARIABLE])
+        interpreters.keep(os.environ[RESULTS_VARIABLE], python)
     checkout = before = None
     if args.check_clean:
         root = git_state.git(Path.cwd(), "rev-parse", "--show-toplevel")
@@ -952,15 +869,21 @@ def discover_and_run(args, progress, bytecode):
     # Discovery imports every module here, as unittest's own would, and each shard imports its own
     # again: from the top-level directory, then the directory queuekeeper runs in (#74). It sees the tree under
     # test's own copy of a package a plugin loaded from elsewhere, as each shard does (tree_imports).
-    with tree_imports((os.getcwd(), top, start)), marking():
-        discovered = discover(args, start, top)
+    if args.python is not None:
+        with processes.forwarding_signals(): discovered = discover_on(python, args, start, top, bytecode.held)
+    else:
+        with tree_imports((os.getcwd(), top, start)), marking():
+            discovered = unittest_discovery.discover(args, start, top)
     if isinstance(discovered, int):
         if checkout is not None and checkout_failure(checkout, before): return 1
         return discovered
+    tests, found, members, chosen = discovered
+    if args.fail_fast: found = recent_failures_first(found, members, start)
     # A stop signal, such as the SIGTERM supervise sends a lane's command at its timeout, stops the processes; the run
     # still ends with its summary and what it did not reach, and then by that signal (vocaro/queuekeeper#37).
     with processes.forwarding_signals(), bytecode.deleted(), recording(args) as recorded:
-        status = run_shards(args, top, *discovered, progress, checkout, before, bytecode.held)
+        status = run_shards(args, top, tests, found, members, chosen, progress, checkout, before, bytecode.held,
+                            python=python)
         recorded.append(status)
         return status
 
@@ -999,53 +922,37 @@ def recording(args):
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def discover(args, start, top):
-    """(tests, {shard: tests}, {shard: test ids}, the same for a run that selects tests or None) for what args
-    selects under start, or the status of a run that finds nothing to run."""
-    for directory in (os.getcwd(), str(top)):
-        if directory not in sys.path: sys.path.insert(0, directory)
-    loader, patterns = OriginLoader(), args.pattern or ["test*.py"]
-    # A test two patterns both match runs once: the first pattern's copy of it is kept.
-    tests, seen = [], set()
-    for pattern in patterns:
-        for test in flattened(loader.discover(str(start), pattern, str(top))):
-            if test.id() not in seen:
-                seen.add(test.id())
-                tests.append(test)
-    matching, selectors, chosen = " or ".join(patterns), selection(args.selectors), None
-    if selectors or args.names:
-        ids = {test.id() for test in tests}
-        unmatched = [name for name in args.names
-                     if not any(identity == name or identity.startswith(f"{name}.") for identity in ids)]
-        if unmatched:
-            print(f"queuekeeper unittest: no test discovered in {start} matching {matching} is or is under "
-                  f"{', '.join(unmatched)}", file=sys.stderr)
-            # No test id holds whitespace. On 2026-11-19 a session's 23 class names reached the runner as one, from
-            # `qk unittest $args` in zsh, which does not split an unquoted variable, and the message read as 23
-            # names that each matched nothing.
-            joined = [name for name in unmatched if len(name.split()) > 1]
-            if joined:
-                print(f"queuekeeper unittest: {len(joined)} NAME{'s' if len(joined) > 1 else ''} held several words "
-                      f"in one argument, such as {joined[0].split()[0]!r} and {joined[0].split()[1]!r}: pass each "
-                      "name as its own argument (zsh does not split an unquoted $var: write ${=var} or an array)",
-                      file=sys.stderr)
-            return NO_TESTS
-        tests = [test for test in tests if selected(test, selectors, args.names)]
-        if not any(type(test).__module__ != "unittest.loader" for test in tests):
-            print(f"queuekeeper unittest: no test discovered in {start} matching {matching} is selected by "
-                  + " and ".join(([f"-k {' or '.join(args.selectors)}"] if args.selectors else [])
-                                 + ([" or ".join(args.names)] if args.names else [])), file=sys.stderr)
-            return NO_TESTS
-    # Each shard's test ids, by which unreached_lines names what a run left unfinished. With a selection, a module
-    # a shard names whole passes its own to its process.
-    members = {}
-    found = shards(unittest.TestSuite(tests), args.split, loader.origins, members, batch_size=args.batch_size)
-    chosen = members if selectors or args.names else None
-    if not found:
-        print(f"queuekeeper unittest: no tests found in {start} matching {' or '.join(patterns)}", file=sys.stderr)
-        return NO_TESTS
-    if args.fail_fast: found = recent_failures_first(found, members, start)
-    return tests, found, members, chosen
+# What runs unittest_discovery.py in another interpreter: by its path, as one loaded from its folder would find
+# Queuekeeper's modules in place of its own and the project's.
+DISCOVERY = str(Path(unittest_discovery.__file__).resolve())
+PROGRAM = f"exec(compile(open({DISCOVERY!r}).read(), {DISCOVERY!r}, 'exec'), {{'__name__': '__qk_unittest_discovery__'}})"
+
+
+def discover_on(python, args, start, top, held=()):
+    """unittest_discovery.discover in a process of python, an interpreter as interpreters.chosen gives it, or the status of
+    a run whose discovery did not end by itself. The process inherits what a test process does (run_shards)."""
+    asked = {"options": {name: getattr(args, name) for name in unittest_discovery.OPTIONS},
+             "start": str(start), "top": str(top)}
+    with tempfile.TemporaryDirectory(prefix="qk-unittest-") as folder:
+        place = Path(folder, "discovered.json")
+        status, output = processes.bounded(
+            [python["path"], "-c", PROGRAM, json.dumps(asked), str(place)], timeout=args.timeout,
+            pass_fds=(*processes.held_locks(os.environ), *held), stop=stop_requested,
+            env={**os.environ, SHARD_VARIABLE: "1"})
+        with marking(): print(output, end="" if output.endswith("\n") or not output else "\n")
+        try: found = json.loads(place.read_text())
+        except (OSError, ValueError): found = None
+    if status is None:
+        why = stopped_result() if stop_requested() else f"timed out after {args.timeout:g}s"
+        print(f"Unmeasured: discovery on {interpreters.words(python)} {why}, so no test ran", file=sys.stderr)
+        return lane_results.UNMEASURED
+    if status or found is None:
+        print(f"queuekeeper unittest: discovery on {interpreters.words(python)} ended with status {status} before it "
+              "listed the tests; nothing ran", file=sys.stderr)
+        return 1
+    if isinstance(found, int): return found
+    tests, *rest = found
+    return [unittest_discovery.Test(*test) for test in tests], *rest
 
 
 # Seconds a stopped run waits for its running processes to end before its summary, each stopped at its next look
@@ -1053,16 +960,17 @@ def discover(args, start, top):
 STOP_WAIT = 4
 
 
-def run_shards(args, top, tests, found, members, chosen, progress=None, checkout=None, before=None, held=()):
+def run_shards(args, top, tests, found, members, chosen, progress=None, checkout=None, before=None, held=(), *,
+               python):
     """Run found, {shard: tests}, args.jobs at a time, print each one's output and then the run's summary, and return
     its status. tests are the discovered tests the run selected, members is {shard: test ids}, and chosen is
     members for a run that selects tests, else None. progress, a run_progress.Tracker, records each process as it
     starts and ends, in whatever order they end. With args.fail_fast, a process that fails has its failed tests run
     alone at once, and when one fails again the run stops what runs and starts nothing more (confirm). Each process
-    inherits the descriptors held."""
+    inherits the descriptors held and runs on python, an interpreter as interpreters.own gives it."""
     expected = {name: len(tests) for name, tests in found.items()}
     # The shards that stand for a module that failed to import in discovery, which unittest gave a placeholder.
-    placeholders = {test.id(): test for test in tests if type(test).__module__ == "unittest.loader"}
+    placeholders = {test.id: test.failure for test in tests if test.module == "unittest.loader"}
     unimported = {name: [placeholders[identity] for identity in members[name]] for name in found
                   if members.get(name) and all(identity in placeholders for identity in members[name])}
     # Counted for the reader of an admitted run's output, whose progress folder on another Mac it cannot read.
@@ -1081,7 +989,8 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
         if halt.is_set() or not result["status"]: return
         ids = failed_ids(result["output"], found[result["name"]])
         if not ids: return
-        again = run_shard(f"{result['name']} again", ids, top, False, descriptors, args.timeout, halt=halt)
+        again = run_shard(f"{result['name']} again", ids, top, False, descriptors, args.timeout, halt=halt,
+                          python=python)
         if again is None or halt.is_set(): return
         repeated = failed_ids(again["output"], ids) if again["status"] else []
         result["again"] = (f"-- {', '.join(repeated)} failed again alone ({again['result']}, {again['seconds']:.1f}s): "
@@ -1096,7 +1005,7 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
         try:
             # Under a selection, its process would select none of the module's tests and say only that none ran.
             result = unimported_result(name, unimported[name]) if chosen is not None and name in unimported \
-                else run_shard(name, *arguments, halt=halt)
+                else run_shard(name, *arguments, halt=halt, python=python)
             if halt is not None and result is not None: confirm(result)
             return result
         finally:
@@ -1184,7 +1093,7 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
     # Not "Ran N tests": the shards' own lines already count every test once.
     summary = (f"queuekeeper unittest: {total} tests ({skipped} skipped) in {len(results)} processes, {args.jobs} at a time, "
                f"{time.monotonic() - began:.1f}s: " + verdict(failed, unmeasured, left if stopped == HALTED else None))
-    print(interpreters.SAID + interpreters.words(interpreters.own()), summary, sep="\n", flush=True)
+    print(interpreters.SAID + interpreters.words(python), summary, sep="\n", flush=True)
     if progress is not None: progress.summary = summary
     if failed:
         # They quote what the failed tests printed.
@@ -1201,8 +1110,7 @@ def test_places(tests):
     it: a test whose id is under no module or class, as a module that failed to load is, stands for both itself."""
     places = {}
     for test in tests:
-        identity, cls = test.id(), type(test)
-        module, owner = cls.__module__, f"{cls.__module__}.{cls.__qualname__}"
+        identity, module, owner = test.id, test.module, f"{test.module}.{test.owner}"
         if module == "unittest.loader" or not identity.startswith(f"{module}."): module = owner = identity
         elif not identity.startswith(f"{owner}."): owner = identity
         places[identity] = (module, owner)
@@ -1237,6 +1145,7 @@ def rerun(args, names):
     """The command that runs names alone, with args's suite and selection."""
     return [*own_launcher(), "unittest", "-s", args.start_directory,
             *(["-t", args.top_level_directory] if args.top_level_directory else []),
+            *(["--python", args.python] if args.python else []),
             *(word for pattern in args.pattern or () for word in ("-p", pattern)),
             *(word for selector in args.selectors for word in ("-k", selector)), *names]
 

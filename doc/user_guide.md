@@ -2233,8 +2233,8 @@ can compare it with a previous gate even after the local receipt has been replac
 run the line comes from the execution Mac's receipt.
 
 The summary's `Python:` line and the receipt's `pythons`, a list of `path` and `version`, name the
-Python that `qk unittest` ran the lane's tests under, or that Queuekeeper started the lane's `qk`
-command with. A group has them for each lane, under `lanes.NAME`. A lane whose command finds an
+Python that `qk unittest` ran the lane's tests on, its `--python` if it has one, or that Queuekeeper
+started the lane's `qk` command with. A group has them for each lane, under `lanes.NAME`. A lane whose command finds an
 interpreter of its own has neither, since Queuekeeper does not know which it was. `qk unittest` also
 prints its Python on the line before its own summary, in a lane or not.
 
@@ -2785,6 +2785,22 @@ it reports skipped XCTest tests as passed and prints no total to count.
   `"test"`) splits that finely anyway, and one that sets `serial_group = "NAME"` runs in one
   process with the rest of its group, in turn. The slowest process bounds the run, so split a
   module that dominates.
+- **Python.** Tests run on the Python that runs `qk` unless `--python PATH` names another, 3.12 or
+  later, which then discovers the suite and runs every test process with its own packages. It needs no
+  Queuekeeper, and every option works on it. PATH is a path, relative to the directory the run starts in,
+  or a command on the `PATH`. One that is missing, too old or no Python ends the run with exit 127 before
+  any test module loads. The run prints the interpreter's version and path before its summary, and the
+  merge queue's reruns of a failed test keep the option.
+
+  A relative path also works on another Mac, but the interpreter must be there: Queuekeeper doesn't send
+  a `.venv` that Git ignores. For a project that uv manages, let `uv run` make the environment on the Mac
+  that runs the tests, as a lane's `command`:
+
+  ```json
+  ["uv", "run", "--locked", "qk", "unittest", "--python", ".venv/bin/python", "-s", "tests"]
+  ```
+
+  By hand, put `qk admit --` before the same words, so that admission chooses the Mac before uv runs.
 - **Counting.** Each process's output prints whole under a line naming it. A process that ran fewer
   tests than discovery found for it fails.
 - **Progress.** The first line names a folder under `.build/queuekeeper/runs/` that `qk progress`
@@ -7215,7 +7231,7 @@ to their result.
 | 70 | Queuekeeper itself could not start (a plugin did not load), so nothing ran |
 | 75 | Busy, held, or the wait reached its limit; from `qk queue status --idle`, the queue is not idle. From `qk land --wait` it does not say that the commit is queued: read the last line or `queued` in `--json` |
 | 78 | A Mac is misconfigured or no executor can meet the requested isolation |
-| 127 | A lane's command could not start |
+| 127 | A lane's command could not start, or `qk unittest --python` named no usable Python |
 
 ### Output
 
