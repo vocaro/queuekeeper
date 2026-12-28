@@ -293,6 +293,8 @@ def receive(stream, directory, build, size, developer_dir, progress=None):
     simctl's own storage. Only an image of exactly size bytes is added, and whatever fails removes
     the staged file, so a failed copy adds nothing and leaves nothing behind. Return None once the
     image is added, else why it was not. progress, given the bytes received so far, may raise to stop."""
+    # The other Mac named it, and it becomes a file name here.
+    if not re.fullmatch(r"[A-Za-z0-9]+", build): return f"{build!r} is no runtime build"
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     partial, staged = directory / f"{build}.dmg.partial", directory / f"{build}.dmg"

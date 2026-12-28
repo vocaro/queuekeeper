@@ -369,6 +369,21 @@ def protected_run_password(root):
         os.close(descriptor)
 
 
+def own_run_password(kept):
+    """The password in kept, a file that keep_unlocked wrote or the owner wrote by hand. One that other accounts can
+    read, as an editor leaves it, is closed to them first, and the run goes on. Raises ValueError for one that is no
+    file of this account's."""
+    with open(kept, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("it is not a regular file that belongs to this account")
+        if info.st_mode & 0o077:
+            os.fchmod(stream.fileno(), 0o600)
+            print(f"queuekeeper: other accounts could read {kept}, which holds the login password: only yours can now. "
+                  "Change that password if others use this Mac", file=sys.stderr, flush=True)
+        return stream.read()
+
+
 def restart_check():
     """Measure the receiving SSH session exactly as work uses it, without reporting secret-related details."""
     session = host_context.session()
@@ -405,10 +420,13 @@ def unlock_for_run(root, unlock=None, *, protected=False):
     if not protected and not path.is_file():
         raise offload_host.Refusal(f"{kept} holds the password of {path}, which is not there", fix)
     try:
-        password = protected_run_password(root) if protected else kept.read_bytes()
+        password = protected_run_password(root) if protected else own_run_password(kept)
         if password is None: return None
     except OSError as error:
         raise offload_host.Refusal(f"{kept} cannot be read: {error}", fix) from None
+    except ValueError as error:
+        if protected: raise
+        raise offload_host.Refusal(f"{kept} cannot be used: {error}", fix) from None
     if protected and not path.is_file():
         raise offload_host.Refusal(f"{kept} holds the password of {path}, which is not there", fix)
     # A file the owner wrote by hand may end in a newline, which no typed password does.

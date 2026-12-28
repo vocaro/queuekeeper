@@ -3,7 +3,7 @@ tests/integration/test_remote.py's RemoteRuntimeTests run it end to end through 
 import ast
 import base64
 import contextlib
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -144,6 +144,16 @@ class RegistrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least 1 run"): words("--repeat", "0")
         for given in (["--erase"], ["--template"], ["--only", "A/a"]):
             with self.subTest(given), self.assertRaisesRegex(ValueError, "give --repeat N too"): words(*given)
+
+
+class ReceivedNameTests(unittest.TestCase):
+    def test_a_build_that_is_no_file_name_of_its_own_is_refused_before_anything_is_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            staging = Path(folder) / "staging"
+            for build in ("../elsewhere", "/tmp/x", "a/b", "", "22A1.."):
+                with self.subTest(build=build):
+                    self.assertIn("is no runtime build", runtime_host.receive(BytesIO(b"x"), staging, build, 1, "/X.app"))
+            self.assertFalse(staging.exists())
 
 
 class HostProgramTests(unittest.TestCase):

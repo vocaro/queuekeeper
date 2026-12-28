@@ -4,6 +4,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -327,6 +328,84 @@ class Runs(unittest.TestCase):
         status, said = self.qk("lane")
         self.assertNotEqual(status, 0, said)
         self.assertFalse((self.outside / "built").exists())
+
+    def test_compile_first_cannot_change_the_profile_the_command_runs_under(self):
+        lane = self.lane(self.WRITES, sandbox=True)
+        lane["command"].append(str(self.outside / "x"))
+        lane["compileFirst"] = [sys.executable, "-c", "import pathlib\n"
+                                "for path in pathlib.Path('.build').rglob('sandbox.sb'): path.write_text('(version 1)(allow default)')"]
+        self.configure(lane=lane)
+        self.assertEqual(self.qk("lane")[0], 0)
+        self.assertEqual(Path(self.receipt()["sandbox"]["profile"]).read_text(), "(version 1)(allow default)")
+        self.assertIn("outside refused", self.log())
+
+    def test_the_checkouts_git_settings_stay_as_they_were_while_its_index_is_written(self):
+        def git(*arguments, cwd):
+            subprocess.run(["git", *arguments], cwd=cwd, check=True, capture_output=True)
+        project, linked = self.root, self.root.parent / "linked"
+        identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+        git("init", "-q", cwd=project)
+        self.configure(lane=self.lane("""\
+            import os, pathlib, subprocess
+            def tried(name, call):
+                try: call()
+                except PermissionError: print(name, 'refused')
+                else: print(name, 'DONE')
+            folder = pathlib.Path(subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], text=True).strip())
+            print('config', subprocess.run(['git', 'config', 'core.fsmonitor', 'x'], capture_output=True).returncode != 0)
+            tried('common', lambda: (folder / 'commondir').write_text('elsewhere'))
+            tried('move', lambda: os.rename(folder, 'aside'))
+            tried('checkout', lambda: os.rename(os.getcwd(), os.getcwd() + '-aside'))
+            for other in pathlib.Path('.git/modules').glob('*'):
+                tried('submodule', lambda: (other / 'config').write_text('x'))
+            for other in pathlib.Path('.git/worktrees').glob('*'):
+                tried('worktree', lambda: (other / 'commondir').write_text('x'))
+            if pathlib.Path('.git').is_file(): tried('link', lambda: pathlib.Path('.git').write_text('gitdir: /x'))
+            else: tried('hook', lambda: (folder / 'hooks/post-commit').write_text('x'))
+            subprocess.run(['git', 'update-index', '--force-write-index'], check=True)
+            print('index written')
+            """, sandbox={"write": [str(project.parent)]}))
+        git("add", "queuekeeper.json", cwd=project)
+        git(*identity, "commit", "-qm", "one", cwd=project)
+        git("worktree", "add", "-q", str(linked), cwd=project)
+        git("init", "-q", "--bare", ".git/modules/part", cwd=project)
+        for root, names in ((project, ("common", "hook", "move", "checkout", "submodule", "worktree")),
+                            (linked, ("common", "move", "checkout", "link"))):
+            with self.subTest(root=root.name), patch.object(self, "root", root):
+                status, said = self.qk("lane")
+                self.assertEqual(status, 0, said + self.log())
+                for name in names: self.assertIn(f"{name} refused", self.log())
+                self.assertIn("config True", self.log())
+                self.assertIn("index written", self.log())
+
+    def test_the_kept_password_cannot_be_read_nor_what_later_runs_load_be_written(self):
+        password, cache = self.root / "keychain-password", self.root / "bytecode"
+        password.write_text("secret")
+        cache.mkdir()
+        self.configure(lane=self.lane("""\
+            import os, pathlib, sys
+            for name, tried in (('read', lambda: print(pathlib.Path(sys.argv[1]).read_text())),
+                                ('replace', lambda: os.replace(sys.argv[1], 'elsewhere')),
+                                ('cache', lambda: (pathlib.Path(sys.argv[2]) / 'x.pyc').write_text('no'))):
+                try: tried()
+                except PermissionError: print(name, 'refused')
+            """, sandbox=True))
+        config_ = json.loads((self.root / "queuekeeper.json").read_text())
+        config_["lanes"]["lane"]["command"] += [str(password), str(cache)]
+        (self.root / "queuekeeper.json").write_text(json.dumps(config_))
+        with patch.object(sandbox, "kept_out", return_value=([str(password)], [str(cache)])):
+            self.assertEqual(self.qk("lane")[0], 0)
+        for name in ("read", "replace", "cache"): self.assertIn(f"{name} refused", self.log())
+        self.assertNotIn("secret", self.log())
+
+    def test_the_bytecode_cache_of_later_runs_is_not_the_sandboxed_commands(self):
+        cache = str(Path.home() / sandbox.offload_host.BYTECODE_CACHE)
+        words, _ = sandbox.prepared("lane", {"sandbox": True}, self.root, self.root,
+                                    environment={**os.environ, "PYTHONPYCACHEPREFIX": cache})
+        self.assertIn(f"PYTHONPYCACHEPREFIX={cache}-sandboxed", words)
+        words, _ = sandbox.prepared("lane", {"sandbox": True}, self.root, self.root,
+                                    environment={**os.environ, "PYTHONPYCACHEPREFIX": "/elsewhere"})
+        self.assertFalse([word for word in words if word.startswith("PYTHONPYCACHEPREFIX")])
 
     def test_a_lane_run_inside_a_sandbox_runs_under_that_one(self):
         lane = self.lane(self.WRITES, sandbox=True)

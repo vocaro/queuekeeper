@@ -363,7 +363,7 @@ def main(argv, project=None):
     for root in roots: registry.add(root)
     try: server = make(roots, args.port, args.bind, access) if access else make(roots, args.port, args.bind)
     except OSError as error:
-        taken = f"http://{'localhost' if args.bind == BIND else args.bind}:{args.port}/"
+        taken = f"http://{args.bind}:{args.port}/"
         ours = not access and error.errno == errno.EADDRINUSE and dashboard_at(args.bind, args.port)
         # A server restarting itself after a landing never stops one started since in its place.
         if ours and not args.no_replace and not os.environ.get(restartable.RESTARTED):
@@ -378,7 +378,7 @@ def main(argv, project=None):
                   + ("; --port 0 serves on any free port" if error.errno == errno.EADDRINUSE else ""), file=sys.stderr)
             return 2
     address = (f"https://{args.host}:{server.server_address[1]}/" if access else
-               f"http://{'localhost' if args.bind == BIND else args.bind}:{server.server_address[1]}/")
+               f"http://{args.bind}:{server.server_address[1]}/")
     print(f"queuekeeper: serving {len(server.app.repositories)} repositor{'y' if len(server.app.repositories) == 1 else 'ies'} "
           f"at {address}; Ctrl-C stops it", flush=True)
     if not access and args.bind not in (BIND, "localhost", "::1"):

@@ -8,6 +8,7 @@ terminal, or with --once, it prints the view once. It changes nothing: it reads 
 import argparse
 import contextlib
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -70,6 +71,9 @@ def environment_lines(record, width):
     return ["    " + line for line in (textwrap.wrap(words, max(1, width - 4)) if width else [words])]
 
 
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def gate_lines(state, now, width=None):
     lines = []
     for role, gate in sorted(((state.get("round") or {}).get("gates") or {}).items()):
@@ -120,6 +124,8 @@ def frame(name, state, recent_events, now=None, width=None):
             for record in views.environment_history(entry): lines.extend(environment_lines(record, width))
     if recent_events:
         lines += ["", "Events", *(f"  {words[11:]}" for words in reversed(views.lines("journal", {"events": recent_events})))]
+    # A commit's subject or a hold's words may hold control characters, which would move the cursor or change the screen.
+    lines = [CONTROL.sub("\N{REPLACEMENT CHARACTER}", line) for line in lines]
     if width: lines = [line if len(line) <= width else line[:max(0, width - 1)] + "…" for line in lines]
     return lines
 

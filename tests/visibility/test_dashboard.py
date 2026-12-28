@@ -1650,10 +1650,10 @@ class Command(Fixture):
             status, printed, errors = self.command("--port", "0")
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual(made[0].server_address[0], "127.0.0.1")
-        self.assertRegex(printed, r"serving 1 repository at http://localhost:\d+/; Ctrl-C stops it")
+        self.assertRegex(printed, r"serving 1 repository at http://127\.0\.0\.1:\d+/; Ctrl-C stops it")
         self.assertEqual(list(made[0].app.repositories), ["project"])
         self.assertEqual(registry.stored(), [str(self.repo)])
-        self.opened.assert_called_once_with(f"http://localhost:{made[0].server_address[1]}/")
+        self.opened.assert_called_once_with(f"http://127.0.0.1:{made[0].server_address[1]}/")
 
     def test_it_opens_no_browser_when_told_not_to_or_when_it_restarted_itself(self):
         visibility.switch("dashboard", True)
@@ -1799,13 +1799,13 @@ class Command(Fixture):
         with patch.object(server, "listeners", lambda port: [4242]), patch.object(server.os, "kill", kill):
             status, _, errors = self.command("--port", str(port), "--no-replace")
             self.assertEqual((status, stopped), (2, []))
-            self.assertIn(f"a dashboard already serves http://localhost:{port}/; without --no-replace", errors)
+            self.assertIn(f"a dashboard already serves http://127.0.0.1:{port}/; without --no-replace", errors)
             made = []
             with patch.object(server.http.server.ThreadingHTTPServer, "serve_forever", lambda served: made.append(served)):
                 status, printed, errors = self.command("--port", str(port))
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual(stopped, [(4242, server.signal.SIGTERM)])
-        self.assertIn(f"stopping the dashboard already at http://localhost:{port}/ (PID 4242)", printed)
+        self.assertIn(f"stopping the dashboard already at http://127.0.0.1:{port}/ (PID 4242)", printed)
         self.assertEqual(made[0].server_address[1], port)
         made[0].server_close()
 

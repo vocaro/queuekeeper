@@ -21,11 +21,12 @@ import secrets
 import select
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import plugins
+from . import offload_host, plugins
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Set in the environment of a sandboxed command, to the lane's name. A sandbox cannot be applied inside another
@@ -133,10 +134,11 @@ def darwin_folder(name):
     return found if found.startswith("/") else None
 
 
-def git_folder(tree):
-    """The git directory of the checkout tree, which a linked worktree keeps outside it, or None."""
+def git_folder(tree, kind="--absolute-git-dir"):
+    """The git directory of the checkout tree, which a linked worktree keeps outside it, or None. With kind
+    --git-common-dir, the one that it shares with the other worktrees."""
     try:
-        found = subprocess.run(["git", "-C", str(tree), "rev-parse", "--absolute-git-dir"], capture_output=True,
+        found = subprocess.run(["git", "-C", str(tree), "rev-parse", "--path-format=absolute", kind], capture_output=True,
                                text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -165,20 +167,58 @@ def writable(tree, directory, declared, environment=None):
     return found
 
 
+def git_settings(tree):
+    """The files of the checkout tree from which Git takes programs to run, or the folder that holds them: Git commands
+    that Queuekeeper runs there after the lane, outside the sandbox, would start what the lane named in them. The
+    submodules' and other worktrees' that exist when the lane starts are among them; the lane may add its own."""
+    folder = git_folder(tree)
+    if folder is None: return []
+    folder = os.path.realpath(folder)
+    shared = os.path.realpath(git_folder(tree, "--git-common-dir") or folder)
+    found = [os.path.join(folder, name) for name in ("config", "config.worktree", "hooks", "commondir", "gitdir")]
+    # A linked worktree's lane can write here only when its "write" names the folder.
+    if shared != folder: found += [os.path.join(shared, name) for name in ("config", "hooks")]
+    for kind, own in (("worktrees", ("config.worktree", "commondir", "gitdir")), ("modules", ("config", "hooks"))):
+        for place, folders, files in os.walk(os.path.join(shared, kind)):
+            if "HEAD" not in files or place == folder: continue
+            found += [os.path.join(place, name) for name in own]
+            folders[:] = [name for name in folders if name == "modules"] if kind == "modules" else []
+    link = os.path.join(os.path.realpath(tree), ".git")
+    return found if link == folder else [*found, link]
+
+
+def kept_out():
+    """(files the command may not read, folders in the writable ones that it may not write) of Queuekeeper's own: the
+    login password that `qk keychain keep-unlocked` keeps, and what later runs outside the sandbox load or start,
+    their bytecode cache and the python3 link of merge_queue.python_link."""
+    return ([os.path.realpath(home() / offload_host.FARM_ROOT / offload_host.KEYCHAIN_PASSWORD)],
+            [os.path.realpath(home() / offload_host.BYTECODE_CACHE),
+             os.path.join(os.path.realpath(tempfile.gettempdir()), f"queuekeeper-python-{os.getuid()}")])
+
+
 def quoted(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def profile(write, network, own_sockets, mark=None, proxy=None):
+def profile(write, network, own_sockets, mark=None, proxy=None, kept=((), ()), settings=()):
     """The Seatbelt profile's text: writes only to write and the devices, and the network as network says; unix
     sockets in own_sockets, the run's own folders, whatever it says, so that a test's server and client may talk.
     mark, the run's and lane's, is the message of every refusal the kernel logs of it (Refusals). A host the network
-    names is reached only through the proxy, on localhost's port proxy, which admits only those hosts (Proxy)."""
+    names is reached only through the proxy, on localhost's port proxy, which admits only those hosts (Proxy). kept is
+    what the command may neither read nor write (kept_out); a refusal there is no fault of the lane's to report. settings are
+    the checkout's Git settings, which it may read and not write (git_settings)."""
+    # A folder above one that is closed is not to be moved aside either, with another put in its place.
+    above = sorted({str(folder) for path in (*kept[1], *settings) for folder in Path(path).parents
+                    if any(folder.is_relative_to(place) for place in write)})
     marked = f" (with message {quoted(mark)})" if mark else ""
     lines = ["(version 1)", "(allow default)", f"(deny file-write*{marked})",
              "(allow file-write*", *(f"  (subpath {quoted(path)})" for path in write), f"  {DEVICES})",
              # Every program's loader writes to dtrace's helper and goes on when refused; no check needs it.
-             '(deny file-write-data (literal "/dev/dtracehelper") (with no-report))']
+             '(deny file-write-data (literal "/dev/dtracehelper") (with no-report))',
+             *(f"(deny file-read* file-write* (literal {quoted(path)}))" for path in kept[0]),
+             *(f"(deny file-write* (subpath {quoted(path)}) (with no-report))" for path in kept[1]),
+             *(f"(deny file-write*{marked} (subpath {quoted(path)}))" for path in settings),
+             *(f"(deny file-write-unlink{marked} (literal {quoted(path)}))" for path in above)]
     if "*" not in network:
         lines.append(f"(deny network*{marked})")
         for path in own_sockets:
@@ -238,13 +278,18 @@ def prepared(name, lane, tree, directory, file=PROFILE, environment=None, mark=N
         try: proxy = refusals.proxy(name, named)
         except OSError as error: raise Unusable(f"its sandbox's proxy for the hosts it names could not start: {error}") from None
     try:
-        applied(path, profile(write, said["network"], own, mark, proxy and proxy.port))
+        text = profile(write, said["network"], own, mark, proxy and proxy.port, kept_out(), git_settings(tree))
+        applied(path, text)
     except Unusable:
         if proxy is not None: proxy.close()
         raise
     address = [f"{variable}=http://127.0.0.1:{proxy.port}" for variable in PROXY_VARIABLES] + \
         ["NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"] if proxy else []
-    return [SANDBOX_EXEC, "-f", str(path), "/usr/bin/env", f"{INSIDE}={name}", *address], \
+    # Python's bytecode goes to a cache that only sandboxed commands load, where the run has one apart from the checkout.
+    if environment.get("PYTHONPYCACHEPREFIX") == str(Path.home() / offload_host.BYTECODE_CACHE):
+        address.append(f"PYTHONPYCACHEPREFIX={environment['PYTHONPYCACHEPREFIX']}-sandboxed")
+    # The text itself, not the file, which compileFirst can write to before the command starts.
+    return [SANDBOX_EXEC, "-p", text, "/usr/bin/env", f"{INSIDE}={name}", *address], \
         {"profile": str(path), "write": write, "network": said["network"] or "off",
          **({"proxy": f"127.0.0.1:{proxy.port}"} if proxy else {})}
 

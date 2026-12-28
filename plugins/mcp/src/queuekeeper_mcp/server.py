@@ -180,15 +180,22 @@ def own_command(toolkit=None):
     return Path(found) if found else None
 
 
-def launcher_for(directory, configured=None, toolkit=None):
+# The tools that only read, which run no launcher of a project other than the server's own when they can help it.
+READING = ("queue_wait", "queue_result", "queue_status", "queue_logs")
+
+
+def launcher_for(directory, configured=None, toolkit=None, *, own_only=False):
     """The words that run qk for directory, after the Python that runs them: the configured launcher; else the
     project's at or above directory, its own `scripts/qk`; else, for a project that holds none, as one need not
     since vocaro/queuekeeper#20, this Queuekeeper's own command with `--project` naming it (vocaro/queuekeeper#349).
-    The project is the nearest folder that holds a scripts/qk, a queuekeeper.json or a .git."""
+    The project is the nearest folder that holds a scripts/qk, a queuekeeper.json or a .git. With own_only, this
+    Queuekeeper's own command goes before the project's launcher, so that reading in a folder runs no script of it."""
     if configured: return [Path(configured)]
     for folder in [directory, *directory.parents]:
         candidate = folder / "scripts" / "qk"
-        if candidate.is_file(): return [candidate]
+        if candidate.is_file():
+            own = own_command(toolkit) if own_only else None
+            return [own, "--project", str(folder)] if own else [candidate]
         if any((folder / mark).exists() for mark in PROJECT_MARKS):
             own = own_command(toolkit)
             if own is None:
@@ -285,7 +292,9 @@ class Server:
             directory = Path(arguments.get("directory") or self.project).expanduser()
             if not directory.is_absolute(): directory = self.project / directory
             if not directory.is_dir(): raise Invalid(f"no directory {directory}")
-            launcher = launcher_for(directory.resolve(), self.launcher)
+            directory = directory.resolve()
+            launcher = launcher_for(directory, self.launcher,
+                                    own_only=name in READING and not directory.is_relative_to(self.project))
         except Invalid as error:
             if name not in NAMED:
                 self.reply(identifier, error={"code": -32602, "message": str(error)})

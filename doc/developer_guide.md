@@ -3134,7 +3134,8 @@ checks the commit out detached with the toolkit beside it, and runs `qk run` or 
 - **Bytecode apart.** The work's Python keeps its bytecode in `~/Library/Caches/queuekeeper/bytecode` on the
   Mac that runs it (`PYTHONPYCACHEPREFIX`), never in a `__pycache__` in the checkout, and a
   `PYTHONDONTWRITEBYTECODE` in the environment is cleared so that the cache is used. A cache the environment
-  already names stands. Without it each `qk` the work starts compiled every module again, about 0.5 s each.
+  already names stands. A sandboxed lane's command has one of its own beside it, `bytecode-sandboxed`, since it
+  cannot write to the one that later runs load. Without a cache each `qk` the work starts compiled every module again, about 0.5 s each.
   Deleting it loses nothing. The checkout slots' fixed paths bound what the checkouts themselves add. Work that runs
   Python from temporary folders adds each folder's bytecode for good, so `qk unittest` gives its tests a cache of
   the run's own (`parallel.own_bytecode`).

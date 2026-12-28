@@ -2,6 +2,7 @@
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -23,6 +24,11 @@ def entry(identifier, state, subject, **fields):
 
 
 class View(unittest.TestCase):
+    def test_control_characters_in_a_subject_do_not_reach_the_terminal(self):
+        lines = self.frame({"waiting": [{"id": "a", "state": "queued", "subject": "One\x1b[2J\rTwo\x9b"}]})
+        self.assertFalse([line for line in lines if re.search(r"[\x00-\x1f\x7f-\x9f]", line)])
+        self.assertTrue([line for line in lines if "One" in line and "Two" in line])
+
     def frame(self, state, told=(), **how):
         return watch.frame("project", {**IDLE, **state}, list(told), now=NOW, **how)
 

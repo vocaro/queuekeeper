@@ -5978,7 +5978,11 @@ def credentials(environment, path):
 
     SwiftPM clones private dependencies with git, and an SSH session cannot unlock the keychain
     that osxkeychain, Xcode's git default, reads. The variables reach only this run, so the
-    owner's own git configuration on another Mac is unchanged."""
+    owner's own git configuration on another Mac is unchanged. A file that other accounts can read, as an editor leaves
+    it, is closed to them."""
+    try:
+        if Path(path).stat().st_mode & 0o077: os.chmod(path, 0o600)
+    except OSError: pass  # git says why it cannot read it
     count = int(environment.get("GIT_CONFIG_COUNT", "0"))
     for offset, value in enumerate(["", f"store --file={shlex.quote(str(path))}"]):
         environment[f"GIT_CONFIG_KEY_{count + offset}"] = "credential.helper"

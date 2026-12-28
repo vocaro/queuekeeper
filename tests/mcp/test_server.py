@@ -1,5 +1,6 @@
 """The MCP server (queuekeeper_mcp): its protocol over stdio, the qk commands each tool runs, and progress."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -129,6 +130,27 @@ class Commands(unittest.TestCase):
         self.assertEqual(server.launcher_for(base / "deep/er"), [base / "scripts/qk"])
         self.assertEqual(server.launcher_for(base, "/elsewhere/qk"), [Path("/elsewhere/qk")])
         with self.assertRaises(server.Invalid): server.launcher_for(Path("/"))
+
+    def test_reading_elsewhere_runs_this_queuekeepers_command_and_not_the_folders_script(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        toolkit = fake_toolkit(base / "toolkit", "")
+        (base / "project/scripts").mkdir(parents=True)
+        (base / "project/scripts/qk").write_text("")
+        self.assertEqual(server.launcher_for(base / "project", toolkit=toolkit, own_only=True),
+                         [toolkit / "bin/qk", "--project", str(base / "project")])
+        self.assertEqual(server.launcher_for(base / "project", toolkit=toolkit), [base / "project/scripts/qk"])
+        with patch.object(server, "own_command", return_value=None):
+            self.assertEqual(server.launcher_for(base / "project", own_only=True), [base / "project/scripts/qk"])
+        self.assertEqual(set(server.READING), {tool["name"] for tool in server.TOOLS} - {"land"})
+        for name, directory, own_only in (("queue_status", base / "project", True), ("land", base / "project", False),
+                                          ("queue_status", base / "toolkit", False)):
+            with self.subTest(name=name, directory=directory):
+                running = server.Server(io.StringIO(), project=base / "toolkit")
+                arguments = {"directory": str(directory)}
+                with patch.object(server, "launcher_for", return_value=["qk"]) as chosen, \
+                        patch.object(running, "run", return_value={}):
+                    running.call(1, {"name": name, "arguments": arguments})
+                self.assertEqual(chosen.call_args.kwargs, {"own_only": own_only})
 
     def test_a_project_without_a_launcher_runs_this_queuekeepers_with_the_project_named(self):
         # vocaro/queuekeeper#349: projects dropped their scripts/qk (#20); the nearest folder that holds a
