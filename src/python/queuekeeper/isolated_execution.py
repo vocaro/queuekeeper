@@ -34,6 +34,14 @@ class NoVerdict(RuntimeError):
     """The attempt started but cannot establish a lane verdict."""
 
 
+def no_verdict_reason(error):
+    """The kind of failure, and Queuekeeper's own words for it. Other kinds, such as an OSError or one from decoding
+    what a guest sent, can hold paths or guest output, so only their names are given."""
+    name = type(error).__name__
+    if type(error) not in (ValueError, TimeoutError, isolation.Invalid, isolation.Unavailable) or not str(error): return name
+    return f"{name}: {' '.join(str(error).split())[:300]}"
+
+
 def provider_for(provider):
     """Operator-owned adapter lookup, independent of project plugin declarations (providers.adapter)."""
     return providers.adapter(provider)
@@ -526,6 +534,8 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                     attempt.run(limit)
                     ended = attempt.dispose(300, abandoned=processes.requested() is not None)
                 except Exception as error:
+                    # Before the recovery, which can fail too and would leave this reason unsaid.
+                    print(f"queuekeeper: isolated execution ended without a verdict: {no_verdict_reason(error)}", file=sys.stderr)
                     if attempt.record['owner'] is None:
                         from . import environment_attempts
                         ended = environment_attempts.recover(registry, attempt.record['id'], timeout=300)
@@ -533,7 +543,6 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                     else:
                         attempt.dispose(300, abandoned=True)
                     ended = attempt.record
-                    print(f"queuekeeper: isolated execution ended without a verdict: {type(error).__name__}", file=sys.stderr)
                     if ended['state'] != 'released':
                         raise NoVerdict('isolated environment needs verified recovery') from error
                 claim.confirm_end()

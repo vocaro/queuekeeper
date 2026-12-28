@@ -25,6 +25,8 @@ class GuestDesktop(unittest.TestCase):
     def test_a_refusal_after_the_launch_answered_says_why(self):
         key = "ab" * 32
         for refusal, wanted in ((desktop_service.seal(key, {"error": "work-not-quiescent"}), "still running when it ended"),
+                                (desktop_service.seal(key, {"error": "work-unconfirmed"}), "operation: work-unconfirmed$"),
+                                (desktop_service.seal(key, {"error": "/Users/qk-test/a file"}), "unknown reason$"),
                                 (desktop_service.seal(key, {"exitCode": 0}), "more than one answer")):
             guest = Login("ui")
             session = gui.Desktop(guest.recipe, "guest-only", guest.endpoint, time.monotonic() + host_isolation.stretched(60))

@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import time
 import uuid
 import zipfile
@@ -258,8 +259,10 @@ def signed_reply(recipe, reply):
                    "permission-automation": "review Automation approval for the pinned guest runner",
                    "permission-accessibility": "review Accessibility approval for the pinned guest runner",
                    "permission-screen-capture": "review Screen Recording approval for the pinned guest runner"}
-        raise ValueError("guest desktop service refused the operation: " + reasons.get(reply["error"],
-                         "protected operation or observation refused"))
+        # The service answers with fixed words of its own, so one without a sentence here can be shown as it is.
+        code = str(reply["error"])
+        if len(code) > 60 or not re.fullmatch(r"[a-z]+(-[a-z]+)*", code): code = "unknown reason"
+        raise ValueError("guest desktop service refused the operation: " + reasons.get(code, code))
     return reply
 
 
