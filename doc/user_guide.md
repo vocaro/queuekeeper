@@ -4887,9 +4887,9 @@ qk remote setup --check --toolchain book-tools --host here
 ```
 
 The report is the same. The check uses the `PATH` of the shell you run it in, as work you start there does, while
-another Mac is checked in its login shell. `--plan --host here` plans for this Mac too. Setup installs nothing on the
-Mac it runs on, so run the plan's steps there yourself. When a check keeps work off a Mac, the refusal gives
-the command that checks that Mac.
+another Mac is checked in its login shell. `--plan --host here` plans for this Mac, and setup without either
+[installs on it](#setting-up-the-mac-you-are-on). When a check keeps work off a Mac, the refusal gives the command that
+checks that Mac.
 
 If no Mac passes the check, nothing runs, and the lane exits 78 with each Mac's reason. The merge queue counts
 that as a run without a verdict. `qk doctor` warns of a toolchain that no Mac passes, and of a tool whose version
@@ -5001,6 +5001,22 @@ commands; missing evidence is reported as unverified. Check a changed declaratio
 `qk remote setup --check --rev COMMIT`, then run a trial lane with `qk remote run LANE --host NAME`
 before assigning its label. If a tool is installed in a standard directory outside the effective
 search path, add that directory to the toolchain's `paths` and repeat the checks.
+
+#### Setting up the Mac you are on
+
+```sh
+qk remote setup --toolchain book-tools --host here --rev COMMIT
+```
+
+This installs on the Mac you run it on, by the same steps as on another Mac: the same downloads beforehand, exclusive
+admission, approval and checks afterwards. It uses the `PATH` of your shell, as `--check --host here` does. Setup takes
+admission itself, so do not run it under `qk admit`.
+
+It refuses one case, whatever you approve: a Homebrew step that would replace the Python that runs setup, since every
+Queuekeeper process on this Mac may run from it too. The plan names it as a conflict. Run setup for this Mac from
+another one, or run the `brew upgrade` that the message gives while no Queuekeeper command or queue worker runs here. A
+`command` or `script` step can also replace that Python or Homebrew itself, and nothing can tell beforehand, so read such
+a step before you approve it.
 
 #### Downloading before the Mac is held
 

@@ -225,7 +225,9 @@ def fetch(plan, env, *, toolchains, safety, approved=False, limit=FETCH_LIMIT):
         states[label, name] = 'left'  # execute() says why, once it has checked again.
         if 'left' in prerequisites or not step.get('provider') or step.get('needs') or safety.conflicts(snapshot, step): continue
         early = 'to install' in prerequisites
-        if safety.approval(snapshot, step, env) and not approved:
+        asked = safety.approval(snapshot, step, env)
+        if safety.own_python(plan, asked): continue
+        if asked and not approved:
             # Homebrew may not know the package until the tool before it is installed.
             if not (early and step['provider'] in ('brew', 'brew-cask')): continue
             record = {'deferred': 'it needs approval as things are now'}
@@ -334,6 +336,9 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
             tools[name] = {**reading, 'action': 'owner', 'detail': ', '.join(step['needs']), 'step': step}
             continue
         asked = safety.approval(snapshot, step, env)
+        if own_change := safety.own_python(plan, asked):
+            tools[name] = {**reading, 'action': 'refused', 'detail': own_change}
+            continue
         if asked and not approved:
             tools[name] = {**reading, 'action': 'refused',
                            'detail': f"{safety.explain(asked)}. Review it, then repeat with {safety.APPROVE}"}
@@ -379,13 +384,18 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
     return {'passed': toolchains.passed(result), 'toolchains': result}
 
 
-def install(root, host, names, revision, *, json_output=False, approved=False, kept=None):
-    """Install the toolchains names as project root has landed them at revision, and return the exit status. kept, a
-    dict, receives the report."""
-    from . import remote, toolchain_plan, toolchain_safety, toolchains
+def install(root, there, names, revision, *, json_output=False, approved=False, kept=None):
+    """Install the toolchains names as project root has landed them at revision, on the Mac at there or with None on this
+    one, and return the exit status. kept, a dict, receives the report.
+
+    This Mac runs the same receiver as another, with the environment of this command in place of a login shell's, as
+    the check of this Mac does, and takes admission from the Queuekeeper that runs here."""
+    from . import farm, remote, toolchain_plan, toolchain_safety, toolchains
+    from .config import TOOLKIT_ROOT
 
     if not names:
         raise ValueError('Name the toolchain to install with --toolchain LABEL; use --plan to review')
+    host = there or farm.THIS_MAC[0]
     plan = toolchain_plan.build(root, host, names, revision)
     destination = sys.stderr if json_output else sys.stdout
     for line in toolchain_plan.lines(plan):
@@ -395,16 +405,20 @@ def install(root, host, names, revision, *, json_output=False, approved=False, k
                            'toolchain_safety': Path(toolchain_safety.__file__).read_text(),
                            'toolchain_install': source},
                'request': {'plan': toolchain_plan.for_target(plan), 'scripts': script_bytes(root, plan),
-                           'approved': approved}}
+                           'approved': approved}, **({} if there else {'toolkit': str(TOOLKIT_ROOT)})}
     data = json.dumps(request)
     if len(data.encode()) > TRANSFER_LIMIT:
         raise ValueError('Toolchain installation request is too large')
     receiver_source = source[:source.rindex("\nif __name__ == '__main__':")] + '\nreceiver()\n'
-    command = remote.host_command(receiver_source, '')
     retry = shlex.join(['qk', 'remote', 'setup', *[word for name in names for word in ('--toolchain', name)],
                         '--host', host, '--rev', plan['revision'], *([toolchain_safety.APPROVE] if approved else [])])
     try:
-        completed = remote.ssh(host, command, input=data, capture_output=True, text=True, timeout=FETCH_LIMIT + 2 * LIMIT + 120)
+        if there:
+            completed = remote.ssh(there, remote.host_command(receiver_source, ''), input=data, capture_output=True, text=True,
+                                   timeout=FETCH_LIMIT + 2 * LIMIT + 120)
+        else:
+            # No limit of its own: each part has one, and giving up on it would leave an install in admission's queue.
+            completed = subprocess.run([sys.executable, '-c', receiver_source], input=data, stdout=subprocess.PIPE, text=True)
         if completed.stderr:
             print(completed.stderr, file=sys.stderr, end='')
         if completed.returncode:
@@ -466,9 +480,14 @@ def receiver():
         for name in ('toolchains', 'toolchain_install', 'toolchain_safety'):
             (stage / f'{name}.py').write_text(request['modules'][name])
         (stage / 'request.json').write_text(json.dumps(request['request']))
-        checkout = Path(os.environ.get('QUEUEKEEPER_CHECKOUTS_DIR', str(Path.home() / 'Development'))) / 'queuekeeper'
+        checkout = Path(request.get('toolkit') or
+                        Path(os.environ.get('QUEUEKEEPER_CHECKOUTS_DIR', str(Path.home() / 'Development'))) / 'queuekeeper')
         if not checkout.is_absolute():
             raise ValueError('Queuekeeper checkouts directory must be absolute')
+        project = checkout
+        if not (project / 'queuekeeper.json').is_file():  # As a package manager installs it. Admission needs a project.
+            project = stage
+            (stage / 'queuekeeper.json').write_text(json.dumps({'schemaVersion': 1, 'name': 'Toolchain setup'}))
         # Admission names its command, which this keeps short enough to say what is installed.
         launcher = stage / 'install-toolchain'
         launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} toolchain_install.py install\n")
@@ -484,7 +503,7 @@ def receiver():
             print(json.dumps(found))
             return
         try:
-            command = [sys.executable, str(checkout / 'bin/qk'), '--project', str(checkout), 'admit', '--here', '--exclusive',
+            command = [sys.executable, str(checkout / 'bin/qk'), '--project', str(project), 'admit', '--here', '--exclusive',
                        '--time-limit', str(LIMIT), '--', './install-toolchain', described(request['request']['plan'], found['installs'])]
             completed = subprocess.run(command, cwd=stage, **output)
         finally: discard(found['fetched'])

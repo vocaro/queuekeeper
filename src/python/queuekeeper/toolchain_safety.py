@@ -260,6 +260,17 @@ def approval(snapshot, step, env, *, run=brew):
             "dependents": dependents} if reasons else None
 
 
+def own_python(plan, asked):
+    """Why a step on the Mac that the command itself runs on is refused whatever is approved, or None: it would replace
+    the Homebrew Python that runs setup there, under setup and every Queuekeeper worker."""
+    parts = Path(sys.executable).resolve().parts
+    if plan.get("host") != "here" or not asked or "Cellar" not in parts[:-1]: return None
+    formula = parts[parts.index("Cellar") + 1]
+    if not any(package["name"].rpartition("/")[2] == formula for package in asked["upgrades"]): return None
+    return (f"it would replace Homebrew's {formula}, which runs this setup. Run setup for this Mac from another Mac, or run "
+            f"`brew upgrade {formula}` yourself while no Queuekeeper command runs here, then repeat setup")
+
+
 def changes(packages):
     return ", ".join(f"{each['name']} {each['from']} -> {each['to']}" if each["from"] else each["name"] for each in packages)
 
@@ -377,7 +388,8 @@ def report(plan, env, *, run=brew):
             refused.append(f"{own}: {step['directory']} exists, though the tool does not pass; setup replaces no "
                            "directory, so inspect it, then move it away")
         asked = approval(snapshot, step, env, run=run)
-        if asked: approvals.append(asked)
+        if own_change := own_python(plan, asked): refused.append(f"{own}: {own_change}")
+        elif asked: approvals.append(asked)
     return {"requirements": requirements, "uncertainties": snapshot["uncertainties"], "conflicts": refused,
             "approvals": approvals, "lastChecks": readings, "effectivePaths": paths}
 

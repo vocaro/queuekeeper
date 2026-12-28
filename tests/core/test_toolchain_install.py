@@ -328,6 +328,52 @@ class FetchFirst(unittest.TestCase):
         self.assertEqual(log[5:], ['admitted ./install-toolchain demo/build: checking only'])
         self.assertTrue(report['passed'])
 
+    def install_here(self, **options):
+        """`qk remote setup --host here` with this folder's stand-ins, and its report, output and errors. What the
+        receiver's children print goes to the descriptor of sys.stderr."""
+        from queuekeeper import config, remote, toolchain_plan
+        plan = {'host': 'here', 'source': 'origin/main', **self.plan()}
+        report = {}
+        with patch.dict('os.environ', self.env, clear=True), patch.object(config, 'TOOLKIT_ROOT', self.root / 'queuekeeper'), \
+                patch.object(toolchain_plan, 'build', return_value=plan) as build, \
+                patch.object(remote, 'ssh', side_effect=AssertionError('reached another Mac')), \
+                (self.root / 'said').open('w+') as said, contextlib.redirect_stderr(said), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            status = toolchain_install.install(self.root, None, ['build'], None, kept=report, **options)
+            said.seek(0)
+            self.assertEqual(build.call_args.args[1], 'here')
+            return status, report, output.getvalue(), said.read()
+
+    def test_this_mac_is_set_up_as_another_is_with_its_own_queuekeeper(self):
+        self.brew()
+        self.command()
+        # Another checkout than the one that runs here must not be the one that admits.
+        self.env['QUEUEKEEPER_CHECKOUTS_DIR'] = str(self.root / 'elsewhere')
+        (self.root / 'elsewhere').mkdir()
+        status, report, output, said = self.install_here()
+        self.assertEqual(status, 1)
+        self.assertEqual(report['toolchains']['build']['sdk']['action'], 'refused')
+        self.assertIn('--allow-shared-changes', report['toolchains']['build']['sdk']['detail'])
+        self.assertIn('Recheck and resume: qk remote setup --toolchain build --host here --rev abc', said)
+        self.assertFalse((self.root / 'sdk').exists())
+        (self.root / 'rust').unlink()
+        (self.root / 'log').write_text('')
+        (self.root / 'cache/rust--1.0').unlink()
+        status, report, output, said = self.install_here(approved=True)
+        self.assertEqual((status, report['passed'], report['host']), (0, True, 'here'), said)
+        self.assertEqual((self.root / 'log').read_text().splitlines(), [
+            'free brew fetch --formula rust libpsl', 'free fetch sdk',
+            'admitted ./install-toolchain demo/build: rust, sdk', 'held brew install rust', 'held install sdk'])
+        self.assertIn('build: rust: ok (installed)', output)
+
+    def test_a_break_on_this_mac_names_how_to_pause_it(self):
+        (self.root / 'other').touch()
+        self.tools['other'] = {'verify': {'path': str(self.root / 'other')}}
+        self.command(fetch='true', install='rm other; touch sdk')
+        status, report, _, said = self.install_here(approved=True)
+        self.assertEqual((status, [each['name'] for each in report['broken']]), (1, ['demo/build/other']))
+        self.assertIn('qk farm pause here', said)
+
     def test_a_failed_fetch_installs_nothing_and_never_asks_for_the_mac(self):
         self.command()
         self.brew()
