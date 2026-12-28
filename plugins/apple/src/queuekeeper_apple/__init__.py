@@ -6,7 +6,7 @@ REQUIRES = ("queuekeeper_mac_desktop", "queuekeeper_mobile")
 
 def register():
     """Add the plugin to the core (queuekeeper.plugins.load)."""
-    from . import agents, command_options, disk, doctor, flakes, host_hooks, lane, lane_tests, settings, shims, stale_toolchain, stall_sample, system_crash, xcode_files
+    from . import agents, command_options, disk, doctor, flakes, host_hooks, lane, lane_tests, missing_toolchain, settings, shims, stale_toolchain, stall_sample, system_crash, xcode_files
     from queuekeeper import plugins
     if shims.environment not in plugins.COMMAND_WRAPPERS:
         plugins.COMMAND_WRAPPERS.append(shims.environment)
@@ -14,6 +14,8 @@ def register():
         plugins.STALL_EVIDENCE.append(stall_sample.commands)
     if stale_toolchain.host_fault not in plugins.HOST_FAULTS:
         plugins.HOST_FAULTS.append(stale_toolchain.host_fault)
+    if missing_toolchain.host_fault not in plugins.HOST_FAULTS:
+        plugins.HOST_FAULTS.append(missing_toolchain.host_fault)
     if system_crash.crash not in plugins.SYSTEM_CRASHES:
         plugins.SYSTEM_CRASHES.append(system_crash.crash)
     host_hooks.register(plugins)

@@ -6692,6 +6692,7 @@ class Worker:
         self.altered_files = self.altered_paths = None
         self.gate_host_fault = None
         self.gate_remote_host_fault = None
+        self.gate_missing_tool = None
         self.gate_system_crash = None
         # Check every lane together, including gates beside this one, before the first quick command,
         # setup, reuse probe or invocation of the batch's scripts/qk.
@@ -6937,8 +6938,11 @@ class Worker:
                     self.stopped_note = f"{rerun[lane]}, and it failed again"
                     with contextlib.suppress(OSError), log.open("a") as kept:
                         kept.write(f"\nqueuekeeper: {self.stopped_note}\n")
-                if status_ == lane_results.UNMEASURED and gate_host_fault(ran, lane_log, tested, began):
+                if status_ == lane_results.UNMEASURED \
+                        and (fault := gate_fault_receipt(ran, lane_log, tested, began)) is not None:
                     self.gate_host_fault = log
+                    if fault.get("hostFaultKind") == plugins.HOST_MISSING_TOOL:
+                        self.gate_missing_tool = (log, " ".join(str(fault.get("error")).split()))
                     if ran is not None and self.ran_on and gate_host_fault(
                             ran, lane_log, tested, began, receiver=(self.ran_on, lane)):
                         self.gate_remote_host_fault = log
@@ -9986,7 +9990,8 @@ class Worker:
                 report.write(message + "\n")
 
     def no_verdict(self, config, applied, result, log, runner):
-        """Retry a batch whose lanes gave no verdict until its limit, then send it back (older)."""
+        """Retry a batch whose lanes gave no verdict until its limit, then send it back (older), or hold the queue
+        when the last run could not run a tool its Mac has to have installed (plugins.HOST_MISSING_TOOL)."""
         queue = self.queue
         queue.mark(applied, QUEUED)
         attempted = tuple(entry["id"] for entry in applied)
@@ -10046,6 +10051,15 @@ class Worker:
         cause = runner.no_verdict_cause(result, log)
         gave = (f"the lanes gave no verdict in {self.no_verdicts} run{'' if self.no_verdicts == 1 else 's'} in a "
                 f"row, the last with exit {result}{runner.ran_where}, {cause}")
+        missing = getattr(runner, "gate_missing_tool", None)
+        if self.no_verdicts >= runs and missing is not None and missing[0] == log:
+            # Every later entry would end the same way, and nothing in the batch can fix it (vocaro/queuekeeper#682).
+            self.reset_no_verdict()
+            queue.hold(worded(SESSION, f"{runner.failed_lane} could not run a tool{runner.ran_where}, in the last of {runs} "
+                                       f"run{'' if runs == 1 else 's'} without a verdict: {missing[1]}. That is not "
+                                       "the batch's, and no entry is sent back. Get the owner's approval before "
+                                       f"installing anything; see {log}"))
+            return NO_VERDICT_OUTCOME
         if self.no_verdicts >= runs:
             reason = f"{gave}, the most queue.noVerdictRuns allows ({runs})" + runner.shared_timing(result, config)
             fields = {"failureKind": "host"} if self.only_host_faults else {}

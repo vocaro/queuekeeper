@@ -90,23 +90,29 @@ def fault(tool, gone, root, removed=()):
     return words + f" ({ISSUE})"
 
 
-def record_fault(words, results=None):
-    """Keep words in the lane's results, where host_fault finds them once the lane has failed."""
+def record_fault(words, results=None, name=FAULT):
+    """Keep words in the lane's results, in the file name, where host_fault finds them once the lane has failed."""
     results = os.environ.get("QUEUEKEEPER_RESULTS_DIR") if results is None else results
     if not results: return
     try:
         Path(results).mkdir(parents=True, exist_ok=True)
-        with (Path(results) / FAULT).open("a") as file: file.write(" ".join(words.split()) + "\n")
+        with (Path(results) / name).open("a") as file: file.write(" ".join(words.split()) + "\n")
     except OSError:
         pass
+
+
+def recorded(results, name=FAULT):
+    """The last fault record_fault kept in the file name of a lane's results, or None."""
+    try: lines = (Path(results) / name).read_text(errors="replace").splitlines()
+    except OSError: return None
+    lines = [line for line in lines if line.strip()]
+    return lines[-1] if lines else None
 
 
 def host_fault(results):
     """Why the lane whose results folder is results failed for a Metal Toolchain mount gone from its Mac, or None
     (queuekeeper.plugins.HOST_FAULTS): the last fault a build wrapper recorded there in this run."""
-    try: lines = (Path(results) / FAULT).read_text(errors="replace").splitlines()
-    except OSError: return None
-    lines = [line for line in lines if line.strip()]
-    if not lines: return None
+    words = recorded(results)
+    if words is None: return None
     from queuekeeper.plugins import HOST_BUILD_CACHE, HostFault
-    return HostFault(lines[-1], HOST_BUILD_CACHE)
+    return HostFault(words, HOST_BUILD_CACHE)

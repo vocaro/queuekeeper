@@ -152,6 +152,12 @@ name runs through a wrapper that recovers from two faults of a reused build fold
   checkout names it, or the rerun fails the same way, the lane ends unmeasured, not failed: the fault is
   the Mac's, not the change's, and the message says what to check.
 
+The same wrapper recognizes a build that fails because the Mac reports the Metal Toolchain missing
+(`cannot execute tool 'metal' due to missing Metal Toolchain`). It does not run the build again or
+install anything. It says `MISSING TOOLCHAIN` and what to do, and the lane ends unmeasured
+([Declared toolchains](../../../../doc/user_guide.md#declared-toolchains) shows how to keep such a lane
+off a Mac without it).
+
 ## Physical devices
 
 An iPhone can run one test session at a time, and nothing in Xcode stops two agents from installing

@@ -134,6 +134,7 @@
     "queuekeeper_apple.host_hooks",
     "queuekeeper_apple.lane",
     "queuekeeper_apple.map_recorder",
+    "queuekeeper_apple.missing_toolchain",
     "queuekeeper_apple.run_results",
     "queuekeeper_apple.settings",
     "queuekeeper_apple.shims",

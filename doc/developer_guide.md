@@ -1750,6 +1750,10 @@ events, and goes on to later entries. Newly arrived entries have their own retry
   faults every run cannot retry it without end. The worker log names the run as not counted. An
   older receipt with only `hostFault`, an interrupted dispatch, or an unmatched receiver leaves
   placement unchanged and counts.
+- **A tool missing from the Mac.** A receipt whose `hostFaultKind` is `HOST_MISSING_TOOL` counts toward
+  `queue.noVerdictRuns` and leaves placement unchanged, so another Mac may take the retry. If the last run the limit
+  allows ends so, `Worker.no_verdict` holds the queue for a session instead of sending the batch back
+  (vocaro/queuekeeper#682).
 - **Locked screens.** An exit 3, or a lane at its limit, whose last screen reading (receipt's
   `screenAfter`, else the log's last `screen:` line) shows a lock does not count; the lane runs next
   as `qk run --unlocked-screen LANE`. `LOCKED_SCREEN_RUNS` (5) runs in a row that started unlocked
@@ -4742,6 +4746,14 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   `results/toolchain-fault.txt`; the plugin's `plugins.HOST_FAULTS` reader returns it, and `cli.host_faulted`
   turns the lane's failure, a failed `compileFirst` build included, into unmeasured with that reason. It is
   tested only with stand-ins (vocaro/queuekeeper#281).
+- **A missing Metal Toolchain.** The same wrapper watches for `error: cannot execute tool '…' due to missing Metal
+  Toolchain` at the start of a line (`missing_toolchain`). It does not rerun the build. It writes the reason to
+  `results/missing-toolchain-fault.txt`, which a second `plugins.HOST_FAULTS` reader returns with the kind
+  `HOST_MISSING_TOOL`. In a run that started a test the line is a test's own output and does not count, since one
+  command builds before it tests. Only builds through the wrapper are covered, so not a script's own `xcrun metal`.
+  The words are from a real failure, but the handling is tested only with stand-ins (vocaro/queuekeeper#682).
+- **Host faults in a lane group.** `cli.perform` asks `host_faulted` for each lane of a group, whose results folder is
+  its own, and the group's receipt records the fault when every unmeasured lane has one (`cli.group_faulted`).
 
 ### Foreground internals
 

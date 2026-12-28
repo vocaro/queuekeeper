@@ -1340,9 +1340,9 @@ again. A Mac that cannot answer the check does not hold the queue.
 ### No verdict is not a failure
 
 A lane ends as **passed**, **failed** or **unmeasured**. A timeout, a lost connection, a Mac too
-busy to admit the lane, a misconfigured Mac, a screen that locked during a UI test or a build plan
-that names a Metal Toolchain mount macOS has since replaced (see [The simulator pool](#the-simulator-pool)) are all
-unmeasured. The worker waits for a Mac to settle (CPU under its busy limit and memory pressure
+busy to admit the lane, a misconfigured Mac, a screen that locked during a UI test, a build plan
+that names a Metal Toolchain mount macOS has since replaced (see [The simulator pool](#the-simulator-pool)) and a build
+that reports the Metal Toolchain missing are all unmeasured. The worker waits for a Mac to settle (CPU under its busy limit and memory pressure
 normal, for up to an hour) and runs the lanes again. A confirmed lock during a command that
 requires an unlocked screen ends that command early and records the lock as the reason.
 
@@ -1399,6 +1399,11 @@ take exclusive admission for the measurement. See [Choosing the request](#choosi
   `which queue.noVerdictRuns does not count` and how many such runs the batch has had. Five such runs
   of one batch send it back as the host's. A no-verdict run whose cause is not attributed to the host
   still counts.
+- **A missing Metal Toolchain** counts toward `noVerdictRuns`, and another Mac may take the next run. If the
+  last run allowed also ends so, the queue holds and sends no entry back. The hold names the Mac and
+  gives `xcodebuild -downloadComponent MetalToolchain`, which Queuekeeper never runs itself. Run
+  `xcrun --no-cache metal --version` on that Mac first: if it works, the component is there.
+  [Declare the toolchain](#declared-toolchains) to keep the lane off a Mac without it.
 - **A lane whose command could not start** (exit 127), and **a lane Queuekeeper itself could not
   start** in (exit 70, a plugin that did not load), hold the queue at once, since a
   rerun would fail the same way. If the batch's own commits break loading, that entry is found by
@@ -4945,6 +4950,27 @@ must be absolute or start with `~/`; they apply to verification and the named ad
 commands without changing the login profile. The existing build-tool wrappers still apply.
 A group uses the ordered paths of all its labels and verifies all its declared tools together.
 
+Xcode ships the Metal Toolchain, which compiles `.metal` files, as a separate download, and it can be missing
+after an Xcode update. Declare it for each lane that builds a package with such a file:
+
+```json
+{
+  "toolchains": {
+    "metal-toolchain": {
+      "tools": {
+        "metal": {"verify": {"command": ["xcrun", "--no-cache", "metal", "--version"]}}
+      }
+    }
+  },
+  "labels": ["metal-toolchain"]
+}
+```
+
+The command runs the compiler, while `xcrun -f metal` only finds a path. Without `--no-cache`, it once reported the
+toolchain missing on a Mac that had it, probably from a stale lookup cache. Whether a build can fail in that
+state too is not known; one that does leaves its lane unmeasured. To install the component on a Mac that fails
+the check, run `xcodebuild -downloadComponent MetalToolchain` there.
+
 ```sh
 qk remote setup --check --toolchain book-tools --host NAME
 ```
@@ -6751,6 +6777,8 @@ the checkout that names the old mount and runs once more, saying `STALE TOOLCHAI
 lane's `results/stale-toolchain.log`. A build that fails so again, or whose plan is outside the checkout,
 such as in `~/Library/Developer/Xcode/DerivedData`, leaves the lane unmeasured, not failed: nobody's entry
 is sent back, and the hold quotes what to remove ([No verdict is not a failure](#no-verdict-is-not-a-failure)).
+A build that says `missing Metal Toolchain` is another fault: the wrapper says `MISSING TOOLCHAIN` and does not
+run it again.
 
 ### Simulator hardware helpers
 
