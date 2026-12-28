@@ -1543,6 +1543,26 @@ class Flaky(unittest.TestCase):
         self.assertIn(f"This entry changes tests/test_flaky.py, a file of the failed tests {self.TEST}", why)
         self.assertNotIn("changes no file", why)
 
+    def test_a_rejection_names_the_docs_lane_whose_tests_the_gate_ran(self):
+        # vocaro/queuekeeper#694: beside code the gate runs that lane's tests, and the rejection still names the lane.
+        config = self.config()
+        gate = config["lanes"]["gate"]["command"]
+        config["lanes"]["guide-check"] = {"command": [*gate[:gate.index("unittest") + 1], "-s", "tests", "test_flaky"]}
+        config["queue"] = {**config.get("queue", {}), "unread": {"paths": {
+            "guide.txt": {"why": "only test_flaky reads it", "lanes": ["guide-check"]}}}}
+        self.publish(config)
+        self.commit("guide.txt", "both", "guide\n")
+        self.commit("src/python/fixturelib/deeper.py", "both", "DEPTH = 2\n", start="both")
+        self.plan.write_text("FF")
+        [identifier] = self.add("both")
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        entry = self.state(identifier)
+        self.assertEqual(entry["state"], "failed")
+        self.assertIn("the gate runs the tests of guide-check", said.getvalue())
+        self.assertNotIn("guide-check on ", said.getvalue())
+        self.assertIn("The gate runs the guide-check lane for the documents this entry changes, and its tests are among "
+                      "those that failed", entry["why"])
+
     def test_a_rejection_that_changes_a_file_the_failing_test_imports_names_it(self):
         why = self.rejected(("src/python/fixturelib/helper.py", "from . import deeper\nVALUE = 1  # changed\n"))
         self.assertIn(f"This entry changes src/python/fixturelib/helper.py, a file of the failed tests {self.TEST}", why)

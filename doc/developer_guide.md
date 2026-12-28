@@ -1007,7 +1007,8 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
   (`config.unselected`, which `config.unread` includes), so a batch of such paths takes the
   docs-only route in every kind of round, and `main` moving by one carries a pass over, with no
   second mechanism. `skips_by_inputs` tells such a path from a declared document, which alone
-  runs the docs lanes beside code (`docs_also`). `as_batch` drops `inputs` from a batch's own
+  runs the docs lanes beside code (`docs_also`), less those whose tests the gate runs in its own admission
+  (`gate_held`, #694), which `Worker.narrow` adds to a narrowed gate. `as_batch` drops `inputs` from a batch's own
   settings. A gate lane group whose lanes give `inputs` has them all as its own
   (`config.lane_inputs`), and `group_members` picks the lanes a batch's paths select
   (`config.selected_members`). `Worker.gate` passes them as the group's arguments,
@@ -5379,7 +5380,9 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   a check a small suite with one purpose and a lane of its own name, and list the lane on each path
   the suite reads under `queue.unread.paths` in [queuekeeper.json](../queuekeeper.json). In the suite,
   assert that route with `config.unread_named`, and show with altered copies of the text that the
-  check fails.
+  check fails. Give the lane no more than a `qk unittest -s tests MODULE` command and a `timeout`: when
+  code changes too, the gate then runs the module, and the lane does not wait for admission first
+  (`merge_queue.gate_held`).
 - **The plugin lists.** `tests/core/test_plugin_lists.py` fails when a platform plugin, a folder
   under `plugins/` not named `visibility-*`, is missing from `queuekeeper-workspace.json`, is not
   linked from the README's [Plugins](../README.md#plugins) section, this guide's

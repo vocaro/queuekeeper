@@ -560,11 +560,12 @@ def home(name, modules):
     return None, name
 
 
-def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None):
+def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None, always=None):
     """What the map of lane says the batch at head needs of a qk unittest lane whose suite is (start directory, patterns),
     or raises Whole. unread says of a path whether no test can read it (config.unread). The result: {"names": the
     test names to run, classes and whole modules, "selected" and "total": classes, "map": its commit, "behind": how far
-    it is from head in commits, "why": why each name was chosen, "left": why the rest were not}."""
+    it is from head in commits, "why": why each name was chosen, "left": why the rest were not}. always is {test name:
+    why} of tests to run whatever the changes reach, each by its whole module."""
     behind = 0
     if found is None: found, behind = newest(root, lane, head, limit)
     old = found["commit"]
@@ -577,6 +578,10 @@ def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None):
                                                                for pattern in patterns or ["test*.py"]))
     reach.run(changed_files(root, old, head))
     reached = bool(reach.chosen or reach.whole)
+    for name, because in (always or {}).items():
+        module = name if name in modules else home(name, modules)[0]
+        if module is None: raise Whole(f"{name}, which must run, is in no test module")
+        reach.whole.setdefault(module, because)
     classes = found["classes"]
     # The module each class of the map is in. One in no module qk unittest discovers is a class a test module imports from
     # a helper, which a test id names by that module; it stands while the module's file is at head.

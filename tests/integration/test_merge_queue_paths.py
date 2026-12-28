@@ -1341,6 +1341,44 @@ class DocsOnly(Fixture):
                                                           "preflight": ["lint"]}}
         self.assertEqual(mq.lanes_of(listed, ["doc/a.md", "src/a.py"]), ["lint", "docs", "gate"])
 
+    def test_a_docs_lane_whose_tests_the_gate_runs_is_no_lane_of_its_own_beside_code(self):
+        """vocaro/queuekeeper#694: four such lanes each waited for admission before the gate, which ran their tests
+        again."""
+        def suite(*words): return {"command": ["python3", "scripts/qk", "unittest", *words]}
+        gate = suite("-s", "tests", "--split", "class", "--jobs", "8", "--check-clean")
+        declared = {"paths": {"doc/": {"why": "only the lists test reads it", "lanes": ["lists"]}}, "defaults": False}
+        both = ["doc/a.md", "src/a.py"]
+        def lanes_of(lists, gate=gate, queue=None, **lanes):
+            return mq.lanes_of({"lanes": {"gate": gate, "lists": lists, **lanes},
+                                "queue": {"unread": declared, **(queue or {})}}, both)
+        lists = {**suite("-s", "tests/", "core.test_lists"), "timeout": 60}
+        self.assertEqual(lanes_of(lists), ["docs", "gate"])
+        # Documents alone still run just the lanes they name.
+        config = {"lanes": {"gate": gate, "lists": lists}, "queue": {"unread": declared}}
+        self.assertEqual(mq.docs_lanes(config, ["doc/a.md"]), ["docs", "lists"])
+        self.assertEqual(mq.gate_held(config, both, ["gate"]), {"lists": ("gate", ["core.test_lists"])})
+        apart = {
+            "another suite": suite("-s", "checks", "core.test_lists"),
+            "other modules of the suite": suite("-s", "tests", "-p", "check*.py", "core.check_lists"),
+            "another top level": suite("-s", "tests", "-t", ".", "tests.core.test_lists"),
+            "no name": suite("-s", "tests"),
+            "a pattern of names": suite("-s", "tests", "-k", "lists", "core.test_lists"),
+            "an option no rerun knows": suite("-s", "tests", "--unadmitted", "core.test_lists"),
+            "no qk unittest": {"command": ["make", "lists"]},
+            "settings of its own": {**lists, "here": "it reads a file only this Mac has"},
+        }
+        for why, lane in apart.items():
+            with self.subTest(why=why): self.assertEqual(lanes_of(lane), ["docs", "lists", "gate"])
+        for why, whole in {"a gate of some tests": suite("-s", "tests", "core"), "a gate of another kind": {
+                "command": ["make", "test"]}}.items():
+            with self.subTest(why=why): self.assertEqual(lanes_of(lists, whole), ["docs", "lists", "gate"])
+        # A gate group holds them by its one qk unittest lane, when the batch's paths select that lane.
+        for inputs, expected in (("src/**", ["docs", "all"]), ("lib/**", ["docs", "lists", "all"])):
+            with self.subTest(inputs=inputs):
+                self.assertEqual(lanes_of(lists, {**gate, "inputs": [inputs]}, {"lanes": ["all"]},
+                                          app={"command": ["make", "app"], "inputs": ["src/**"]},
+                                          all={"parallel": ["gate", "app"]}), expected)
+
     def test_a_docs_entry_that_changes_a_path_an_older_entry_changes_waits_for_it(self):
         """Order is kept where two entries change a path in common: the docs entry waits for the older code entry,
         and then lands on the docs lanes in a round of its own, not in the code entry's gate."""
@@ -2361,6 +2399,8 @@ class DefaultDocsOnly(Fixture):
             with self.subTest(path=path):
                 self.assertEqual(mq.docs_lanes(own, [path]), [*always, *lanes])
                 self.assertFalse(mq.carried_over(path, own, set()))
+                # Beside code the gate runs those lanes' tests, so nothing waits for admission before it (#694).
+                self.assertEqual(mq.lanes_of(own, [path, "src/python/queuekeeper/config.py"]), [*always, "gate"])
         self.assertEqual(run(ROOT, "git", "ls-files", "--", "guides"), "")
         for path in ("assets/dashboard-farm.png",):
             with self.subTest(path=path):
@@ -2919,6 +2959,20 @@ class FunctionMapGates(Fixture):
             found = mq.Worker.narrow(worker, "base", "head", ["gate", "other"], [])
         self.assertEqual(found, {"gate": chose})
         self.assertIsInstance(chosen.call_args.args[3], Records)
+
+    def test_a_narrowed_gate_always_runs_the_tests_of_the_docs_lanes_it_holds(self):
+        # vocaro/queuekeeper#694: the map leaves out what reads a path queue.unread takes.
+        def suite(*words): return {"command": ["python3", "scripts/qk", "unittest", "-s", "tests", *words]}
+        main = {"lanes": {"gate": {**suite(), "testMap": True}, "lists": suite("core.test_lists")},
+                "queue": {"unread": {"paths": {"doc/": {"why": "only lists reads it", "lanes": ["lists"]}}}}}
+        worker = SimpleNamespace(queue=SimpleNamespace(main_checkout="/main"), checkout="/checkout", say=self.fail)
+        for changed, always in ((["doc/a.md", "src/a.py"], ["core.test_lists"]), (["src/a.py"], [])):
+            with self.subTest(changed=changed), patch.object(mq, "config_at", return_value=main), \
+                    patch.object(mq.isolation, "working_tree", return_value={}), \
+                    patch.object(mq.Worker, "isolation_for", return_value={}), \
+                    patch.object(mq.function_map, "choose", return_value=self.CHOICE) as chosen:
+                self.assertEqual(mq.Worker.narrow(worker, "base", "head", ["docs", "gate"], changed), {"gate": self.CHOICE})
+                self.assertEqual(list(chosen.call_args.kwargs["always"]), always)
 
     def test_a_recorded_lane_whose_map_cannot_say_runs_whole_and_says_why(self):
         class Records(mq.plugins.Recorder):

@@ -238,6 +238,19 @@ class Choosing(Repository):
         picked = self.choose(self.commit(**{"data/b.json": '{"b": 1, "c": 2}'}))
         self.assertEqual(picked["names"], ["test_a.B", "test_c.Isolated"])
 
+    def test_tests_that_must_run_join_the_selection_by_their_whole_module(self):
+        commit = self.commit(**{"data/b.json": '{"b": 1, "c": 2}'})
+        def choose(*names):
+            return function_map.choose(self.root, "gate", commit, ("tests", None), lambda path: False, found=self.map,
+                                       always=dict.fromkeys(names, "the lists lane's tests"))
+        for name in ("test_a", "test_a.A"):
+            with self.subTest(name=name):
+                picked = choose(name)
+                self.assertEqual(picked["names"], ["test_a", "test_c.Isolated"])
+                self.assertEqual((picked["selected"], picked["why"]["test_a"]), (3, "the lists lane's tests"))
+        with self.assertRaisesRegex(function_map.Whole, "test_gone, which must run, is in no test module"):
+            choose("test_gone")
+
     def test_a_data_file_no_class_read_runs_the_whole_lane(self):
         with self.assertRaisesRegex(function_map.Whole, "data/unread.txt changed, and no class was seen to read it"):
             self.choose(self.commit(**{"data/unread.txt": "y"}))
