@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 
-from . import command_list, lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
+from . import command_list, lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, load_peak, merge_queue, offload_host, \
     plugin_approval, direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import asked_labels, lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, needed_toolchains, unrun_carry_checks, project_checkout, \
@@ -837,11 +837,26 @@ def host_readings_ended(receipt, began):
     try:
         found = host_readings.take()
         if found is None and began is None: return
-        receipt["hostReadings"] = {**({"start": began} if began is not None else {}), **({"end": found} if found is not None else {})}
+        receipt["hostReadings"] = {**receipt.get("hostReadings", {}), **({"start": began} if began is not None else {}),
+                                   **({"end": found} if found is not None else {})}
         said = host_readings.words(receipt["hostReadings"])
         if said: print(said, file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001 - a reading only: it never stops a lane
         pass
+
+
+@contextlib.contextmanager
+def load_peak_kept(receipt):
+    """While entered, watch this Mac's load (load_peak); then keep what was ready to run when it was highest in the
+    receipt's `hostReadings.peak` and say it in one line, also for a command that was stopped at its limit."""
+    watch = load_peak.Watch()
+    try:
+        with watch: yield
+    finally:
+        with contextlib.suppress(Exception):
+            if watch.peak is not None:
+                receipt.setdefault("hostReadings", {})["peak"] = watch.peak
+                print(host_readings.PREFIX + load_peak.words(watch.peak), file=sys.stderr, flush=True)
 
 
 def footprint_recorded(root, config, name, lane, footprint, receipt):
@@ -3243,7 +3258,7 @@ def perform(argv, report, *, start_project=None):
                             asleep_began = remote.asleep()
                             command_began = time.time()
                             readings = host_readings_began(receipt)
-                            with lane_width.Meter() as footprint: result = execute(admission.interrupted)
+                            with lane_width.Meter() as footprint, load_peak_kept(receipt): result = execute(admission.interrupted)
                             host_readings_ended(receipt, readings)
                             # A failed build ran no test an alert could have disturbed.
                             if alerts is not None and not compile_failed(receipt): result = alerts.judged(result)

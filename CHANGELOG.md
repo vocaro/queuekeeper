@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A lane's log and receipt now say what was ready to run when the Mac's load was highest, if it reached 200 while the lane's command ran: a line such as `queuekeeper host: highest load, over 5 s: 496.4 at 17:34:01, with 488 threads of this user's ready to run: 455 under launchd_sim (1 tree, 256 processes)`, and `hostReadings.peak` in the receipt. A booting simulator shows as `launchd_sim`. It is a reading only and changes no admission (vocaro/queuekeeper#724).
 - When another Mac starts a run that also waited here, the slots its place kept on this Mac are free within seconds. Before, they stayed empty for up to three minutes more (vocaro/queuekeeper#494).
 - Each Mac now keeps about eight days of its admission log, in up to five files of 8 MB, and `qk admissions log` and `qk admissions usage` read them all. Before, a busy Mac kept about three days. **If a script copies `admissions.1.jsonl` and `admissions.jsonl` from another Mac**, add the older files, `admissions.2.jsonl` to `admissions.4.jsonl` (vocaro/queuekeeper#494).
 - **Clean users are not supported on macOS 27 or later; use a `clean-vm` profile there.** Queuekeeper cannot delete the accounts it creates on it, so the clean-user deployment tool's `policy`, `plan` and `apply` now refuse. A service installed earlier can still be drained and removed ([details](doc/user_guide.md#clean-user-service-pilot), vocaro/queuekeeper#573).

@@ -3280,6 +3280,13 @@ without a hook keeps working as before, each side registering or asking only wha
   alone, and a Mac without readings has no `hostReadings`. These are readings only
   (vocaro/queuekeeper#514, 2026-12-12): no limit, placement or admission reads them yet. The owner approved placing
   gates by room (booted simulators, swap growth) once readings from representative gates give its limits.
+- `load_peak.Watch` looks at the Mac's load every five seconds while a lane's command runs. At 200 or more it counts the
+  threads ready to run in the same user's processes, by program and by the process at the top of each tree, and the
+  receipt keeps the reading with the most as `hostReadings.peak`, also for a run stopped at its limit. A second `queuekeeper host:` line says it. A
+  booting simulator shows as threads under `launchd_sim`. The load is Mach's five-second average: macOS's one-minute
+  average (`vm.loadavg`, `os.getloadavg`, `uptime`) is computed in 32 bits and starts again from 0 each time it would
+  pass 1,024, so a low reading beside a busy CPU can follow a very high one (vocaro/queuekeeper#724). This too is a
+  reading only.
 
 A core with these hooks needs the matching Apple plugin to select and match the Xcode, and to reap simulators: an
 older Apple plugin registers none of them, so a dispatch then matches no Xcode and a reap stops nothing, though
