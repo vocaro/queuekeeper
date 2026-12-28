@@ -2739,7 +2739,8 @@ pinned baseline runner and starting-state probe before shipping project bytes. T
 `tart_guest` bootstrap stages the selected toolkit and workload and invokes `guest_main`
 in a new guest process. Keep the operator's inventory protected against concurrent manual
 VM changes. Network-none is enforced by the parent because it never attaches the other
-socket endpoint to a network. Outbound filtering and guest UI are separate capabilities.
+socket endpoint to a network. The contract's `network` field
+stays so that a registry another version wrote still reads, but nothing runs a value other than `none`.
 
 `isolated_wire` serializes trees and bounded byte transfers as data. `isolated_transport`
 uses a trusted receiving toolkit and a host-key-verified SSH connection to the physical

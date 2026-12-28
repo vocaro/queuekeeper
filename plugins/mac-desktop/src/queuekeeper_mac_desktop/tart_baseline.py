@@ -423,6 +423,8 @@ class Baselines:
             plan["attendedDesktopStage"] = True
         if item and item.get("doctorReplacement"):
             return dict(plan, action="pending", reason="registration has a pending doctor replacement")
+        if plan["network"] != "none":
+            return dict(plan, action="pending", reason="a VM has no network, so the approved recipe's network must be none")
         if request.get("network") not in (None, plan["network"]):
             return dict(plan, action="pending", reason="requested network differs from the operator's approved recipe")
         if (item and item["verifiedAt"] and item["source"] == source and
@@ -443,8 +445,6 @@ class Baselines:
                     plan["desktopFirstBoot"] = True
             except ValueError as error:
                 return dict(plan, action="pending", reason=str(error))
-        if plan["network"] == "outbound" and not tool.get("networkHelper", {}).get("found"):
-            return dict(plan, action="pending", reason="missing approved Softnet")
         if data.get("baselineSetups"):
             return dict(plan, action="pending", reason="an interrupted baseline setup needs operator recovery",
                         setupResources=sorted(data["baselineSetups"]))
@@ -1787,7 +1787,7 @@ else:
         left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with left, right:
             # A disconnected data link permits no guest network traffic. The guest agent uses vsock.
-            network = ["--net-fd", str(left.fileno())] if plan["network"] == "none" else ["--net-softnet"]
+            network = ["--net-fd", str(left.fileno())]
             child = subprocess.Popen([installation["executable"], "run", name, *flags, *network],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      pass_fds=(left.fileno(),), env={**os.environ, "TART_HOME": str(self.storage)})
@@ -1904,7 +1904,7 @@ def setup(request):
             sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap", "confirm", "delete")) > 1 or
             (any(request.get(key) for key in ("prepare", "stage", "bootstrap", "confirm", "delete")) and
              (request["recover"] or request["ipsw"] is not None)) or
-            not request["parentId"] or request["network"] not in (None, "none", "outbound") or
+            not request["parentId"] or request["network"] not in (None, "none") or
             type(request["recover"]) is not bool or
             not ((request["recover"] and request["ipsw"] is None and request["template"] is None) or
                  (not request["recover"] and ((request["ipsw"] in ("latest", "approved") and request["template"] is None) or

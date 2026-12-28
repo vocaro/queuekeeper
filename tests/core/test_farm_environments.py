@@ -256,7 +256,10 @@ class Commands(PrivateMac):
 
     def test_matching_contracts_on_different_macs_and_conflicts_in_a_combined_inventory(self):
         self.join()
-        options = ["--os", "macos-15.4", "--toolchain", "xcode-16.3", "--gui", "--network", "outbound"]
+        options = ["--os", "macos-15.4", "--toolchain", "xcode-16.3", "--gui", "--network", "none"]
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as refused:
+            farm.main(["vm", "add", VM[1], "--tart-template", "books-base", "--host", "here", "--network", "outbound"])
+        self.assertIn("invalid choice: 'outbound'", refused.getvalue())
         self.add("here", *options)
         self.add("worker", *options, "--capacity", "2")
         found = json.loads(self.qk("vm", "list", "--json"))

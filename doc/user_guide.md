@@ -2544,6 +2544,25 @@ A provider or collection failure gives no verdict (exit 3). If a dispatch may st
 it on its physical Mac with `qk doctor --isolation` before retrying. The reservation stays charged
 until recovery confirms disposal. A provider must return a verified end before the gate can pass.
 
+#### Isolated lanes have no network
+
+**A lane in a clean user or VM cannot reach the internet, your local network or the Mac it runs on.**
+A `git clone`, `npm install`, `pip install` or package download in it fails, and so does a test that calls
+a web service. No setting turns the network on: `--network` takes only `none`. This is deliberate, since
+no project has needed it yet
+([vocaro/queuekeeper#576](https://github.com/vocaro/queuekeeper/issues/576)).
+
+If a check needs the network, do one of these:
+
+- **Commit what it downloads.** The environment gets the project's committed files, its declared pinned
+  siblings and Queuekeeper, and nothing else, so packages in this Mac's caches are not there.
+- **Split the lane.** Isolate only the part that needs a clean Mac, and leave the part that uses the network
+  in an ordinary lane. A [sandbox](#sandboxing-a-lane) can limit that lane to the hosts you name.
+- **Prepare the VM.** Tools that every run needs belong in the
+  [approved baseline](isolation_operator_guide.md#preparing-and-qualifying-a-tart-baseline).
+
+If none of these fits your project, comment on that issue. It describes how named hosts could be allowed.
+
 #### Where each isolation decision is made
 
 - **A project configures** a lane's `isolation` requirement, described above, and optionally
@@ -4400,8 +4419,8 @@ active clean-user service requests its disposable qualification.
 - The contract describes the starting conditions that a profile promises on every host.
   `--contract-version` and `--runner-protocol` default to 1. `--os macos-15.4` and
   `--toolchain xcode-16.3` specify version identifiers. If omitted, these stay unknown
-  until verification. `--network` takes `none` (the default) or `outbound`. Only a VM
-  can request `--gui`.
+  until verification. `--network` takes only `none`, the default, since
+  [isolated lanes have no network](#isolated-lanes-have-no-network). Only a VM can request `--gui`.
 - `--capacity` limits simultaneous reservations on this Mac and defaults to 1. A profile
   adds no admission slots. Set the [resource budget](#resource-budgets-for-isolated-lanes) on its parent.
   Ownership defaults to `imported`. Use `--ownership managed`
@@ -4538,7 +4557,7 @@ qk farm users list --host here --json
 qk doctor --isolation --host here --provider users --profile cli-v1 --probe
 ```
 
-Use the actual profile's approved network policy and supported contract. In a synthetic project
+Use the actual profile's supported contract. In a synthetic project
 with a committed `clean-user:cli-v1` test lane, use the marker script in
 [the integrated qualification runbook](isolation_operator_guide.md#qualifying-isolated-gates-on-dedicated-macs).
 Commit `fail-pilot`, run `qk run --here account`, remove `fail-pilot` in a new commit, and run
@@ -4689,9 +4708,8 @@ Every attempt verifies the stopped baseline fingerprint and creates a uniquely n
 `qk-…` clone with independent writable files. The receiving Mac verifies its private
 Tart control socket and the guest's test identity, OS, Xcode, runner digest and starting
 conditions before sending the selected trees. The host passes a disconnected Ethernet
-socket to Tart. It enables no shared folders, clipboard, audio or USB accessories. A
-profile requiring outbound traffic is refused until a host filter can be independently
-verified. The command-line provider does not establish GUI or display readiness.
+socket to Tart, so [the guest has no network](#isolated-lanes-have-no-network). It enables no
+shared folders, clipboard, audio or USB accessories. The command-line provider does not establish GUI or display readiness.
 
 ##### Project choices and per-attempt resource cost
 

@@ -505,7 +505,7 @@ def environment_arguments(operations, name, provider, source):
         change.add_argument("--os", help="OS version identifier")
         change.add_argument("--toolchain", help="toolchain version identifier")
         change.add_argument("--runner-protocol", type=int, default=1)
-        change.add_argument("--network", choices=("none", "outbound"), default="none")
+        change.add_argument("--network", choices=("none",), default="none", help="a VM or clean user has no network")
         if name == "vm":
             change.add_argument("--gui", action="store_true")
             change.add_argument("--mode", choices=(offload_host.STRICT_MODE, offload_host.FRESH_MODE),

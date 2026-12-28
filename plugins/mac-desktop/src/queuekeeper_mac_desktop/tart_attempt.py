@@ -129,7 +129,7 @@ class TartAttempts:
         self.desktop_protocol = registration['desktopProtocol']
 
     def installation(self, profile, network):
-        if network != 'none': raise isolation.Unavailable('Tart outbound needs an independently verified host filter')
+        if network != 'none': raise isolation.Unavailable('a VM has no network, and this profile asks for one')
         found = self.base.tool.plan({'parentId': self.registry.parent, 'profile': profile,
                                     'network': network, 'install': False})
         if found['action'] != 'use-existing': raise isolation.Unavailable('compatible operator-approved Tart unavailable')
