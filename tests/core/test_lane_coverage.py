@@ -208,6 +208,18 @@ class Reading(Project):
         result = self.selected("python3", "scripts/qk", "unittest", "-s", "tests", "test_a.T")
         self.assertEqual(result["noLane"], ["tests/test_b.py: tests.test_b"])
 
+    def test_unadmitted_changes_nothing_of_what_qk_unittest_selects(self):
+        """A preflight lane passes it, and the command line takes it out before the runner's parser (#702)."""
+        self.python()
+        self.write("tests/test_b.py", "def test_y(): pass\n")
+        for command in (["qk", "unittest", "--unadmitted", "-s", "tests", "test_a"],
+                        ["python3", "scripts/qk", "--project", ".", "unittest", "-s", "tests", "test_a", "--unadmitted"]):
+            with self.subTest(command):
+                result = self.selected(*command)
+                self.assertEqual((result["unreadLanes"], result["noLane"]), ({}, ["tests/test_b.py: tests.test_b"]))
+        # python3 -m unittest has no such option, so a lane that gives it one fails when run.
+        self.assertEqual(self.selected("python3", "-m", "unittest", "discover", "--unadmitted")["result"], COULD_NOT_TELL)
+
     def test_a_name_pattern_cannot_be_read(self):
         self.python()
         self.assertEqual(self.selected("python3", "scripts/qk", "unittest", "-s", "tests", "-k", "x")["result"], COULD_NOT_TELL)
@@ -304,6 +316,7 @@ class ThisRepository(unittest.TestCase):
         modules = [path.relative_to(root).as_posix() for path in (root / "tests").rglob("test_*.py")]
         result = lane_coverage.report(root, config.load(root), tracked=modules)
         self.assertEqual((result["result"], result["withLane"]), (EVERY_TEST_HAS_A_LANE, len(modules)))
+        self.assertNotIn("repository-rules", result["unreadLanes"])
 
 
 class PluginReader(plugins.TestReader):
@@ -334,6 +347,19 @@ class Plugins(Project):
     def test_a_command_the_plugin_cannot_read_is_could_not_tell_and_a_record_is_counted(self):
         result = self.report({"spec": lane("spec")}, skip={"b/": "kept"})
         self.assertEqual((result["result"], result["skipped"], result["unreadLanes"]), (COULD_NOT_TELL, 1, {"spec": "it names no folder"}))
+
+    def test_a_plugins_reader_gets_its_runners_words_without_unadmitted(self):
+        given = []
+        class Reader(PluginReader):
+            def selection(self, root, words):
+                given.append(words)
+                return lane_coverage.NOTHING
+        with patch.object(plugins, "TEST_READERS", [Reader()]), patch.object(plugins, "RUNNERS", {("spec", "test")}):
+            for words in (["spec", "test", "--unadmitted", "a"], ["spec", "test", "--", "--unadmitted"],
+                          ["spec", "lint", "--unadmitted"]):
+                lane_coverage.read_command(self.root, ["qk", *words])
+        self.assertEqual(given, [["qk", "spec", "test", "a"], ["qk", "spec", "test", "--", "--unadmitted"],
+                                 ["qk", "spec", "lint", "--unadmitted"]])
 
     def test_without_the_plugin_its_command_is_unread_and_never_a_pass(self):
         with patch.object(plugins, "TEST_READERS", []):
