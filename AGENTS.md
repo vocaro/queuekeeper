@@ -58,7 +58,9 @@ Use the available Macs configured for the project and let Queuekeeper select an 
 through admission. When work needs a device, reserve it with `qk devices take` and run the device
 steps yourself. If a step requires physical access, human approval of a system prompt, or a system
 change such as installing a toolchain or changing settings or LaunchAgents, ask the operator to
-handle that step and complete the rest yourself. Pass the same instructions to any subagents.
+handle that step and complete the rest yourself. Do not hold a Mac under exclusive admission while
+you wait for a person: release it, ask, and take it again once they answer
+([Choosing the request](doc/user_guide.md#choosing-the-request)). Pass the same instructions to any subagents.
 
 Before reserving a physical device, read its use declaration and which hosts can reach it in
 `qk devices status`. A `standing` grant permits taking it whenever it is free. For `ask` or a missing
