@@ -31,6 +31,10 @@ SERVICE_ANSWER_WAIT = 180
 SHA = re.compile(r"[0-9a-f]{64}")
 # What a killed setup can leave running (Baselines.setup_program), and how long each signal gets to end it, in seconds.
 GUEST_SERVICES = "/System/Library/Frameworks/Virtualization.framework/"
+# A person works through Setup Assistant in this boot, so it has no shorter limit for each step.
+ATTENDED_LIMIT = 7200
+ATTENDED_WARNING = ("this boot holds the whole Mac, and nothing else starts there, until you shut the candidate down, "
+                    f"for up to {ATTENDED_LIMIT // 3600} hours")
 FIRST_BOOT_PROGRAM = re.compile(r"/qk-first-boot-[^/]+/first-boot$")
 LEFTOVER_WAIT = 15
 RESTORE_READER = '''import Foundation
@@ -553,6 +557,10 @@ class Baselines:
                     artifacts = tart_bootstrap.approved(self.registry.path.parent, profile)
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
+                if "firstBoot" in plan and "xcode" in artifacts and not artifacts["xcode"].get("licenseAccepted"):
+                    # Otherwise the guest would hold the whole Mac while its installer asks.
+                    return dict(plan, action="pending", reason="accept the license of this Xcode archive first, once for "
+                                f"all its VMs, with: qk farm vm license {profile} --host MAC; then review a new plan")
                 try:
                     files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan, desktop=plan.get("desktopFirstBoot", False),
                                                   generation=identity)
@@ -565,11 +573,11 @@ class Baselines:
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
-                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; initial qk-admin login is automatic; open the reviewed CLI installer using the disposable setup password; verified automatic-login disablement and password rotation are required before qualification"
-                          if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
+                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; initial qk-admin login is automatic; open the reviewed CLI installer using the disposable setup password; verified automatic-login disablement and password rotation are required before qualification; "
+                          f"it holds the whole Mac, and shuts the VM down when it waits {tart_first_boot.PERSON_LIMIT // 60} minutes for a person"
+                          if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished; " + ATTENDED_WARNING)
                 if "firstBoot" in plan:
-                    plan["xcodeLicense"] = ("accepted by the owner for this Xcode archive" if artifacts["xcode"].get("licenseAccepted")
-                                            else f"the installer will ask; accept it once with: qk farm vm license {profile} --host MAC")
+                    plan["xcodeLicense"] = "accepted by the owner for this Xcode archive"
                 if tart_bootstrap.COPY_KEY in artifacts:
                     copy = artifacts[tart_bootstrap.COPY_KEY]
                     plan["copyCompanion"] = {"sourceSha256": copy["sourceSha256"], "sha256": copy["sha256"]}
@@ -1331,7 +1339,9 @@ class Baselines:
                 raise ValueError("stopped candidate changed before native first boot")
             try:
                 status = tart_first_boot.run(executable, self.vm(name), directory)
-            except (OSError, processes.Interrupted, processes.TimedOut, processes.Unconfirmed) as error:
+            except processes.Unconfirmed as error:
+                raise GuestStopUncertain(f"{error}; reservation retained") from error
+            except (OSError, processes.Interrupted) as error:
                 raise GuestStopUncertain("native first boot was interrupted; reservation retained") from error
             if status == 2:
                 raise ValueError("native first boot cancelled or refused; restore a new candidate if its state changed")
@@ -1349,16 +1359,20 @@ with left, right:
                             stdin=subprocess.DEVNULL, pass_fds=(left.fileno(),))
     raise SystemExit(result.returncode)
 """
+        print("Attended setup: " + ATTENDED_WARNING + ".", file=sys.stderr, flush=True)
         installation = plan["installation"]
         command = [sys.executable, "-I", "-c", wrapper, installation["executable"], "run", name,
                    "--no-audio", "--no-usb-accessories", "--no-clipboard", "--dir=bootstrap:" + str(directory) + ":ro"]
         with tempfile.TemporaryDirectory(prefix="qk-attended-boot-") as temporary:
             try:
-                status = processes.run(command, cwd="/", log_path=Path(temporary) / "boot.log", timeout=7200,
+                status = processes.run(command, cwd="/", log_path=Path(temporary) / "boot.log", timeout=ATTENDED_LIMIT,
                                        kill_after=60, env={**os.environ, "TART_HOME": str(self.storage)})
             except processes.Unconfirmed as error:
                 raise GuestStopUncertain("attended guest may still be running; reservation retained") from error
-            except (processes.Interrupted, processes.TimedOut) as error:
+            except processes.TimedOut as error:
+                raise ValueError(f"attended setup reached its limit of {ATTENDED_LIMIT // 3600} hours while it waited for "
+                                 "a person to finish in the guest and shut it down; the VM is stopped") from error
+            except processes.Interrupted as error:
                 raise ValueError("attended setup ended without successful shutdown") from error
             if status:
                 raise ValueError("attended VM boot did not complete")

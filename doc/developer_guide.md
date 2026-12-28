@@ -2374,13 +2374,19 @@ account. `provisioned-desktop` generates that account's password on the parent M
 (`tart_bootstrap.desktop_password`), hands it over in the private bootstrap share and
 keeps it beside the candidate's record; the plan does not hold it. `qk farm vm license`
 records the owner's acceptance by Xcode archive digest in `xcode-licenses.json`, and the
-generated installer, whose digest the plan pins, applies or asks for the license
-accordingly. Only a typed `agree` at a terminal records it. Applying an attended step to
+generated installer, whose digest the plan pins, applies the license. A native plan is
+refused without that record, so the guest never asks. Only a typed `agree` at a terminal records it. Applying an attended step to
 another Mac runs the ordinary `--host here` command in Terminal there
 (`farm_vm.on_desktop`), so every console check still applies and a lost SSH connection
 does not stop the guest. The host supervises the first
 boot and records an attended transition only after the native guest's explicit
-stop marker and confirmed command exit. Cancellation before boot or after a
+stop marker and confirmed command exit. Every wait for a person in the native window is a
+`PersonWait.Need` in `main.swift`, ended by the one limit there. The installer starts such a wait by
+writing its fixed name in the status folder and ends it with `working`; when a wait ends the boot,
+the helper prints its name in a fixed line, and `tart_first_boot.NEEDS` words the error. A new
+question in the guest needs all three. Changing these sources changes only later plans: a VM's
+recorded first boot keeps the digests of its own time. The manual boot has only
+`tart_baseline.ATTENDED_LIMIT`. Cancellation before boot or after a
 confirmed shutdown does not qualify the candidate; a lost marker retains its
 admission and setup journal. The manual boot is also supervised so its process
 record can support recovery. The installed tools and standard identity still undergo ordinary CLI

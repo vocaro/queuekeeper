@@ -347,12 +347,25 @@ New native setups use the disposable setup password `queuekeeper`. It is
 valid only during attended setup. About a minute after the guest starts, the window
 opens the reviewed launcher by itself, and the launcher gives `sudo` the setup password.
 Leave the window in front and do not type in the guest meanwhile: the keystrokes stop
-while another window has the focus. The receiving Mac says aloud when it needs you: to
-click the window, to answer a permission prompt, or because the installer stopped. After the
-installer stops with a problem, the guest shuts down in 15 minutes unless you reopen the
-launcher, because the setup holds the whole Mac; that candidate is not used again. If it
-says that it could not open the installer, open **Install Queuekeeper CLI.command** from
-**My Shared Files → bootstrap** yourself. The installer turns automatic login off inside the
+while another window has the focus. If the Mac says that it could not open the installer, open
+**Install Queuekeeper CLI.command** from **My Shared Files → bootstrap** yourself.
+
+The setup holds the whole Mac, so it waits at most 15 minutes for a person at each of these
+points. The window shows what is needed, and the Mac says it aloud every three minutes:
+
+- the guest's window is not in front, so the installer cannot be opened;
+- the installer did not open after the window's last attempt;
+- the opened launcher does not start the installer, as when `sudo` asks for a password;
+- macOS asks for permission in the guest;
+- the reopened installer asks whether to continue;
+- the installer asks for the password of a `qk-test` account that you created;
+- the installer stopped with a problem and nobody reopened it.
+
+After that the guest shuts down, the Mac takes other work again, and the command's error says that
+nobody answered and what was needed. That candidate is not used again; restore a new one. The whole
+first boot also ends after 115 minutes.
+
+The installer turns automatic login off inside the
 guest and verifies the system status before proceeding. If it cannot verify Off,
 use guest System Settings → Users & Groups → Automatically log in as → Off and
 reopen the launcher. The installer also checks Off immediately before and after
@@ -438,8 +451,8 @@ At the **guest** administrator desktop, in Finder open **My Shared Files**,
 then **bootstrap**, and double-click **Install Queuekeeper CLI.command**.
 The read-only launcher verifies the guest administrator identity and reviewed
 installer hash before Terminal invokes guest `sudo`. Enter the temporary guest
-password. The installer asks about the Xcode license only when you have not
-[accepted it beforehand](#accepting-the-xcode-license-once). If Finder or macOS refuses to
+password. The plan is refused until you have
+[accepted the Xcode license](#accepting-the-xcode-license-once). If Finder or macOS refuses to
 open the launcher, use the normal guest Terminal procedure or the toolbar's
 **Type Installer Command** action. In guest Terminal, the command is:
 
@@ -450,20 +463,20 @@ sudo /bin/bash "/Volumes/My Shared Files/bootstrap/install-cli.sh"
 The pinned installer checks the dedicated virtual guest identity and all
 artifact hashes, installs the vendor-signed Python package and expands the
 Apple-signed Xcode archive, then applies the license you accepted for that exact
-archive, or shows it and asks. A declined license is offered again, up to three times.
+archive.
 It runs Xcode first launch, creates the separate standard `qk-test` account
 using the documented interactive password prompt with a generated secret,
 installs the reviewed RPC-only guest agent and daemon, and shuts down the guest
 on success. If macOS requests guest
-administration approval, review it personally. The installer waits up to 15 minutes
-for that answer and asks up to three times. It reports a prompt, timeout, authentication
+administration approval, review it personally. The guest shuts down after 15 minutes
+without that answer. The installer reports a prompt, timeout, authentication
 or command failure without relaying the password dialogue.
 
 New reviewed installers create private root-owned continuity checkpoints in the
 same disposable guest. If licensing or first launch was interrupted, double-click
 **Install Queuekeeper CLI.command** again. The installer verifies the completed
 Python installation and Xcode's Apple code signature, then offers to retry
-interactive licensing and first launch without repeating the archive extraction.
+licensing and first launch without repeating the archive extraction.
 After first launch is independently confirmed, the next checkpoint records a
 completed toolchain. Reopening the launcher validates the applicable checkpoint
 before offering recovery. Select `1` and Return to continue, or `2` and Return
@@ -511,8 +524,8 @@ qk farm vm license PROFILE --host NAME
 It names the Xcode build and archive digest of the profile's bootstrap manifest and links the
 license. Type `agree` to accept it. The receiving Mac records the archive's digest, and from then on
 the guest installer accepts the license for you in every VM made there from that archive. A new Xcode
-archive has another digest and asks again. A bootstrap plan says under `xcodeLicense` which applies;
-make a new plan after accepting. An agent must not answer this for you, and the command refuses
+archive has another digest and needs its own acceptance. A plan for a native first boot is refused until
+then, so that no guest holds the Mac while it asks; make a new plan after accepting. An agent must not answer this for you, and the command refuses
 without a terminal.
 
 #### Starting an attended step from another Mac
@@ -559,7 +572,9 @@ the Tart guest window with a disconnected link and clipboard, USB and audio
 integrations disabled. Tart documents the read-only directory mount at
 `/Volumes/My Shared Files/bootstrap` on macOS 13 or newer on both host and guest.
 An earlier compatible guest can use attended manual preparation with a separately
-qualified runner. The setup journal charges the receiving Mac
+qualified runner. **This boot can hold the whole Mac for up to two hours:** nothing else starts
+there until you shut the guest down, and nobody is reminded. After two hours Queuekeeper stops the
+guest. The plan and the command's output say so too. The setup journal charges the receiving Mac
 until the guest is stopped and the staging directory removed. No guest workload
 or qualification runs during this boot.
 

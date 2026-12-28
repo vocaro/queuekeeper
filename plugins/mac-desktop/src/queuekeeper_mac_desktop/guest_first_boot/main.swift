@@ -151,7 +151,7 @@ private enum LaunchStep {
 // Facts the guest leaves in its status folder. Only these names and when they
 // were written count; nothing the guest wrote is read or shown.
 private struct SetupSignals {
-    enum Fact: String, CaseIterable { case launched, consent, working, refused, finished }
+    enum Fact: String, CaseIterable { case launched, consent, choice, password, working, refused, finished }
     let directory: URL
     private var seen: [Fact: timespec] = [:]
 
@@ -170,6 +170,84 @@ private struct SetupSignals {
         }
         return fresh.sorted { ($0.1.tv_sec, $0.1.tv_nsec) < ($1.1.tv_sec, $1.1.tv_nsec) }.map(\.0)
     }
+}
+
+// The setup holds the whole Mac, so nothing waits for a person longer than this.
+private struct PersonWait {
+    // tart_first_boot.NEEDS says each of these in the error that ends the setup.
+    enum Need: String, CaseIterable { case window, installer, launcher, consent, choice, password, refused }
+    enum Step { case quiet, remind, expired }
+    static let limit: TimeInterval = 900
+    static let reminder: TimeInterval = 180
+    let need: Need
+    private let deadline: TimeInterval
+    private var due: TimeInterval
+
+    init(_ need: Need, now: TimeInterval) {
+        self.need = need
+        deadline = now + PersonWait.limit
+        // These two pass in seconds unless macOS or sudo is asking something.
+        due = now + ([.launcher, .consent].contains(need) ? 20 : 0)
+    }
+
+    mutating func step(now: TimeInterval) -> Step {
+        if now >= deadline { return .expired }
+        guard now >= due else { return .quiet }
+        due = now + PersonWait.reminder
+        return .remind
+    }
+
+    var status: String {
+        let request = switch need {
+        case .window: "Click the guest, use a US or ABC keyboard and release modifiers, so the installer can open."
+        case .installer: "Open My Shared Files, bootstrap, Install Queuekeeper CLI in the guest's Finder."
+        case .launcher: "The installer is starting. If guest Terminal asks for a password, type the administrator's."
+        case .consent: "Creating the test account. If macOS asks about Terminal, click Allow."
+        case .choice: "The installer asks how to go on. Answer 1 or 2 in guest Terminal."
+        case .password: "Type the qk-test password in guest Terminal."
+        case .refused: "The installer stopped. Read its message in guest Terminal, then reopen it."
+        }
+        return request + " The guest shuts down after \(Int(PersonWait.limit / 60)) minutes without that."
+    }
+
+    var spoken: String {
+        switch need {
+        case .window: "Queuekeeper: click the V M window so that setup can continue."
+        case .installer: "Queuekeeper: the V M setup could not open its installer. Please open it yourself."
+        case .launcher: "Queuekeeper: the V M setup is waiting for you. If the V M's Terminal asks for a password, type it."
+        case .consent: "Queuekeeper: the V M setup is waiting for you. If the V M shows a permission question, click Allow."
+        case .choice: "Queuekeeper: the V M setup asks how to go on. Answer in the V M's Terminal."
+        case .password: "Queuekeeper: the V M setup needs the test account's password in the V M's Terminal."
+        case .refused: "Queuekeeper: the V M setup stopped and needs you."
+        }
+    }
+}
+
+// What the setup waits for now, from the guest's facts and the window's own attempts.
+private struct SetupProgress {
+    private(set) var wait: PersonWait?
+    private(set) var installerAnswered = false
+
+    mutating func received(_ fact: SetupSignals.Fact, now: TimeInterval) {
+        installerAnswered = true
+        switch fact {
+        case .launched: needs(.launcher, now: now)
+        case .consent: needs(.consent, now: now)
+        case .choice: needs(.choice, now: now)
+        case .password: needs(.password, now: now)
+        case .refused: needs(.refused, now: now)
+        case .working, .finished: wait = nil
+        }
+    }
+
+    // Asking for the same thing again does not extend its limit.
+    mutating func needs(_ need: PersonWait.Need, now: TimeInterval) {
+        if wait?.need != need { wait = PersonWait(need, now: now) }
+    }
+
+    mutating func met(_ need: PersonWait.Need) { if wait?.need == need { wait = nil } }
+
+    mutating func step(now: TimeInterval) -> PersonWait.Step { wait?.step(now: now) ?? .quiet }
 }
 
 // Track only edges actually delivered. Cancellation releases pressed keys in
@@ -596,9 +674,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private let directory: URL
     private let materials: URL
     private var signals: SetupSignals
-    private var launcherAnswered = false
-    private var waitingForConsent: TimeInterval?
-    private var refusalExpires: TimeInterval?
+    private var progress = SetupProgress()
     private var stopTask: Task<Void, Never>?
     private var speech: Process?
     private var configurationLock: ConfigurationLock?
@@ -783,29 +859,19 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func followGuest() async {
         while !interrupted, !Task.isCancelled {
             for fact in signals.poll() {
-                if fact == .launched && !launcherAnswered {
-                    launcherAnswered = true
-                    typingTask?.cancel()
-                }
-                waitingForConsent = fact == .consent ? ProcessInfo.processInfo.systemUptime + 20 : nil
-                refusalExpires = fact == .refused ? ProcessInfo.processInfo.systemUptime + 900 : nil
-                switch fact {
-                case .launched, .working: typingStatus("The installer is running. Nothing to do for now.")
-                case .consent: typingStatus("Creating the test account. If macOS asks about Terminal, click Allow.")
-                case .refused:
-                    typingStatus("The installer stopped. Read its message in guest Terminal; the guest shuts down in 15 minutes.")
-                    announce("Queuekeeper: the V M setup stopped and needs you.")
-                case .finished: typingStatus("Setup is finished. The guest is shutting down.")
-                }
+                if !progress.installerAnswered { typingTask?.cancel() }
+                progress.received(fact, now: ProcessInfo.processInfo.systemUptime)
+                if let wait = progress.wait { typingStatus(wait.status) }
+                else if fact == .finished { typingStatus("Setup is finished. The guest is shutting down.") }
+                else { typingStatus("The installer is running. Nothing to do for now.") }
             }
-            // Account creation takes seconds unless macOS is asking something.
-            if let due = waitingForConsent, ProcessInfo.processInfo.systemUptime >= due {
-                waitingForConsent = ProcessInfo.processInfo.systemUptime + 180
-                announce("Queuekeeper: the V M setup is waiting for you. If the V M shows a permission question, click Allow.")
-            }
-            // A stopped setup holds the whole Mac. Reopening the installer clears this.
-            if let due = refusalExpires, ProcessInfo.processInfo.systemUptime >= due {
-                announce("Queuekeeper: the V M setup stopped and nobody continued it, so the V M is shutting down.")
+            switch progress.step(now: ProcessInfo.processInfo.systemUptime) {
+            case .quiet: break
+            case .remind:
+                if let wait = progress.wait { typingStatus(wait.status); announce(wait.spoken) }
+            case .expired:
+                typingStatus("Nobody answered. The guest is shutting down.")
+                announce("Queuekeeper: nobody answered the V M setup, so the V M is shutting down.")
                 interruption()
                 return
             }
@@ -831,18 +897,16 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         try? await Task.sleep(for: .seconds(60))
         var blocked = 0
         var attempt = 0
-        while !launcherAnswered, !interrupted, attempt < LaunchStep.attempts {
+        while !progress.installerAnswered, !interrupted, attempt < LaunchStep.attempts {
             guard typingTask == nil, copyTask == nil, let view = guestView, let window, let vm = machine,
                   typingAllowed(view, window, vm) else {
                 blocked += 1
-                if blocked == 30 {
-                    typingStatus("Click the guest, use a US or ABC keyboard and release modifiers, so the installer can open.")
-                    announce("Queuekeeper: click the V M window so that setup can continue.")
-                }
+                if blocked == 30 { progress.needs(.window, now: ProcessInfo.processInfo.systemUptime) }
                 try? await Task.sleep(for: .seconds(1))
                 continue
             }
             blocked = 0
+            progress.met(.window)
             typingStatus("Opening the installer (attempt \(attempt + 1)). Please do not type in the guest.")
             let steps = LaunchStep.plan(attempt)
             let task = Task { @MainActor [weak self] in
@@ -861,11 +925,10 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             await task.value
             attempt += 1
             // The launcher answers before it does anything else.
-            for _ in 0..<30 where !launcherAnswered && !interrupted { try? await Task.sleep(for: .seconds(1)) }
+            for _ in 0..<30 where !progress.installerAnswered && !interrupted { try? await Task.sleep(for: .seconds(1)) }
         }
-        if !launcherAnswered && !interrupted {
-            typingStatus("Open My Shared Files, bootstrap, Install Queuekeeper CLI in the guest's Finder.")
-            announce("Queuekeeper: the V M setup could not open its installer. Please open it yourself.")
+        if !progress.installerAnswered && !interrupted {
+            progress.needs(.installer, now: ProcessInfo.processInfo.systemUptime)
         }
     }
 
@@ -1044,6 +1107,11 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     func applicationDidResignActive(_ notification: Notification) { deactivateControls() }
 
     private func interruption() {
+        // For tart_first_boot.run, which says what the setup was waiting for when its limit ended it.
+        if !interrupted, let wait = progress.wait {
+            print("qk-first-boot-waiting-\(wait.need.rawValue)-v1")
+            fflush(stdout)
+        }
         interrupted = true
         deactivateControls()
         if !startRequested { finish(2); return }
@@ -1206,6 +1274,55 @@ MainActor.assumeIsolated {
     try! FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("refused"),
                                                 withDestinationURL: folder.appendingPathComponent("consent"))
     precondition(facts.poll().isEmpty)
+
+    // Every wait for a person speaks, repeats itself and ends by its limit.
+    for need in PersonWait.Need.allCases {
+        var wait = PersonWait(need, now: 1000), reminders: [TimeInterval] = [], ended: TimeInterval?
+        for now in stride(from: 1000.0, through: 2000, by: 1) where ended == nil {
+            switch wait.step(now: now) {
+            case .quiet: break
+            case .remind: reminders.append(now)
+            case .expired: ended = now
+            }
+        }
+        precondition(ended == 1900 && reminders.count == 5 && reminders[0] <= 1020)
+        precondition(!wait.status.contains("Nothing to do") && wait.status.contains("after 15 minutes") && !wait.spoken.isEmpty)
+    }
+    // The same waits as the guest signals them through the folder, unanswered and answered in time.
+    for (offset, (name, need)) in [("launched", PersonWait.Need.launcher), ("consent", .consent), ("choice", .choice),
+                                   ("password", .password)].enumerated() {
+        let time = Double(1000 + offset * 100)
+        var progress = SetupProgress()
+        write(name, at: time)
+        for fact in facts.poll() { progress.received(fact, now: 0) }
+        precondition(progress.installerAnswered && progress.wait?.need == need && progress.step(now: 899) == .remind)
+        var unanswered = progress
+        // A question asked again is still the same wait.
+        write(name, at: time + 10)
+        for fact in facts.poll() { unanswered.received(fact, now: 899) }
+        precondition(unanswered.step(now: 900) == .expired)
+        write("working", at: time + 20)
+        for fact in facts.poll() { progress.received(fact, now: 899) }
+        precondition(progress.wait == nil && progress.step(now: 5000) == .quiet)
+    }
+    var progress = SetupProgress()
+    progress.received(.refused, now: 0)
+    precondition(progress.step(now: 0) == .remind)
+    // Reopening a stopped installer starts another wait, not an endless one.
+    progress.received(.launched, now: 800)
+    precondition(progress.step(now: 900) == .remind && progress.step(now: 1700) == .expired)
+    // The window's own two waits, before the installer has answered.
+    for need in [PersonWait.Need.window, .installer] {
+        progress = SetupProgress()
+        progress.needs(need, now: 0)
+        precondition(!progress.installerAnswered && progress.step(now: 0) == .remind)
+        progress.met(need == .window ? .installer : .window)
+        precondition(progress.wait?.need == need)
+        var unanswered = progress
+        precondition(unanswered.step(now: 900) == .expired)
+        if need == .window { progress.met(.window) } else { progress.received(.working, now: 899) }
+        precondition(progress.wait == nil && progress.step(now: 5000) == .quiet)
+    }
     precondition(GuestKey.prepare(installerCommand)!.filter { $0.character == "\"" }.allSatisfy { $0.shifted && $0.code == 39 })
 
     for (flags, expected) in [(NSEvent.ModifierFlags.command, true), ([], false), ([.command, .shift], false),

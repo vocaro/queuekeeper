@@ -9,6 +9,7 @@ import plistlib
 from pathlib import Path
 import shutil
 import stat
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -566,7 +567,7 @@ class Baseline(PrivateMac):
         self.assertIn("fresh-provisioning CLI", self.plan(template=None, ipsw="approved")["reason"])
         self.assertFalse(self.registry.read().get("baselineSetups"))
 
-    def provisioned_candidate(self):
+    def provisioned_candidate(self, *, licensed=True):
         self.provisioned_fixture()
         candidate = self.apply(template=None, ipsw="approved")["template"]
         candidate, _ = self.bootstrap_fixture(candidate)
@@ -577,7 +578,11 @@ class Baseline(PrivateMac):
         entries["xcode"] = {"path": str(xcode), "sha256": tart.digest(xcode)}
         manifest.write_text(json.dumps(entries))
         self.approve()
+        if licensed: self.accept_license(xcode)
         return candidate, self.plan(template=candidate, bootstrap=True)
+
+    def accept_license(self, xcode):
+        tart_bootstrap.xcode_license(self.here, VM[1], self.recipe["xcodeBuild"], tart.digest(xcode))
 
     def test_provisioned_boot_pins_one_command_and_refuses_second_first_boot(self):
         candidate, plan = self.provisioned_candidate()
@@ -685,6 +690,7 @@ class Baseline(PrivateMac):
                           "desktop-installer": {"path": str(installer), "sha256": tart.digest(installer)}})
         manifest.write_text(json.dumps(entries))
         self.approve()
+        self.accept_license(xcode)
         plan = self.plan(template=candidate, bootstrap=True)
         self.assertEqual(plan["action"], "bootstrap")
         self.assertTrue(plan["desktopFirstBoot"])
@@ -826,6 +832,7 @@ class Baseline(PrivateMac):
             for key, path in (("xcode", xcode), *((key, folder / name) for key, name in tart_bootstrap.DESKTOP_FILES.items())):
                 entries[key] = {"path": str(path), "sha256": tart.digest(path)}
             manifest.write_text(json.dumps(entries))
+            self.accept_license(xcode)
             def boot(reviewed, name, directory): (self.baselines.vm(name) / "disk.img").write_text("first boot")
             with patch.object(self.baselines, "operator_console", return_value=True), \
                     patch.object(self.baselines, "native_first_boot", side_effect=boot):
@@ -1217,6 +1224,73 @@ class Baseline(PrivateMac):
         self.assertEqual(host.environment_reservations(4), (set(), False))
         self.assertFalse(self.registration().get("verifiedAt"))
         self.assertEqual(self.plan(template=candidate, bootstrap=True)["action"], "bootstrap")
+
+    @contextlib.contextmanager
+    def helper(self, lines, outcome):
+        """The native boot with only its Swift build and its helper process replaced."""
+        def run(argv, **options):
+            options["log_path"].write_text("\n".join(lines) + "\n")
+            if isinstance(outcome, Exception): raise outcome
+            return outcome
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(tart_first_boot, "built", return_value=contextlib.nullcontext(Path(folder) / "first-boot")), \
+                patch.object(tart_first_boot.processes, "run", side_effect=run):
+            yield
+
+    def test_a_wait_for_a_person_that_ends_the_native_boot_releases_the_mac_and_says_why(self):
+        candidate, _ = self.provisioned_candidate()
+        stopped, asked = "qk-first-boot-interrupted-stopped-v1", "qk-first-boot-waiting-consent-v1"
+        for outcome, limit in ((2, "nobody answered for 15 minutes"),
+                               (baseline.processes.TimedOut("fixture"), "limit of 115 minutes")):
+            with self.subTest(limit=limit), self.helper([asked, stopped], outcome), \
+                    self.assertRaisesRegex(ValueError, limit + ".*macOS's permission question.*the VM is stopped"):
+                self.apply(template=candidate, bootstrap=True)
+            self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+            self.assertFalse(self.registry.read()["baselineSetups"])
+            self.assertEqual(host.environment_reservations(4), (set(), False))
+        with self.helper([asked], 3), \
+                self.assertRaisesRegex(baseline.GuestStopUncertain, "permission question.*reservation retained"):
+            self.apply(template=candidate, bootstrap=True)
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
+    def test_a_vm_set_up_by_an_earlier_installer_stays_ready(self):
+        with tempfile.TemporaryDirectory() as folder:
+            window, script = Path(folder) / "main.swift", Path(folder) / tart_bootstrap.CLI_INSTALLER
+            window.write_text(tart_first_boot.SOURCE.read_text() + "// an earlier window\n")
+            script.write_text(tart_bootstrap.CLI_SOURCE.read_text() + "# an earlier installer\n")
+            for name in (tart_bootstrap.ROTATION_SOURCE,):
+                script.with_name(name).write_bytes(tart_bootstrap.CLI_SOURCE.with_name(name).read_bytes())
+            with patch.object(tart_first_boot, "SOURCE", window), patch.object(tart_bootstrap, "CLI_SOURCE", script):
+                candidate = self.set_up_desktop()
+                recorded = tart_first_boot.source_digest()
+        self.assertNotEqual(recorded, tart_first_boot.source_digest())
+        event = self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"][-1]
+        self.assertEqual(event["firstBoot"], {"version": tart_first_boot.FIRST_BOOT_VERSION, "sourceSha256": recorded})
+        current = tart_bootstrap.public(tart_bootstrap.approved(self.here, VM[1]), cli=True, desktop=True, generation=event["before"])
+        self.assertNotEqual(event["materials"][tart_bootstrap.CLI_INSTALLER], current[tart_bootstrap.CLI_INSTALLER])
+        # Neither changed source nor a missing license acceptance reaches a VM after its first boot.
+        (self.recipe_dir / tart_bootstrap.LICENSES).unlink()
+        self.update_service()
+        with self.staging(): self.apply(template=candidate, stage=True)
+        measure = lambda plan, recipe, name: {**self.probe(plan, recipe, name), "desktopProtocol": "desktop-v1-ui"}
+        with patch.object(self.baselines, "probe", side_effect=measure): self.apply(template=candidate)
+        self.assertEqual(self.plan(template=candidate)["action"], "ready")
+
+    def test_the_manual_boot_says_how_long_it_can_hold_the_mac(self):
+        candidate, _ = self.bootstrap_fixture()
+        plan = self.plan(template=candidate, bootstrap=True)
+        self.assertIn("holds the whole Mac", plan["reason"])
+        self.assertIn("up to 2 hours", plan["reason"])
+        for outcome, words in ((baseline.processes.TimedOut("fixture"), "limit of 2 hours while it waited for a person"),
+                               (baseline.processes.Interrupted(2, "fixture"), "without successful shutdown")):
+            with self.subTest(words=words), patch.object(self.baselines, "operator_console", return_value=True), \
+                    patch.object(baseline.processes, "run", side_effect=outcome), \
+                    patch("sys.stderr", new_callable=io.StringIO) as printed, self.assertRaisesRegex(ValueError, words):
+                self.apply(template=candidate, bootstrap=True)
+            self.assertIn(baseline.ATTENDED_WARNING, printed.getvalue())
+            self.assertFalse(self.registry.read()["baselineSetups"])
+            self.assertEqual(host.environment_reservations(4), (set(), False))
 
     def test_native_boot_uncertain_stop_retains_staging_and_admission_charge(self):
         candidate, _ = self.provisioned_candidate()
@@ -2048,9 +2122,13 @@ class Baseline(PrivateMac):
             self.assertEqual(send.call_args.args[1][-3:], ["--apply", "a" * 64, "--on-desktop"])
 
     def test_the_owner_accepts_one_xcode_archive_for_every_later_vm(self):
-        candidate, _ = self.provisioned_candidate()
-        plan = self.plan(template=candidate, bootstrap=True)
-        self.assertIn("qk farm vm license", plan["xcodeLicense"])
+        candidate, plan = self.provisioned_candidate(licensed=False)
+        # The guest would hold the whole Mac while its installer asked, so nothing starts before the owner accepts.
+        self.assertEqual(plan["action"], "pending")
+        self.assertIn(f"qk farm vm license {VM[1]} --host", plan["reason"])
+        with patch.object(self.baselines, "native_first_boot") as launch:
+            self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "pending")
+        launch.assert_not_called()
         facts = tart_bootstrap.xcode_license(self.here, VM[1], "27C47")
         self.assertFalse(facts["accepted"])
         with self.assertRaisesRegex(ValueError, "changed"):
@@ -2058,7 +2136,7 @@ class Baseline(PrivateMac):
         self.assertTrue(tart_bootstrap.xcode_license(self.here, VM[1], "27C47", facts["xcodeSha256"])["accepted"])
         accepted = self.plan(template=candidate, bootstrap=True)
         self.assertIn("accepted by the owner", accepted["xcodeLicense"])
-        self.assertNotEqual(accepted["artifacts"][tart_bootstrap.CLI_INSTALLER], plan["artifacts"][tart_bootstrap.CLI_INSTALLER])
+        self.assertEqual(accepted["action"], "bootstrap")
         record = self.recipe_dir / tart_bootstrap.LICENSES
         self.assertEqual(record.stat().st_mode & 0o777, 0o600)
         # Another Xcode archive is not covered.

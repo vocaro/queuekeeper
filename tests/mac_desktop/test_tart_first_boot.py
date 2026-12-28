@@ -163,6 +163,44 @@ class FirstBoot(unittest.TestCase):
                         with self.assertRaises(first_boot.processes.Unconfirmed):
                             first_boot.run(executable, Path("/candidate"), Path("/materials"))
 
+    def test_a_limit_that_ends_the_boot_says_that_nobody_answered_and_what_was_needed(self):
+        stopped, waits = "qk-first-boot-interrupted-stopped-v1", "qk-first-boot-waiting-{}-v1"
+        source = first_boot.SOURCE.read_text()
+        named = source.split("enum Need: String, CaseIterable { case ", 1)[1].split(" }", 1)[0]
+        self.assertEqual(named.split(", "), list(first_boot.NEEDS))
+        self.assertIn(f"static let limit: TimeInterval = {first_boot.PERSON_LIMIT}\n", source)
+        self.assertIn('print("qk-first-boot-waiting-\\(wait.need.rawValue)-v1")', source)
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "first-boot"
+            def boot(lines, outcome):
+                def run(argv, **options):
+                    options["log_path"].write_text("\n".join(lines) + "\n")
+                    if isinstance(outcome, Exception): raise outcome
+                    return outcome
+                with patch.object(first_boot.processes, "run", side_effect=run):
+                    return first_boot.run(executable, Path("/candidate"), Path("/materials"))
+            timed_out = first_boot.processes.TimedOut("fixture limit")
+            for name, words in first_boot.NEEDS.items():
+                with self.subTest(need=name):
+                    with self.assertRaisesRegex(ValueError, "nobody answered for 15 minutes.*the VM is stopped") as ended:
+                        boot([waits.format(name), stopped], 2)
+                    self.assertIn(words, str(ended.exception))
+                    with self.assertRaisesRegex(ValueError, "limit of 115 minutes.*the VM is stopped") as ended:
+                        boot([waits.format(name), stopped], timed_out)
+                    self.assertIn(words, str(ended.exception))
+                    # Without proof of a stop the Mac stays reserved, and the reason is still said.
+                    for outcome in (3, timed_out, first_boot.processes.Unconfirmed("private detail")):
+                        with self.assertRaises(first_boot.processes.Unconfirmed) as uncertain:
+                            boot([waits.format(name)], outcome)
+                        self.assertIn(words, str(uncertain.exception))
+                        self.assertNotIn("private detail", str(uncertain.exception))
+            with self.assertRaisesRegex(ValueError, "limit of 115 minutes; the VM is stopped"):
+                boot([stopped], timed_out)
+            # The operator's own cancellation is not an unanswered question.
+            self.assertEqual(boot([waits.format("consent"), stopped],
+                                  first_boot.processes.Interrupted(2, "fixture interruption")), 2)
+            self.assertEqual(boot([waits.format("unknown"), stopped], 2), 2)
+
     def test_standard_account_prompt_handles_eof_before_exit_and_never_echoes_secret(self):
         script = (first_boot.SOURCE.parent / "install-cli.sh").read_text().split("<<'PY'\n", 1)[1].split("# Begin account creation", 1)[0]
         namespace = {}
@@ -352,10 +390,10 @@ class FirstBoot(unittest.TestCase):
                 with self.subTest(value=value), self.assertRaises(RuntimeError) as refused: read()
                 self.assertNotIn(value.strip(), str(refused.exception))
 
-    def test_owner_accepted_license_is_applied_without_asking(self):
-        self.offline_recovery(True, accepted=True)
+    def test_an_unaccepted_license_refuses_before_any_installation(self):
+        self.offline_recovery(False, accepted=False)
 
-    def offline_recovery(self, desktop, accepted=False):
+    def offline_recovery(self, desktop, accepted=True):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             media = root / 'media'
@@ -524,6 +562,18 @@ elif name == 'launchctl':
                 return subprocess.run(['/bin/bash', str(installer), *arguments],
                                       env={**os.environ, 'FIXTURE': str(root), 'SUDO_USER': 'qk-admin', 'SUDO_UID': '501', **changes},
                                       capture_output=True, text=True, timeout=host_isolation.stretched(30))
+            if not accepted:
+                refused = run(FIXTURE_CHOICE='1')
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn('has not accepted the license', refused.stderr)
+                self.assertFalse(journal.exists() or xcode.exists())
+                self.assertNotIn('xcodebuild', log.read_text())
+                return
+            def signals():
+                """What the guest told the window since the last call, in order."""
+                told = sorted(status.iterdir(), key=lambda path: path.stat().st_mtime_ns)
+                for path in told: path.unlink()
+                return [path.name for path in told]
             self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes').returncode, 0)
             account.touch()
             self.assertNotEqual(run().returncode, 0)
@@ -541,12 +591,25 @@ elif name == 'launchctl':
             self.assertEqual((journal / 'state').read_text().strip(), 'license-ready')
             self.assertTrue(xcode.is_dir())
             self.assertFalse(account.exists())
+            signals()
             self.assertNotEqual(run(FIXTURE_CHOICE='2').returncode, 0)
+            # The question is named before it is asked, and its answer ends that wait.
+            self.assertEqual(signals(), ['choice', 'working', 'refused'])
+            # An unanswered one stays the last thing said, for the window to end by its limit.
+            (root / 'choice').unlink()
+            os.mkfifo(root / 'choice')
+            with subprocess.Popen(['/bin/bash', str(installer)], start_new_session=True, stdout=subprocess.PIPE,
+                                  env={**os.environ, 'FIXTURE': str(root), 'SUDO_USER': 'qk-admin', 'SUDO_UID': '501'},
+                                  stderr=subprocess.DEVNULL) as unanswered:
+                try:
+                    deadline = time.monotonic() + host_isolation.stretched(30)
+                    while not (status / 'choice').exists() and time.monotonic() < deadline: time.sleep(0.05)
+                    self.assertEqual(signals(), ['working', 'choice'])
+                    self.assertIsNone(unanswered.poll())
+                finally: os.killpg(unanswered.pid, 9)
+            (journal / 'active').rmdir()
+            (root / 'choice').unlink()
             self.assertNotEqual(run('--resume-standard-account').returncode, 0)
-            if not accepted:
-                # A declined license is offered again, a bounded number of times, instead of ending the setup.
-                self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_LICENSE_FAIL='yes').returncode, 0)
-                self.assertEqual(log.read_text().count('xcodebuild -license'), 4)
             self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_XCODE_SIGNATURE_FAIL='yes').returncode, 0)
             self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_FIRST_LAUNCH_FAIL='yes').returncode, 0)
             self.assertEqual((journal / 'state').read_text().strip(), 'license-ready')
@@ -559,9 +622,10 @@ elif name == 'launchctl':
             self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')
             self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes').returncode, 0)
             (journal / 'active').mkdir()
+            signals()
             self.assertNotEqual(run('--resume').returncode, 0)
+            self.assertEqual(signals(), ['working', 'refused'])
             (journal / 'active').rmdir()
-            self.assertEqual({p.name for p in status.iterdir()}, {'consent', 'refused'})
             # An unanswered permission prompt is asked again, a bounded number of times and without a traceback.
             steps.unlink()
             unanswered = run(FIXTURE_CREATE_ACCOUNT='no', FIXTURE_CREATE='3')
@@ -580,7 +644,7 @@ elif name == 'launchctl':
             repaired = run(FIXTURE_PASSWORD='0', FIXTURE_ROTATION_COMPILE_FAIL='yes')
             self.assertIn('could not compile', repaired.stderr)
             self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
-            self.assertIn('working', {p.name for p in status.iterdir()})
+            signals()
             # Put the synthetic checkpoint back for the operator's own route below.
             (journal / 'state').write_text('tools-ready\n')
             (journal / 'account').unlink()
@@ -601,7 +665,9 @@ elif name == 'launchctl':
             installer.write_text(reviewed)
             self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes', FIXTURE_VM='44444444-4444-4444-4444-444444444444').returncode, 0)
             self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes', FIXTURE_GROUPS='staff admin').returncode, 0)
+            signals()
             self.assertNotEqual(run('--resume-standard-account').returncode, 0)
+            self.assertEqual(signals(), ['working', 'password', 'refused'])
             self.assertFalse(agent.exists())
             self.assertTrue(home.is_dir())  # validated local account, but not yet authenticated
             self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')
@@ -672,8 +738,8 @@ elif name == 'launchctl':
             self.assertEqual((journal / 'state').read_text().strip(), 'completed')
             operations = log.read_text()
             self.assertEqual(operations.count('xip --expand'), 1)
-            self.assertEqual(operations.count('xcodebuild -license'), 4 if accepted else 7)
-            self.assertEqual(operations.count('xcodebuild -license accept'), 4 if accepted else 0)
+            self.assertEqual(operations.count('xcodebuild -license'), 4)
+            self.assertEqual(operations.count('xcodebuild -license accept'), 4)
             self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 3)
             self.assertEqual(operations.count('shutdown -h now'), 1)
             self.assertLess(operations.index('sysadminctl -autologin off'), operations.index('xip --expand'))
