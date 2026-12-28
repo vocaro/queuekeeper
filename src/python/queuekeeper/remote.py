@@ -3051,6 +3051,33 @@ def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, in
     return f"{mac}: {'; '.join(toolchains.lines(checks))}; verify with `{toolchain_check(host, failed)}`"
 
 
+def toolchain_readings(project, config, *, revision, recorded=False):
+    """How config's declared toolchains read on this Mac and each Mac that takes work, each toolchain by itself: (what is
+    wrong with the Macs that could not be read, {label: why each Mac that fails it or excludes it does}, {label: {the
+    Mac, None for this one: its tools' readings}} for the Macs that pass). recorded reads the last checks kept."""
+    problems, failures, passing = [], {}, {}
+    for host in (None, *farm.destinations()):
+        mac = farm.named(host) if host else HERE
+        try:
+            reading = capacity_there(host) if host else settings_here()
+        except Unavailable as error:
+            reading = str(error)
+        if (why := settings_reading(reading)) is not None:
+            problems.append(f"{mac}: declared toolchains unverified: {why}")
+            continue
+        for label in config["toolchains"]:
+            if why := offload_host.excluded(reading, project, [label]):
+                failures.setdefault(label, []).append(f"{mac}: {why}")
+                continue
+            found = {}
+            if reason := toolchain_refusal(host, config, [label], revision=revision, recorded=recorded, independent=True,
+                                           found=found):
+                failures.setdefault(label, []).append(reason)
+                continue
+            passing.setdefault(label, {})[host] = found.get(label, {})
+    return problems, failures, passing
+
+
 def toolchain_doctor(root, config, *, check_only=False):
     """What `qk doctor` says of the declared toolchains, checking only landed declarations; inspection-only mode reads
     advisory evidence. A Mac that fails a check is no fault while another passes it, since work goes there. What is:
@@ -3066,38 +3093,22 @@ def toolchain_doctor(root, config, *, check_only=False):
         landed = {}
     # Never execute newly introduced verification argv merely because doctor inspected a branch.
     recorded = check_only or not isinstance(landed, dict) or landed.get("toolchains") != declared
-    warnings, failures, versions, passing = [], {}, {}, {}
-    project = git_state.project_name(root, config)
-    for host in (None, *farm.destinations()):
-        mac = farm.named(host) if host else HERE
-        try:
-            reading = capacity_there(host) if host else settings_here()
-        except Unavailable as error:
-            reading = str(error)
-        if (why := settings_reading(reading)) is not None:
-            warnings.append(f"{mac}: declared toolchains unverified: {why}")
-            continue
-        for label in declared:
-            if why := offload_host.excluded(reading, project, [label]):
-                failures.setdefault(label, []).append(f"{mac}: {why}")
-                continue
-            found = {}
-            if reason := toolchain_refusal(host, config, [label], revision=revision, recorded=recorded, independent=True,
-                                           found=found):
-                failures.setdefault(label, []).append(reason)
-                continue
-            passing.setdefault(label, []).append(mac)
-            for tool, result in found.get(label, {}).items():
-                if result.get("version"): versions.setdefault((label, tool), {})[mac] = result["version"]
+    warnings, failures, passing = toolchain_readings(git_state.project_name(root, config), config, revision=revision,
+                                                     recorded=recorded)
     for label in declared:
         if label not in passing:
             warnings.append(f"no Mac passes the check of the toolchain {label}, so the work that needs it cannot run: "
                             + ("; ".join(failures.get(label, [])) or "none could be read"))
-    for (label, tool), found in versions.items():
-        if len(set(found.values())) > 1:
-            warnings.append(f"{label}: {tool} differs between the Macs that pass its check ("
-                            + ", ".join(f"{mac} {version}" for mac, version in found.items())
-                            + "), so a lane's result may depend on the Mac; set verify.version, or update the older one")
+    for label, macs in passing.items():
+        for tool in declared[label]["tools"]:
+            found = {farm.named(host) if host else HERE: tools[tool]["version"] for host, tools in macs.items()
+                     if tools.get(tool, {}).get("version")}
+            if len(set(found.values())) > 1:
+                warnings.append(f"{label}: {tool} differs between the Macs that pass its check ("
+                                + ", ".join(f"{mac} {version}" for mac, version in found.items())
+                                + "), so a lane's result may depend on the Mac; set verify.version, or run "
+                                f"`qk remote setup --upgrade --toolchain {label}`, which shows what upgrading it would "
+                                "change on each Mac")
     return warnings
 
 
@@ -3749,6 +3760,12 @@ def main(root, config, args):
         approved = getattr(args, "allow_shared_changes", False)
         if approved and (args.check or not named):
             raise ValueError(f"{toolchain_safety.APPROVE} goes with an install of declared toolchains: name them with --toolchain")
+        if getattr(args, "upgrade", False):
+            if args.check or getattr(args, "plan", False) or json_output or args.host or args.formulae:
+                raise ValueError("--upgrade compares the declared toolchains of every Mac and shows the plan itself; omit "
+                                 "--check, --plan, --json, --host and formulae")
+            from . import toolchain_upgrade
+            return toolchain_upgrade.main(root, named, revision, approved=approved)
         if getattr(args, "plan", False):
             if args.check or args.formulae:
                 raise ValueError("--plan only reviews declared toolchains; omit --check and formulae")

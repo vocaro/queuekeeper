@@ -91,6 +91,7 @@
     "queuekeeper.toolchain_install",
     "queuekeeper.toolchain_plan",
     "queuekeeper.toolchain_safety",
+    "queuekeeper.toolchain_upgrade",
     "queuekeeper.toolchains",
     "queuekeeper.trends",
     "queuekeeper.trial",

@@ -21,6 +21,8 @@ import time
 HOMEBREW = ("brew", "brew-cask")
 # The option of `qk remote setup` that approves what approval() asks about.
 APPROVE = "--allow-shared-changes"
+# approval()'s reason for a step whose changes Homebrew names.
+UPGRADES = "it upgrades installed packages"
 # What Queuekeeper itself runs on, checked like a project's toolchain.
 COMMON = {"project": "Queuekeeper", "label": "common tools", "declaration": {"tools": {"python3": {
     "verify": {"command": ["python3", "-c", "import sys; sys.exit(sys.version_info < (3, 14))"]}}}}}
@@ -251,7 +253,7 @@ def approval(snapshot, step, env, *, run=brew):
     if step["provider"] in HOMEBREW:
         try: upgrades, dependents = preview(step, env, run=run)
         except ValueError as error: reasons.append(str(error))
-        if upgrades: reasons.append("it upgrades installed packages")
+        if upgrades: reasons.append(UPGRADES)
     # A download adds a directory and replaces nothing.
     if step["provider"] != "download":
         reasons += [f"what a project needs cannot be read, so nothing checks it: {problem}"
@@ -269,6 +271,78 @@ def own_python(plan, asked):
     if not any(package["name"].rpartition("/")[2] == formula for package in asked["upgrades"]): return None
     return (f"it would replace Homebrew's {formula}, which runs this setup. Run setup for this Mac from another Mac, or run "
             f"`brew upgrade {formula}` yourself while no Queuekeeper command runs here, then repeat setup")
+
+
+# Has Homebrew fetch afresh what it knows of its packages, though it updates nothing else by itself: an upgrade must
+# find the same current version on each Mac.
+FRESH = {"HOMEBREW_FORCE_API_AUTO_UPDATE": "1"}
+
+
+def search_path(entry, env):
+    return list(dict.fromkeys([os.path.expanduser(path) for path in entry.get("paths", [])]
+                              + env.get("PATH", os.defpath).split(os.pathsep)))
+
+
+def hidden(step, ran, env, *, run=brew):
+    """The copy of a Homebrew step's command that runs, from ran, in place of the one in Homebrew's package, as
+    {"ran", "copy"}, or None. env has the toolchain's PATH. Before Homebrew has the package, its copy is where Homebrew
+    would link it."""
+    command = step["verify"].get("command")
+    if not command or not ran: return None
+    done = run(["--prefix"], env)
+    if done.returncode or not done.stdout.startswith("/"): raise ValueError("Homebrew did not say where it installs")
+    prefix, name = Path(done.stdout.strip()), Path(command[0]).name
+    keg = prefix / "opt" / step["package"].rpartition("/")[2]
+    if keg.exists():
+        copy = next((path for folder in ("bin", "sbin", "libexec/bin") if (path := keg / folder / name).exists()), None)
+        if copy is None or Path(ran).resolve() == copy.resolve() or keg.resolve() in Path(ran).resolve().parents: return None
+        return {"ran": ran, "copy": str(copy)}
+    copy, folders = prefix / "bin" / name, env["PATH"].split(os.pathsep)
+    where = [folders.index(str(path.parent)) if str(path.parent) in folders else len(folders) for path in (Path(ran), copy)]
+    return {"ran": ran, "copy": str(copy)} if where[0] < where[1] else None
+
+
+def hiding(found):
+    """hidden()'s answer in words."""
+    return (f"{found['ran']} runs in place of Homebrew's {found['copy']}. Remove or rename it, or list "
+            f"{os.path.dirname(found['copy'])} in the toolchain's `paths`")
+
+
+def versions_of(step, env, *, run=brew):
+    """(Homebrew's current version of a step's package, the installed one or None), without Homebrew's own revision."""
+    cask = step["provider"] == "brew-cask"
+    try:
+        found = json.loads(run(["info", "--json=v2", "--cask" if cask else "--formula", step["package"]], env).stdout)
+        [package] = found["casks" if cask else "formulae"]
+        current = package["version"] if cask else package["versions"]["stable"]
+        installed = package["installed"] if cask else package["linked_keg"] or next(
+            (each["version"] for each in reversed(package["installed"])), None)
+        return current, installed and re.sub(r"_\d+\Z", "", installed)
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"Homebrew did not say which version of {step['package']} is current") from error
+
+
+def upgrades(plan, paths, env, *, run=brew):
+    """What bringing the Homebrew tools paths, {LABEL/TOOL: the path it runs from}, to Homebrew's current version would
+    change on this Mac: {LABEL/TOOL: {"refused": [why it must not, or cannot be known], "current", "installed",
+    "packages": packages_in()'s, "asked": approval()'s, "hidden": hidden()'s}}. It installs nothing."""
+    snapshot, env, answers = discover(plan, env), {**env, **FRESH}, {}
+    for step in plan["steps"]:
+        own = f"{step['label']}/{step['tool']}"
+        if own not in paths: continue
+        configured = {**env, "PATH": os.pathsep.join(search_path(plan["toolchains"][step["label"]], env))}
+        refused = conflicts(snapshot, step)
+        try:
+            # First, since only an install has Homebrew fetch what is current.
+            packages = packages_in(dry_run(step, configured, run))
+            current, installed = versions_of(step, configured, run=run)
+            asked = approval(snapshot, step, configured, run=run)
+            if own_change := own_python(plan, asked): refused.append(own_change)
+            answers[own] = {"refused": refused, "current": current, "installed": installed, "packages": packages,
+                            "asked": asked, "hidden": hidden(step, paths[own], configured, run=run)}
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            answers[own] = {"refused": [*refused, f"what Homebrew would change is unknown: {error}"]}
+    return answers
 
 
 def changes(packages):
@@ -370,9 +444,7 @@ def changed(before, after):
 
 def report(plan, env, *, run=brew):
     snapshot, readings = discover(plan, env), last_readings(plan, env)
-    paths = {label: list(dict.fromkeys(
-        [os.path.expanduser(path) for path in entry.get("paths", [])] + env.get("PATH", os.defpath).split(os.pathsep)))
-        for label, entry in plan["toolchains"].items()}
+    paths = {label: search_path(entry, env) for label, entry in plan["toolchains"].items()}
     requirements = [{"project": item["project"], "revision": item["revision"], "label": item["label"],
                      "tools": {name: requirement_summary(settings) for name, settings in item["declaration"]["tools"].items()}}
                     for item in snapshot["requirements"]]
@@ -396,4 +468,5 @@ def report(plan, env, *, run=brew):
 
 if __name__ == "__main__":
     request = json.loads(sys.argv[1])
-    print(json.dumps(report(request["plan"], os.environ)))
+    print(json.dumps(upgrades(request["plan"], request["upgrade"], os.environ) if "upgrade" in request
+                     else report(request["plan"], os.environ)))

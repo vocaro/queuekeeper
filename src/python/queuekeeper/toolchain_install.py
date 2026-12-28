@@ -208,6 +208,8 @@ def fetch(plan, env, *, toolchains, safety, approved=False, limit=FETCH_LIMIT):
     or a fetch command broke a tool, it keeps no download and returns the setup's result, and nothing is installed."""
     deadline, snapshot, before = time.monotonic() + limit, safety.discover(plan, env), None
     result, fetched, installs, states = {}, {}, [], {}
+    upgrading = any(step.get('upgrade') for step in plan['steps'])
+    if upgrading: env = {**env, **safety.FRESH}
 
     def failed(error, **more):
         discard(fetched)
@@ -219,10 +221,11 @@ def fetch(plan, env, *, toolchains, safety, approved=False, limit=FETCH_LIMIT):
         configured = toolchains.environment({label: plan['toolchains'][label]}, env)
         reading, prerequisites = toolchains.check_tool(step['verify'], configured), {
             states[label, dependency] for dependency in step.get('after', [])}
-        if reading['verdict'] == 'ok':
+        if reading['verdict'] == 'ok' and not step.get('upgrade'):
             states[label, name] = 'ok'
             continue
         states[label, name] = 'left'  # execute() says why, once it has checked again.
+        if upgrading and not step.get('upgrade'): continue
         if 'left' in prerequisites or not step.get('provider') or step.get('needs') or safety.conflicts(snapshot, step): continue
         early = 'to install' in prerequisites
         asked = safety.approval(snapshot, step, env)
@@ -311,6 +314,7 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
     that nothing else is installed; without it each step fetches as it installs."""
     result = {}
     snapshot, before = safety.discover(plan, env), None
+    upgrading = any(step.get('upgrade') for step in plan['steps'])
     for step in plan['steps']:
         label, name = step['label'], step['tool']
         entry = plan['toolchains'][label]
@@ -318,8 +322,11 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
         tools = result.setdefault(label, {})
         verify = step['verify']
         reading = toolchains.check_tool(verify, configured)
-        if reading['verdict'] == 'ok':
+        if reading['verdict'] == 'ok' and not step.get('upgrade'):
             tools[name] = {**reading, 'action': 'already verified'}
+            continue
+        if upgrading and not step.get('upgrade'):
+            tools[name] = {**reading, 'action': 'left', 'detail': 'An upgrade installs no other tool; set the toolchain up'}
             continue
         blocked = [dependency for dependency in step.get('after', []) if tools[dependency]['verdict'] != 'ok']
         if blocked:
@@ -359,10 +366,17 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
         except FAILURES as error:
             failure = str(error)
         reading = toolchains.check_tool(verify, configured)
-        tools[name] = {**reading, 'action': 'installed' if failure is None and reading['verdict'] == 'ok' else 'failed'}
+        tools[name] = {**reading, 'action': 'failed' if failure is not None or reading['verdict'] != 'ok' else
+                       'upgraded' if step.get('upgrade') else 'installed'}
         if reading['verdict'] == 'wrong version' and step['provider'] in ('brew', 'brew-cask'):
             tools[name]['detail'] = (f"Homebrew's {step['package']} is not the version wanted, or another comes first on "
                                      "the toolchain's paths")
+        if failure is None and step['provider'] in ('brew', 'brew-cask') and (step.get('upgrade') or reading['verdict'] != 'ok'):
+            try: hidden = safety.hidden(step, reading.get('path'), configured)
+            except FAILURES: hidden = None  # The path in the reading still says what runs.
+            if hidden:
+                tools[name].update(action='failed', detail=safety.hiding(hidden),
+                                   verdict='unverified' if reading['verdict'] == 'ok' else reading['verdict'])
         if failure:
             tools[name]['detail'] = failure
             tools[name]['verdict'] = 'unverified'
@@ -379,14 +393,16 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
     final = toolchains.verify_each(plan['toolchains'], env)
     for label, tools in result.items():
         for name, action in tools.items():
-            if action['action'] in ('installed', 'already verified'):
+            if action['action'] in ('installed', 'upgraded', 'already verified'):
                 tools[name] = {**final[label][name], 'action': action['action']}
     return {'passed': toolchains.passed(result), 'toolchains': result}
 
 
-def install(root, there, names, revision, *, json_output=False, approved=False, kept=None):
+def install(root, there, names, revision, *, json_output=False, approved=False, kept=None, upgrade=()):
     """Install the toolchains names as project root has landed them at revision, on the Mac at there or with None on this
-    one, and return the exit status. kept, a dict, receives the report.
+    one, and return the exit status. kept, a dict, receives the report. upgrade names each LABEL/TOOL that Homebrew
+    brings to its current version although it passes its check, and then nothing else is installed: the caller has shown
+    what that changes (toolchain_upgrade).
 
     This Mac runs the same receiver as another, with the environment of this command in place of a login shell's, as
     the check of this Mac does, and takes admission from the Queuekeeper that runs here."""
@@ -398,7 +414,9 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
     host = there or farm.THIS_MAC[0]
     plan = toolchain_plan.build(root, host, names, revision)
     destination = sys.stderr if json_output else sys.stdout
-    for line in toolchain_plan.lines(plan):
+    for step in plan['steps']:
+        if f"{step['label']}/{step['tool']}" in upgrade: step['upgrade'] = True
+    for line in () if upgrade else toolchain_plan.lines(plan):
         print(line, file=destination, flush=True)
     source = Path(__file__).read_text()
     request = {'modules': {'toolchains': Path(toolchains.__file__).read_text(),
@@ -411,7 +429,8 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
         raise ValueError('Toolchain installation request is too large')
     receiver_source = source[:source.rindex("\nif __name__ == '__main__':")] + '\nreceiver()\n'
     retry = shlex.join(['qk', 'remote', 'setup', *[word for name in names for word in ('--toolchain', name)],
-                        '--host', host, '--rev', plan['revision'], *([toolchain_safety.APPROVE] if approved else [])])
+                        *(['--upgrade'] if upgrade else ['--host', host]), '--rev', plan['revision'],
+                        *([toolchain_safety.APPROVE] if approved else [])])
     try:
         if there:
             completed = remote.ssh(there, remote.host_command(receiver_source, ''), input=data, capture_output=True, text=True,
@@ -443,6 +462,7 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
     else:
         for label, tools in report.get('toolchains', {}).items():
             for name, reading in tools.items():
+                if upgrade and reading['action'] == 'already verified': continue
                 print(f"{label}: {name}: {reading['verdict']} ({reading['action']}) {reading.get('detail', '')}".rstrip())
                 if reading.get('upgraded'):
                     print(f"  upgraded: {toolchain_safety.changes(reading['upgraded'])}")
