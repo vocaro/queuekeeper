@@ -3571,6 +3571,14 @@ for a slot and chooses the Mac.
   timed part alone with `qk admit --here --exclusive`. Both need `--here` so they run on the same
   Mac. An exclusive request inside a one-slot admission is refused, so a lane that needs both is a
   `self` lane. A lane group can neither be `self` nor run a `self` lane.
+- **A step that waits for a person is not exclusive.** Nobody can say how long an answer takes, and
+  while exclusive work runs, no other work starts on that Mac. Run a step that needs someone, such
+  as one that stops at a password or permission prompt, outside exclusive admission. If it can't be
+  separated from exclusive work, make sure the person is there first, and give the command a short
+  limit of its own: `qk admit --exclusive --time-limit SECONDS -- COMMAND`. The limit counts from
+  when the command starts, not from when it asks for admission. At the limit Queuekeeper stops the
+  command, releases the Mac and exits 3 (unmeasured); without `--time-limit` that takes 2 hours.
+  Then ask the person, and take the Mac again once they answer.
 - **A gate suite is never exclusive.** `qk admit --exclusive` refuses a command that is word for
   word a lane's `command` or `compileFirst`; run it with `qk run LANE`.
 - **A check that voids itself on a busy Mac doesn't belong in a shared gate.** Admission judges
