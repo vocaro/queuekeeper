@@ -3937,11 +3937,11 @@ It cannot keep a second checkpoint from starting; a
 `qk admissions log` summarizes each kind and label over a period: requests admitted and withdrawn,
 their waits and what they waited behind, the loads seen and how admissions ended. Each Mac keeps
 its own log in `~/Library/Application Support/queuekeeper/admissions.jsonl`; to read another
-Mac's, pass a copy, the older generation first:
+Mac's, pass a copy, the oldest file first:
 
 ```sh
 qk admissions <(ssh worker \
-  'cd "Library/Application Support/queuekeeper" && cat admissions.1.jsonl admissions.jsonl 2>/dev/null')
+  'cd "Library/Application Support/queuekeeper" && cat $(ls -r admissions.?.jsonl) admissions.jsonl')
 ```
 
 `qk admissions waits` covers the waits the admission log cannot see, for an unlocked screen,

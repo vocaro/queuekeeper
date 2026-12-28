@@ -2513,9 +2513,9 @@ class ResourceTests(unittest.TestCase):
 
     def test_a_place_is_kept_only_while_its_work_is_said_to_be_unplaced(self):
         """Place.kept says that the work still waits only while its caller says no Mac has taken it (#160). Once another
-        Mac has taken the lane, or its placement cannot be told, nothing more is said, so the place stops holding
-        later work back HEAVY_PLACE_SECONDS after it last asked, as before, and keeps its arrival. A place whose
-        process has ended is dropped whatever it said."""
+        Mac has taken the lane the place holds nothing back at once (#494). Where its placement cannot be told nothing
+        more is said, so the place stops holding later work back HEAVY_PLACE_SECONDS after it last asked. It keeps
+        its arrival in both cases. A place whose process has ended is dropped whatever it said."""
         place = resources.Place()
         away = time.time() - resources.PLACE_SECONDS - 80
         stale = {**self.waiter("away gate", wholeHost=True, seen=away), "identity": place.identity}
@@ -2531,7 +2531,7 @@ class ResourceTests(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError, "behind a whole-host lane queued ahead of it: away gate"):
                 with resources.Admission("later gate", whole_host=True, timeout=0): self.fail("admitted")
             # Taken by another Mac, or unknown: the keeper asks once and ends, having said nothing.
-            for answer in (False, None):
+            for answer, left in ((False, {**stale, "seen": 0, "asked": away}), (None, stale)):
                 with self.subTest(unplaced=answer):
                     self.queue(stale)
                     asked = threading.Event()
@@ -2541,7 +2541,26 @@ class ResourceTests(unittest.TestCase):
                         told.assert_not_called()
                     with resources.Admission("later gate", whole_host=True, timeout=0) as admitted:
                         self.assertEqual([slot for slot, _fd in admitted.descriptors], [0, 1])
-                    self.assertEqual(json.loads(queue.read_text())["waiters"], [stale])
+                    self.assertEqual(json.loads(queue.read_text())["waiters"], [left])
+            # A place that asked just now: work another Mac started frees the slots here at once, though the next
+            # renewal is a minute away, and work whose placement cannot be told goes on holding them until it lapses.
+            for answer in (False, None):
+                with self.subTest(fresh=answer), patch.object(resources, "TAKEN_POLL", 0.001):
+                    fresh = {**stale, "seen": time.time()}
+                    self.queue(fresh)
+                    asked = threading.Event()
+                    with place.kept(lambda: (asked.set(), answer)[1], every=60):
+                        self.assertTrue(asked.wait(30))
+                    later = resources.Admission("later gate", whole_host=True, timeout=0)
+                    if answer is None:
+                        with self.assertRaisesRegex(TimeoutError, "queued ahead of it: away gate"):
+                            with later: self.fail("admitted")
+                        continue
+                    with later as admitted: self.assertEqual([slot for slot, _fd in admitted.descriptors], [0, 1])
+                    # Handed back, it keeps its arrival and holds later work back from its next attempt.
+                    place.still_waiting()
+                    with self.assertRaisesRegex(TimeoutError, "queued ahead of it: away gate"):
+                        with resources.Admission("later gate", whole_host=True, timeout=0): self.fail("admitted")
             # Its process ended while it was said to wait: dropped, and what a keeper says later puts nothing back.
             process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
             dead = {**stale, "pid": process.pid, "start": resources.process_start(process.pid), "seen": time.time(),
@@ -4455,19 +4474,27 @@ class AdmissionLogTests(unittest.TestCase):
 
     def test_the_log_stays_within_its_bound_and_keeps_the_newest_lines(self):
         log, limit, identities = resources.log_path(), 2000, []
-        with patch.object(resources, "LOG_LIMIT", limit), contextlib.redirect_stderr(StringIO()):
+        with patch.object(resources, "LOG_LIMIT", limit), patch.object(offload_host, "LOG_GENERATIONS", 3), \
+                contextlib.redirect_stderr(StringIO()):
             for number in range(20):
                 with resources.Admission(f"job {number}", timeout=0) as admission:
                     identities.append(admission.identity)
-        sizes = [log.stat().st_size, log.with_name(resources.PREVIOUS_LOG).stat().st_size]
-        self.assertTrue(all(size <= limit for size in sizes), sizes)
-        entries, unreadable = resources.read_log()
-        self.assertEqual(unreadable, 0)
-        kept = [entry["identity"] for entry in entries if entry["event"] == "admitted"]
-        # The admissions written outgrew both generations, so the oldest were dropped.
-        self.assertLess(len(kept), len(identities))
-        # The newest, oldest first, with none missing between the generations.
-        self.assertEqual(kept, identities[-len(kept):])
+            names = offload_host.admission_logs()
+            self.assertEqual(sorted(path.name for path in log.parent.glob("admissions*.jsonl")), sorted(names))
+            sizes = [log.with_name(name).stat().st_size for name in names]
+            self.assertTrue(all(size <= limit for size in sizes), sizes)
+            counts = []
+            for whole in (False, True):
+                entries, unreadable = resources.read_log(whole=whole)
+                self.assertEqual(unreadable, 0)
+                kept = [entry["identity"] for entry in entries if entry["event"] == "admitted"]
+                # The admissions written outgrew every generation, so the oldest were dropped.
+                self.assertLess(len(kept), len(identities))
+                # The newest, oldest first, with none missing between the generations.
+                self.assertEqual(kept, identities[-len(kept):])
+                counts.append(len(kept))
+        # A report reads the generations before the previous one too.
+        self.assertLess(*counts)
         self.assertEqual((entries[-1]["event"], entries[-1]["identity"]), ("ended", identities[-1]))
 
     def test_concurrent_admissions_are_logged_in_the_order_they_held_their_slots(self):

@@ -92,6 +92,8 @@ GATE_LOCK = "/tmp/queuekeeper-gate-suite.lock"
 GUARD_SUFFIX = ".warm-push-guard"
 ADMISSION_STATE = "Library/Application Support/queuekeeper"
 ADMISSION_LOGS = ("admissions.1.jsonl", "admissions.jsonl")
+# How many older generations of the admission log are kept, admissions.1.jsonl the newest of them (resources.append_log).
+LOG_GENERATIONS = 4
 # Its history of lanes' waits beside it, previous generation first, as wait_history names them (vocaro/queuekeeper#233).
 WAIT_LOGS = ("waits.1.jsonl", "waits.jsonl")
 TIMING_LOGS = ("timings.1.jsonl", "timings.jsonl")
@@ -3455,13 +3457,21 @@ def capacity(own=None, *, diagnostic=False, before=None):
 PLACE_VARIABLE = "QUEUEKEEPER_ADMISSION_PLACE"
 
 
+def admission_logs():
+    """The names of every generation of the admission log that is kept, oldest first."""
+    return (*(f"admissions.{age}.jsonl" for age in range(LOG_GENERATIONS, 0, -1)), ADMISSION_LOGS[-1])
+
+
 def admission_log(since):
-    """The lines of this Mac's admission log, both generations, oldest first, written at or after since, an epoch
+    """The lines of this Mac's admission log, every generation, oldest first, written at or after since, an epoch
     time, for `qk admissions usage` on the sending Mac (resources.read_entry reads them there). A line whose time
     cannot be read is passed on for that Mac to count as unreadable."""
     directory, found = admission_directory(), []
-    for name in ADMISSION_LOGS:
-        try: lines = (directory / name).read_text(errors="replace").splitlines()
+    for name in admission_logs():
+        try:
+            # One last written before the period has nothing of it.
+            if (directory / name).stat().st_mtime < since: continue
+            lines = (directory / name).read_text(errors="replace").splitlines()
         except OSError: continue
         for line in lines:
             try: moment = datetime.fromisoformat(json.loads(line)["time"]).timestamp()

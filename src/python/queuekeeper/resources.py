@@ -97,7 +97,9 @@ TOKEN = "QUEUEKEEPER_RESOURCE_TOKEN"
 # without running: how another Mac says it cannot take a lane now.
 FREE_WAIT, BUSY = 5, 75
 # The admission log and its previous generation. A line that would take the log past LOG_LIMIT
-# bytes first makes the log the previous generation, so the two together stay within twice it.
+# bytes first makes the log the previous generation, and each older one the next older, of which
+# offload_host.LOG_GENERATIONS are kept: about eight days of a busy Mac in at most 40 MiB, so that a week's waits can still be
+# looked into (vocaro/queuekeeper#494). Only reports over a period read past the previous one.
 LOG, PREVIOUS_LOG, LOG_LIMIT = "admissions.jsonl", "admissions.1.jsonl", 8 << 20
 # The latest ended runs of a label whose median is its measured time (measured_seconds).
 MEASURED_RUNS = 5
@@ -478,7 +480,10 @@ def append_log(entry):
         with contextlib.suppress(FileNotFoundError):
             size = path.stat().st_size
             if size and size + len(line) > LOG_LIMIT:
-                path.replace(path.with_name(PREVIOUS_LOG))
+                from . import offload_host
+                names = [*offload_host.admission_logs()]
+                for older, newer in zip(names, names[1:]):
+                    with contextlib.suppress(FileNotFoundError): path.with_name(newer).replace(path.with_name(older))
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o644)
         try:
             os.write(fd, line)
@@ -937,6 +942,8 @@ def publish_guard(path, state):
 # Seconds a retained request holds later incompatible work back after its process last asked,
 # including the gap between local waits while another Mac is offered the work (Place).
 PLACE_SECONDS = 180
+# Seconds between looks at whether another Mac has started the work of a place kept during an offer (Place.kept).
+TAKEN_POLL = 2
 # Backfill beside a waiting whole-host lane (the owner's decision, 2026-12-13, vocaro/queuekeeper#533): a later one-slot
 # `qk run` lane may take a slot the lane keeps only when its usual time on this Mac, the p90 of its passing runs, and a
 # margin end before every held slot is expected free. The margin is the larger of these seconds and this share of the
@@ -1273,13 +1280,30 @@ class Place:
                 mine["seen"] = time.time()
                 record_queue(directory / QUEUE, waiters)
 
+    def stand_aside(self):
+        """Hold nothing back from now on, as another Mac has started the work. The place keeps its arrival, and holds
+        later work back again from its next attempt here, if that Mac hands the work back."""
+        directory = slot_directory()
+        if not (directory / QUEUE).exists():
+            return
+        with (directory / "coordination.lock").open("a+") as bridge:
+            fcntl.flock(bridge, fcntl.LOCK_EX)
+            waiters = queued_requests(directory / QUEUE)
+            mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
+            if mine is not None and "seen" in mine:
+                mine.setdefault("asked", mine["seen"])
+                mine["seen"] = 0
+                record_queue(directory / QUEUE, waiters)
+
     @contextlib.contextmanager
     def kept(self, unplaced, every=None):
         """Keep the place holding later work back while its process is away from this Mac's queue and unplaced()
-        says that no Mac has taken the work: from a thread, every third of HEAVY_PLACE_SECONDS, it asks unplaced
-        and then says the work still waits (still_waiting), until the block ends. It stops for good the first time
-        unplaced does not say True, so that work another Mac took and runs stops holding this Mac back
-        HEAVY_PLACE_SECONDS later, as does work whose placement cannot be told. Without this an offer to the second
+        says that no Mac has taken the work: from a thread, every third of HEAVY_PLACE_SECONDS, it says the work
+        still waits (still_waiting), until the block ends. It asks unplaced every TAKEN_POLL seconds, and stops for
+        good the first time that does not say True. False says that another Mac started the work, and the place then
+        holds nothing back at once (stand_aside): it used to for up to HEAVY_PLACE_SECONDS more, with slots free
+        (vocaro/queuekeeper#494). None says that its placement cannot be told, and the place lapses
+        HEAVY_PLACE_SECONDS after its last word. Without this an offer to the second
         Mac that kept a whole-host gate away for longer than HEAVY_PLACE_SECONDS let a later gate take the slots as
         they were freed (vocaro/queuekeeper#160). Nothing here may stop the work: a failure ends the keeping."""
         if every is None:
@@ -1289,9 +1313,14 @@ class Place:
 
         def keep():
             with contextlib.suppress(Exception):
-                while not done.wait(every):
-                    if unplaced() is not True: return
-                    self.still_waiting()
+                said = time.monotonic()
+                while not done.wait(min(every, TAKEN_POLL)):
+                    placed = unplaced()
+                    if placed is False: self.stand_aside()
+                    if placed is not True: return
+                    if time.monotonic() - said >= every:
+                        self.still_waiting()
+                        said = time.monotonic()
         keeper = threading.Thread(target=keep, daemon=True)
         self._offered(True)
         if every > 0: keeper.start()
@@ -2900,10 +2929,11 @@ def read_entry(line):
     return entry
 
 
-def read_log(paths=None):
+def read_log(paths=None, *, whole=False):
     """The entries of the logs named, or of this host's, oldest first, and how many lines could not be
-    read. This host's two generations are opened under the coordination lock, so that the log cannot
-    become the previous generation between the two."""
+    read. Of this host's it reads the log and its previous generation, or with whole every generation kept,
+    as a report over a period does. They are opened under the coordination lock, so that the log cannot
+    become the previous generation between two of them."""
     entries, unreadable = [], 0
     with contextlib.ExitStack() as stack:
         if paths is None:
@@ -2911,7 +2941,8 @@ def read_log(paths=None):
             directory.mkdir(parents=True, exist_ok=True)
             with (directory / "coordination.lock").open("a+") as bridge:
                 fcntl.flock(bridge, fcntl.LOCK_EX)
-                for name in [PREVIOUS_LOG, LOG]:
+                from . import offload_host
+                for name in offload_host.admission_logs() if whole else [PREVIOUS_LOG, LOG]:
                     with contextlib.suppress(FileNotFoundError):
                         streams.append(stack.enter_context(path.with_name(name).open("rb")))
         else:
@@ -3037,7 +3068,7 @@ def gate_endpoints(entries, there, live, out, since=None, until=None):
 def report(paths=None, since=None, until=None, out=print, *, wait_breakdown=False, there=None):
     """Print a summary of the admission log, this host's or the copies named, and return 0."""
     reporting = _reporting()
-    entries, unreadable = read_log(paths)
+    entries, unreadable = read_log(paths, whole=True)
     source = ", ".join(map(str, paths)) if paths else str(log_path())
     for line in reporting.log_lines(entries, source, since): out(line)
     if entries:
@@ -3079,7 +3110,7 @@ def usage_main(argv=None, out=print):
     until = args.until or datetime.now(timezone.utc)
     since = args.since or until - timedelta(seconds=USAGE_WINDOW)
     if since >= until: parser.error("--since must come before --until")
-    here = (f"this Mac ({offload_host.mac_name()})", "this Mac", offload_host.capacity(), read_log()[0])
+    here = (f"this Mac ({offload_host.mac_name()})", "this Mac", offload_host.capacity(), read_log(whole=True)[0])
     from queuekeeper import farm
     try: macs = farm.active()
     except ValueError as error: macs, why = [], str(error)

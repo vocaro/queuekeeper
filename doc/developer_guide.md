@@ -3568,8 +3568,9 @@ between offers to other Macs, so a lane doesn't rejoin behind later arrivals. A 
 the request's age, translated to the receiving Mac's clock. Capacity preflight ignores exclusive
 requests that arrived later. During an offer, `qk run` renews its place every third of
 `HEAVY_PLACE_SECONDS` while its wait record shows no other Mac has started the lane
-(`resources.Place.kept`, `lane_wait.taken_there`). Independently admitted child work, such as each
-part of a `self` lane, starts with a fresh age.
+(`resources.Place.kept`, `lane_wait.unplaced`). Within seconds of another Mac starting the lane, the
+place holds nothing back here. If the placement can't be told, it lapses as above. Independently
+admitted child work, such as each part of a `self` lane, starts with a fresh age.
 
 ### A whole-host lane's places on other Macs
 
@@ -3834,7 +3835,9 @@ sets its own `HEAVY_SLOT_DIR`.
 Each Mac appends one JSON line to `~/Library/Application Support/queuekeeper/admissions.jsonl`
 when a request is admitted and another when it ends, plus one for a request withdrawn unadmitted
 and for each recovery or reclamation. Refused attempts and nested work write nothing. A line past
-8 MiB first rolls the file to `admissions.1.jsonl`. A log that can't be written never holds up
+8 MiB first rolls the file to `admissions.1.jsonl` and each older file one number up. Four are kept
+(`offload_host.LOG_GENERATIONS`), about eight days of a busy Mac. `qk admissions log` and `usage` read
+them all; other readers need only the newest two. A log that can't be written never holds up
 admission.
 
 | Field | On | Holds |
@@ -4128,8 +4131,8 @@ each uses.
    a shared gate. *An exclusive gate would hold a whole Mac for the length of a suite.*
 10. One model or GPU run per Mac, with one slot. *The hardware runs one; holding the host would
     stall builds for nothing.*
-11. A request keeps its arrival and place while offered to other Macs; a place not renewed for 180 s
-    holds nothing back. *Otherwise a request offered elsewhere loses its turn here.*
+11. A request keeps its arrival and place while offered to other Macs; a place whose work another Mac
+    started, or not renewed for 180 s, holds nothing back. *Otherwise a request offered elsewhere loses its turn here.*
 12. Nothing is preempted, and a wait ends at 5,400 s with nothing run. *Stopping admitted work loses
     it; the cost is that later work can void a run (#28).*
 13. An owner that has ended, or can't be confirmed running, holds nothing. *Otherwise one stranded
