@@ -5819,15 +5819,20 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
                               diagnostic=diagnostic, candidate=environment_candidate, judge=spare)
 
 
-def wait_isolated(survey, timeout, poll=30):
+def wait_isolated(survey, timeout, poll=30, tell=None):
     """Wait only for transient refusals. No offer owns an environment during this survey.
-    A caller must pass its original arrival to the receiver's actual admission."""
+    A caller must pass its original arrival to the receiver's actual admission.
+    tell is called with the survey's words when the wait starts and when its reason, numbers aside, changes."""
     deadline = time.monotonic() + timeout
+    told = None
     while True:
         if processes.requested() is not None:
             raise processes.Interrupted(processes.requested(), "while waiting for isolated placement")
         found = survey()
         if found.status != BUSY or time.monotonic() >= deadline: return found
+        if tell is not None and (reason := re.sub(r"\d+", "", words := found.words())) != told:
+            told = reason
+            tell(words)
         processes.stoppable_sleep(min(poll, deadline - time.monotonic()), "waiting for isolated placement")
 
 
