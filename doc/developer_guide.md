@@ -1747,7 +1747,8 @@ events, and goes on to later entries. Newly arrived entries have their own retry
   once; with none or several, the queue holds at once for a session. Bisecting cannot find such an
   entry, since each half may run on a Mac with no count to compare with. Any other failure after
   passing tests, such as a step after them, is no verdict and counts toward `queue.noVerdictRuns`
-  (vocaro/queuekeeper#290).
+  (vocaro/queuekeeper#290). A fall that the log says a trailer, `main` or an inner lane explains refused
+  nothing, so it is not read as the reason (`COUNT_REFUSED`, vocaro/queuekeeper#727).
 - **Settling.** Each retry first waits, polling every `SETTLE_POLL` (15 s) for up to `SETTLE_LIMIT`
   (an hour), for the Mac it could run on to read a CPU busy share under its `busyLimit` and
   normal memory pressure (`resources.pressure`). With another Mac configured it reads the Macs the

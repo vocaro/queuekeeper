@@ -854,18 +854,23 @@ class RefusedGates(UnittestGate):
 
 # A gate whose every test passes, as qk unittest says it, though the lane fails after them (vocaro/queuekeeper#290):
 # with a file named teardown in its tree it exits 1, and when its tests' definitions number fewer than baseline says,
-# it says the count as qk run's count history does and exits 2, as the gate of 2026-11-19 on worker did. Each run
-# adds a line to the counter whose path follows the command.
+# it says the count as qk run's count history does and exits 2, as the gate of 2026-11-19 on worker did. A file named
+# excused holds what the count history says instead of a fall that is explained, which fails nothing: the lane then
+# exits 1, as for a teardown (vocaro/queuekeeper#727). Each run adds a line to the counter whose path follows the command.
 PASSING_UNITTEST = """import pathlib, sys
 with open(sys.argv[-1], "a") as counter: counter.write("x")
 count = sum(path.read_text().count("def test") for path in pathlib.Path("tests").glob("test*.py"))
 if pathlib.Path("skipall").exists(): count -= 1
 print(f"queuekeeper unittest: {count} tests (0 skipped) in 1 processes, 1 at a time, 0.1s: OK")
-baseline = int(pathlib.Path("baseline").read_text())
+baseline, excused = int(pathlib.Path("baseline").read_text()), pathlib.Path("excused")
 if count < baseline:
-    print(f"queuekeeper: gate executed {count} tests, {baseline - count} fewer than the {baseline} its last passing "
-          "whole run on Fixture-Mac executed at 0123456789ab (gate.json). If tests were removed on purpose, add the "
-          "trailer `Tests-Removed: gate` to a commit after 0123456789ab", file=sys.stderr)
+    fall = (f"queuekeeper: gate executed {count} tests, {baseline - count} fewer than the {baseline} its last passing "
+            "whole run on Fixture-Mac executed at 0123456789ab (gate.json)")
+    if excused.exists():
+        print(fall + excused.read_text(), file=sys.stderr)
+        sys.exit(1)
+    print(fall + ". If tests were removed on purpose, add the trailer `Tests-Removed: gate` to a commit after "
+          "0123456789ab", file=sys.stderr)
     sys.exit(2)
 sys.exit(1 if pathlib.Path("teardown").exists() else 0)
 """
@@ -955,6 +960,36 @@ class PassingTestsFailedGate(Fixture):
         why = self.state(ids[0])["why"]
         self.assertIn(f"the lanes gave no verdict in {mq.NO_VERDICT_RUNS} runs in a row", why)
         self.assertIn("gate failed though qk unittest's verdict was OK", why)
+
+    def assert_no_verdict_beside(self, excuse, removes):
+        """A gate that says excuse of its count and fails after its tests passed gives no verdict and runs again, to the
+        bound, with no entry blamed and no hold (vocaro/queuekeeper#727); removes, whether an entry removes the tests."""
+        self.commit("c", "c")
+        if removes: self.removal("tests/test_two.py", "drop")
+        else: self.commit("skipall", "drop")
+        (self.repo / "excused").write_text(excuse)
+        run(self.repo, "git", "add", "excused")
+        run(self.repo, "git", "commit", "-q", "--amend", "--no-edit")
+        ids = self.queued("c", "drop")
+        log = self.work_said()
+        self.assertIn("gate failed though qk unittest's verdict was OK, so its tests gave no verdict", log)
+        self.assertNotIn("too few", log)
+        self.assertNotIn("blaming", log)
+        self.assertNotIn(": bisecting", log)
+        self.assertIsNone(mq.Queue(self.repo).held())
+        self.assertEqual(self.gates(), mq.NO_VERDICT_RUNS, log)
+        for identifier in ids:
+            why = self.state(identifier)["why"]
+            self.assertIn(f"the lanes gave no verdict in {mq.NO_VERDICT_RUNS} runs in a row", why)
+            self.assertNotIn("too few", why)
+
+    def test_a_fall_that_a_trailer_excuses_is_not_why_the_gate_failed(self):
+        self.assert_no_verdict_beside(", which a commit since says with Tests-Removed: gate", removes=True)
+
+    def test_a_fall_that_mains_own_count_explains_is_not_why_the_gate_failed(self):
+        self.assert_no_verdict_beside(", which main's own count explains: mac-b's whole run passed at 89abcdef0123 "
+                                      "(gate.json), executing 2 and skipping 0, after 89abcdef0123 Remove a test",
+                                      removes=False)
 
 
 # A lane that is no qk unittest, whose tests all passed, and whose count is short as qk run says it
