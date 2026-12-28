@@ -174,6 +174,14 @@ def system(*words):
                           capture_output=True, timeout=120, check=True).stdout
 
 
+def require_removable_accounts():
+    """Refuse a new installation where the service could create accounts but never delete them (#573)."""
+    version = system('/usr/bin/sw_vers', '-productVersion').decode().strip()
+    if int(version.split('.')[0]) >= 27:
+        raise ValueError(f'clean users are not supported on macOS {version}: Queuekeeper cannot delete the accounts it '
+                         'creates there. Use a clean-vm profile instead')
+
+
 def hardware():
     result = system('/usr/sbin/ioreg', '-rd1', '-c', 'IOPlatformExpertDevice').decode()
     match = re.search(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"', result)
@@ -611,6 +619,8 @@ def main():
             result = {'state': 'unverified', 'next': 'review deployment plan or recover partial installation', 'reason': str(error)}
         print(json.dumps(result, indent=2))
         return
+    if args.command in ('policy', 'plan', 'apply'):
+        require_removable_accounts()
     if args.command == 'policy':
         parent = hardware()
         settings = {'parentId': parent, 'supervisorUID': args.supervisor_uid, 'supervisorGroup': args.supervisor_group,

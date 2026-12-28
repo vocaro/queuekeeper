@@ -1143,7 +1143,7 @@ Select the boundary according to what the test must establish.
 | --- | --- | --- | --- |
 | Native | Operator's existing login and OS | Reviewed builds, physical hardware checks | Existing user and system state |
 | Dedicated reusable login | Separate, persistent login on the Mac | Routine reviewed work with separate preferences | Prior runs can leave state, OS and system keychain are shared |
-| `clean-user` | Fresh UID and private home for each attempt | Command-line first-launch and per-user state | Shared OS, system files and policy, local service only |
+| `clean-user` | Fresh UID and private home for each attempt | Command-line first-launch and per-user state | Shared OS, system files and policy, local service only, [not on macOS 27 or later](user_guide.md#clean-user-service-pilot) |
 | `clean-vm` | Independent writable clone of an approved stopped baseline | OS and user state, disconnected guest command work | Virtual hardware, pinned guest components, disk and memory costs |
 
 Queuekeeper protects the declared top-level lane from setup through disposal. Commands
@@ -1247,7 +1247,7 @@ system fixture check was supported; the home marker alone verifies user state.
    `qk run --here guest`, then `qk run --offload-only guest` and `qk run guest`. Compare the
    planner and doctor, selected parent, receipt contract and slot totals. With both profiles
    paused the guest must exit 78 before the script starts. Restore only approved profiles.
-4. Independently follow the [clean-user service pilot](user_guide.md#clean-user-service-pilot) after
+4. On macOS 26 or earlier, independently follow the [clean-user service pilot](user_guide.md#clean-user-service-pilot) after
    the operator supplies the signed service and deployment policy. Use `qk run --here account`.
    Repeat failed and successful attempts with a unique synthetic home marker, verify real
    distinct UID and directory UUID, and check retirement. Retain a harmless host system

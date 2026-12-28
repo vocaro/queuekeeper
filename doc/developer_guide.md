@@ -473,7 +473,8 @@ the [loader check](#dependency-directions) approves its two loads.
 ### Clean-user service lifecycle
 
 `plugins/mac-desktop/src/queuekeeper_mac_desktop/clean_users.py` implements the local protocol
-client. It uses a fixed root-owned Unix socket with kernel peer authentication. It is disabled in
+client. The service is [not supported on macOS 27 or later](user_guide.md#clean-user-service-pilot).
+It uses a fixed root-owned Unix socket with kernel peer authentication. It is disabled in
 private admission namespaces and for other providers. Registration verification asks the service
 for an independently journaled disposable qualification. An available service has an approved
 pool generation, a bounded capacity and a profile contract. This initial path provisions on demand.
