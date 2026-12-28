@@ -6,7 +6,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from . import git_state, toolchain_safety, toolchains
+from . import farm, git_state, toolchain_safety, toolchains
 
 
 def committed(root, names, revision=None, *, all_labels=False):
@@ -105,6 +105,7 @@ def build(root, host, names, revision=None):
 
 
 def lines(plan):
+    here = plan["host"] == farm.THIS_MAC[0]
     yield f"setup plan: {plan['project']} at {plan['revision']} ({plan['source']}), host {plan['host']}"
     for label, entry in plan["toolchains"].items():
         paths = plan.get("safety", {}).get("effectivePaths", {}).get(label,
@@ -136,13 +137,18 @@ def lines(plan):
             tools = ", ".join(f"{name}: {detail}" for name, detail in requirement["tools"].items())
             yield f"  checked before and after each install: {requirement['project']}/{requirement['label']} ({tools}) at {requirement['revision']}"
         for asked in plan["safety"].get("approvals", []):
-            yield f"  needs {toolchain_safety.APPROVE}: {asked['tool']}: {toolchain_safety.explain(asked)}"
+            why = "may change what other tools use" if here else f"needs {toolchain_safety.APPROVE}"
+            yield f"  {why}: {asked['tool']}: {toolchain_safety.explain(asked)}"
         for conflict in plan["safety"]["conflicts"]:
             yield f"  conflict: {conflict}"
-    command = ["qk", "remote", "setup"]
+    command = ["qk", "remote", "setup", *(["--check"] if here else [])]
     for label in plan["toolchains"]:
         command.extend(["--toolchain", label])
     command.extend(["--host", plan["host"], "--rev", plan["revision"]])
+    if here:
+        yield ("Setup installs nothing on the Mac it runs on. Run the steps you need yourself, then check: "
+               + shlex.join(command))
+        return
     if plan.get("safety", {}).get("approvals"):
         command.append(toolchain_safety.APPROVE)
     yield f"Reviewed revision: {shlex.join(command)}"

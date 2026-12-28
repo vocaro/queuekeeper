@@ -1297,9 +1297,8 @@ def declared_toolchains(stack, root, config, labels, receipt, *, lane_tree=None)
     for line in toolchains.lines(checks):
         print(f"queuekeeper: {line}", file=sys.stderr, flush=True)
     labels = [label for label, tools in checks.items() if not toolchains.passed({label: tools})]
-    command = shlex.join(["qk", "remote", "setup", "--check", *[word for label in labels for word in ("--toolchain", label)]])
     return (f"{this_mac()} {remote.UNPROVISIONED}: declared toolchain check failed; "
-            f"check the tools with `{command}` or verify them on this Mac")
+            f"check the tools with `{remote.toolchain_check(None, labels)}`, run on {this_mac()}")
 
 
 def record_toolchain_refusal(directory, receipt, message):
@@ -2302,7 +2301,9 @@ def command_parser(plugged):
     remote_setup.add_argument("--json", action="store_true", help="return a declared toolchain check or plan as JSON")
     for choice in (remote_run, remote_admit, remote_setup):
         choice.add_argument("--host", help="the farm's Mac to reach, by its name in `qk farm list`, or an SSH "
-                            "destination (default: the first Mac of the farm that takes work now)")
+                            "destination (default: the first Mac of the farm that takes work now)"
+                            + ("; with --check or --plan of declared toolchains, `here` is this Mac"
+                               if choice is remote_setup else ""))
     for choice in (remote_run, remote_admit):
         choice.add_argument("--checkout-slot", metavar="N", help="run in this one of another Mac's checkouts of the "
                             f"project, 0 to {remote.CHECKOUTS - 1}, waiting for it under the checkout's lock, however "

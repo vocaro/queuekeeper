@@ -6761,7 +6761,7 @@ def main(plan):
             if checked.returncode or checked.stdout.strip() != "toolchains ready":
                 result["toolchainRefusal"] = True
                 raise Refusal("declared toolchain check failed: " + (checked.stdout or checked.stderr).strip(),
-                              "repair the tools and run `qk remote setup --check`")
+                              "repair the tools")
         # The provision lane is admitted here as every lane is, and runs here, never offered on. Offered work that
         # declines when it cannot start now has it decline too, rather than wait for a slot with the checkout held.
         provision = [*qk, "run", "--here", *(["--if-free"] if plan.get("decline") else []), "provision"]

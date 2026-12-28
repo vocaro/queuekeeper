@@ -310,6 +310,71 @@ class Toolchains(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(remote.check_declared_toolchains(Path("/project"), "second", ["compiler"], "branch"), 1)
 
+    def setup_here(self, root, *words):
+        """(status, stdout, stderr) of `qk remote setup` words in the project at root, with another Mac out of reach."""
+        with patch.object(remote, "ask", side_effect=AssertionError("asked another Mac")), \
+                patch.object(remote, "ssh", side_effect=AssertionError("reached another Mac")), \
+                contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error:
+            status = cli.main(["--project", str(root), "remote", "setup", *words])
+        return status, output.getvalue(), error.getvalue()
+
+    def test_setup_checks_and_plans_for_this_mac_and_installs_nothing_on_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, tools = Path(folder) / "project", Path(folder) / "bin"
+            root.mkdir()
+            tools.mkdir()
+            source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations(tools)}
+            source["toolchains"]["compiler"]["tools"]["demo"].update(provider="command", install=["install-demo"])
+            (root / "queuekeeper.json").write_text(json.dumps(source))
+            named = ["--toolchain", "compiler", "--host"]
+            verified = {"verdict": "ok", "path": str(tools / "demo"), "version": "2.2", "requires": "2.1 or newer"}
+            with patch.object(remote.toolchain_plan, "committed", return_value=("Demo", "a" * 40, source["toolchains"])), \
+                    patch.object(remote.toolchain_plan, "known", return_value=[]), \
+                    patch.object(toolchains, "record_directory", return_value=Path(folder) / "records"), \
+                    patch.dict("os.environ", {"QUEUEKEEPER_CHECKOUTS_DIR": folder}):
+                status, output, _ = self.setup_here(root, "--check", *named, "here")
+                self.assertEqual(status, 1, output)
+                self.assertIn("compiler: demo: missing demo", output)
+                host_isolation.executable(tools / "demo", "#!/bin/sh\necho 'Demo 2.2'\n")
+                for name in ("here", "This"):
+                    status, output, _ = self.setup_here(root, "--check", *named, name)
+                    self.assertEqual((status, output.splitlines()), (0, [
+                        f"setup: Demo at {'a' * 40} (origin/main), host here",
+                        f"compiler: demo: ok {tools / 'demo'} (2.2, requires 2.1 or newer)"]))
+                status, output, _ = self.setup_here(root, "--check", "--json", *named, "here")
+                self.assertEqual((status, json.loads(output)), (0, {
+                    "schemaVersion": 1, "project": "Demo", "host": "here", "revision": "a" * 40, "source": "origin/main",
+                    "passed": True, "toolchains": {"compiler": {"demo": verified}}}))
+                # Kept, as another Mac keeps it, for what reads the last check.
+                self.assertEqual(toolchains.recorded("Demo", source["toolchains"]), {"compiler": {"demo": verified}})
+                status, output, _ = self.setup_here(root, "--plan", *named, "here")
+                self.assertEqual(status, 0, output)
+                self.assertIn("run: install-demo", output)
+                self.assertTrue(output.splitlines()[-1].endswith(
+                    f"then check: qk remote setup --check --toolchain compiler --host here --rev {'a' * 40}"), output)
+                self.assertEqual(json.loads(self.setup_here(root, "--plan", "--json", *named, "here")[1])["host"], "here")
+            for words, why in ([*named, "here"], "installs nothing on the Mac it runs on"), \
+                    (["cmake", "--host", "here"], "installs nothing on the Mac it runs on"), \
+                    (["--check", "cmake", "--host", "here"], "checks declared toolchains only"):
+                with self.subTest(words=words):
+                    status, _, error = self.setup_here(root, *words)
+                    self.assertNotEqual(status, 0)
+                    self.assertIn(why, error)
+
+    def test_a_refusal_names_the_command_that_checks_its_mac(self):
+        config = {"name": "Demo", "toolchains": {**declarations("/opt/demo"), "other": declarations("/opt/demo")["compiler"]}}
+        reading = lambda verdict: {"demo": {"verdict": verdict, "executable": "demo"}}
+        passing = {"demo": {"verdict": "ok", "path": "/opt/demo/demo", "version": "2.2", "requires": "2.1 or newer"}}
+        for host, name in ((None, "here"), ("user@second.local", "second")):
+            with self.subTest(host=host), patch.object(remote.farm, "named", return_value="second"), \
+                    patch.object(toolchains, "keep"):
+                for checks, labels in (({"compiler": reading("missing"), "other": passing}, ["compiler"]),
+                                       ({}, ["compiler", "other"])):
+                    with patch.object(remote, "ask", return_value=checks), patch.object(toolchains, "verify", return_value=checks):
+                        refusal = remote.toolchain_refusal(host, config, ["compiler", "other"])
+                    named = " ".join(f"--toolchain {label}" for label in labels)
+                    self.assertIn(f"`qk remote setup --check {named} --host {name}`", refusal)
+
     def test_lane_uses_declared_paths_and_refuses_missing_tool(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -334,6 +399,7 @@ class Toolchains(unittest.TestCase):
                 self.assertFalse(provisioned.exists())
                 refused = json.loads((root / ".build/queuekeeper/unit/source.json").read_text())
                 self.assertEqual(refused["outcome"], "not-run")
+                self.assertIn("`qk remote setup --check --toolchain compiler --host here`", refused["error"])
                 self.assertEqual(refused["exitStatus"], 78)
                 raw = ["--project", str(root), "admit", "--here", "--label", "compiler", "--", *declaration["lanes"]["unit"]["command"]]
                 self.assertEqual(cli.main(raw), remote.MISCONFIGURED, said.getvalue())
