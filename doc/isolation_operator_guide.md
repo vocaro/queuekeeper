@@ -71,11 +71,8 @@ refuses activation, leaving any prior working copy selected. Repeat the plan aft
 interruption; the host serializes installations. A manual, disabled or unavailable plan
 is a diagnostic; applying it exits 2. A plan itself performs no download.
 
-Use `--network outbound` in both commands if the intended profile needs outbound
-networking. The plan identifies Softnet separately and reports whether the receiving
-login finds it. The archive path neither installs Softnet nor changes network or
-security settings. A later VM setup must establish the actual network isolation and
-any helper's approval before a guest runs.
+Setup changes no network or security settings. A VM has
+[no network](user_guide.md#isolated-lanes-have-no-network), so it needs no packet filter such as Softnet.
 
 Queuekeeper-owned software stays under `~/Library/Application Support/queuekeeper/tart/`
 on the selected Mac. The `versions` directory contains its complete versioned bundles,
@@ -150,8 +147,8 @@ standalone disk, configuration and NVRAM to fingerprint its generation. A suspen
 linked, running or changed base is refused. The apply step takes exclusive host
 admission for the qualification, clones the source to a generated name, boots only the
 clone, checks the guest and verifies the clone has been removed before advertising a
-ready registration. No host directories are shared. Networking is disconnected for
-`none`; `outbound` requires the separately approved Softnet helper. Guest audio, USB
+ready registration. No host directories are shared. The guest's network
+is disconnected, and a recipe whose network is not `none` stays `pending`. Guest audio, USB
 accessories and clipboard sharing are disabled. The source is inspected again after
 disposal. A second identical setup reports `ready` without another boot. Keep a
 qualified base stopped and reserve its name for cloning. A job must verify the same
@@ -1153,7 +1150,8 @@ Queuekeeper protects the declared top-level lane from setup through disposal. Co
 issued independently, unrelated native lanes and host preflight run outside that boundary.
 Never put personal accounts, signing keys, production credentials or real Documents in a
 pilot. Even a clean account can read world-readable host data. Use a disconnected guest
-when host system state matters. Outbound guest networking remains unavailable.
+when host system state matters. Guests have
+[no network](user_guide.md#isolated-lanes-have-no-network).
 
 **Before starting:** obtain explicit owner approval for each disposable installation, the
 permitted changes, time window and resource budget. A reachable farm Mac is not permission.

@@ -138,7 +138,7 @@ def validate_bundle(directory, release):
     command(["/usr/sbin/spctl", "--assess", "--type", "execute", bundle])
 
 
-def probe(executable, origin, network):
+def probe(executable, origin):
     """Read the actual CLI, without listing or touching any guest. The caller trusts external paths as operator policy."""
     resolved = executable.resolve(strict=True)
     if not resolved.is_file() or not os.access(resolved, os.X_OK):
@@ -150,10 +150,9 @@ def probe(executable, origin, network):
     help_text = command([resolved, "--help"])
     capabilities = [name for name in REQUIRED_COMMANDS if re.search(r"(?m)^\s+" + name + r"\s", help_text)]
     options = command([resolved, "run", "--help"])
-    flags = [flag for flag in ("--no-graphics", "--net-fd", "--net-softnet", "--provisioning-opts", "--vsock-socket", "--dir")
+    flags = [flag for flag in ("--no-graphics", "--net-fd", "--provisioning-opts", "--vsock-socket", "--dir")
              if re.search(re.escape(flag) + r"(?:\s|[=,]|$)", options)]
-    required_flag = "--net-softnet" if network == "outbound" else "--net-fd"
-    if set(capabilities) != set(REQUIRED_COMMANDS) or any(flag not in flags for flag in ("--no-graphics", required_flag)):
+    if set(capabilities) != set(REQUIRED_COMMANDS) or any(flag not in flags for flag in ("--no-graphics", "--net-fd")):
         raise ValueError("Tart does not advertise the commands and network options needed by this setup")
     if digest(resolved) != identity or executable.resolve(strict=True) != resolved:
         raise ValueError("Tart executable changed during discovery")
@@ -200,14 +199,14 @@ class Tart:
                 ("homebrew", Path("/usr/local/opt/tart/libexec") / EXECUTABLE),
                 ("homebrew", Path("/opt/homebrew/bin/tart")), ("manual", Path("/usr/local/bin/tart"))]
 
-    def discover(self, settings, network):
+    def discover(self, settings):
         problems = []
         candidates = ([("configured", Path(settings["executable"]))] if "executable" in settings else
                       self.standard_locations())
         for origin, executable in candidates:
             if origin != "configured" and not executable.exists(): continue
             try:
-                return probe(executable, origin, network), problems, None
+                return probe(executable, origin), problems, None
             except (OSError, ValueError) as error:
                 problems.append(f"{executable}: {error}")
         # An external installation is independent of Queuekeeper-owned software and its activation record.
@@ -220,7 +219,7 @@ class Tart:
             try:
                 if directory.is_symlink(): raise ValueError("managed Tart generation must not be a symlink")
                 validate_bundle(directory, RELEASE)
-                found = probe(executable, "managed", network)
+                found = probe(executable, "managed")
                 if found["version"] != generation.split("-", 1)[0]:
                     raise ValueError("managed Tart generation has a different version")
                 return found, problems, generation
@@ -239,12 +238,8 @@ class Tart:
         if (not facts["appleSilicon"] or not facts["virtualization"] or
                 not re.match(r"^\d+\.", facts["macOS"]) or int(facts["macOS"].split(".")[0]) < 13):
             return dict(plan, action="unavailable", reason="Tart needs Apple Silicon, virtualization and macOS 13 or newer")
-        found, problems, generation = self.discover(settings, request["network"])
+        found, problems, generation = self.discover(settings)
         plan.update(activeGeneration=generation, installation=found, problems=problems)
-        if request["network"] == "outbound":
-            helper = shutil.which("softnet")
-            plan["networkHelper"] = {"required": "softnet", "found": helper,
-                                     "reason": "outbound isolation needs separately approved Softnet"}
         if found:
             return dict(plan, action="use-existing")
         if not request["install"] or not settings.get("allowInstall", True) or "executable" in settings:
@@ -306,7 +301,7 @@ class Tart:
             if digest(archive) != plan["release"]["sha256"]: raise ValueError("Tart archive SHA-256 mismatch")
             extract(archive, payload)
             validate_bundle(payload, plan["release"])
-            found = probe(payload / EXECUTABLE, "managed", plan["network"])
+            found = probe(payload / EXECUTABLE, "managed")
             if found["version"] != plan["release"]["version"]:
                 raise ValueError("Tart archive does not contain the reviewed version")
             if plan_id(self.plan(request)) != request["planId"]:
@@ -317,7 +312,7 @@ class Tart:
             # Verify at the final path before making it active. The old pointer is intact until replace.
             try:
                 validate_bundle(installed, plan["release"])
-                final = probe(installed / EXECUTABLE, "managed", plan["network"])
+                final = probe(installed / EXECUTABLE, "managed")
                 if final["sha256"] != found["sha256"] or final["version"] != found["version"]:
                     raise ValueError("Tart executable changed after staging")
                 if plan_id(self.plan(request)) != request["planId"]:
@@ -340,7 +335,7 @@ def answer(request):
     if (not isinstance(request, dict) or set(request) != {"version", "parentId", "profile", "network", "install", "planId"} or
             type(request["version"]) is not int or request["version"] != VERSION or
             not isinstance(request["profile"], str) or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", request["profile"]) or
-            len(request["profile"]) > 63 or request["network"] not in ("none", "outbound") or
+            len(request["profile"]) > 63 or request["network"] != "none" or
             type(request["install"]) is not bool or (request["planId"] is not None and
             (not isinstance(request["planId"], str) or not re.fullmatch(r"[0-9a-f]{64}", request["planId"])))):
         raise ValueError("invalid Tart setup request")

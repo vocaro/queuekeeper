@@ -23,7 +23,7 @@ def arguments(actions):
     setup = actions.add_parser("setup", help="discover Tart or explicitly install a reviewed release on one Mac")
     setup.add_argument("profile")
     setup.add_argument("--host", required=True, help="a farm Mac or here")
-    setup.add_argument("--network", choices=("none", "outbound"))
+    setup.add_argument("--network", choices=("none",), help="a VM has no network")
     setup.add_argument("--install-tart", action="store_true", help="permit installation when no compatible copy exists")
     source = setup.add_mutually_exclusive_group()
     source.add_argument("--from-ipsw", choices=("latest", "approved"), help="prepare an approved restore image")

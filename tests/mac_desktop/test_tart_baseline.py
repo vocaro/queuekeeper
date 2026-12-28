@@ -241,6 +241,13 @@ class Baseline(PrivateMac):
         self.approve()
         self.assertIn("QK-owned", self.plan(stage=True)["reason"])
 
+    def test_a_recipe_that_asks_for_a_network_stays_pending(self):
+        self.recipe["contract"] = dict(self.recipe["contract"], network="outbound")
+        self.approve()
+        plan = self.plan()
+        self.assertEqual(plan["action"], "pending")
+        self.assertIn("a VM has no network", plan["reason"])
+
     def test_picker_artifact_is_bound_to_plan_and_delivered_with_runner(self):
         self.apply()
         previous = self.registration()

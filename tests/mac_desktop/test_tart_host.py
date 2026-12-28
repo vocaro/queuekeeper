@@ -62,7 +62,7 @@ class Fixture(unittest.TestCase):
         if words[1:] == ["--help"]:
             return "SUBCOMMANDS:\n" + "\n".join(f"  {name}  description" for name in tart.REQUIRED_COMMANDS)
         if words[1:] == ["run", "--help"]:
-            return "  --no-graphics  option\n  --net-fd <fd>  option\n  --net-softnet  option"
+            return "  --no-graphics  option\n  --net-fd <fd>  option"
         self.fail(f"unexpected platform command: {words}")
 
     def download(self, release, path):
@@ -93,13 +93,12 @@ class Discovery(Fixture):
             with self.subTest(origin=origin):
                 self.settings(**({"executable": str(executable)} if origin == "configured" else {}))
                 with patch.object(self.tart, "standard_locations", return_value=[(origin, executable)]):
-                    plan, request = self.plan(install=True, network="outbound")
+                    plan, request = self.plan(install=True)
                     self.assertEqual(plan["installation"]["origin"], origin)
                     self.assertEqual(plan["installation"]["sha256"], tart.digest(executable))
                     self.assertEqual(plan["installation"]["executable"], str(executable.resolve()))
                     self.assertEqual(plan["installation"]["version"], self.release["version"])
-                    self.assertEqual(plan["networkHelper"], {"required": "softnet", "found": None,
-                                     "reason": "outbound isolation needs separately approved Softnet"})
+                    self.assertNotIn("networkHelper", plan)
                     self.assertEqual(self.tart.apply(request), plan)
         self.assertEqual(executable.read_text(), "#!/bin/sh\nexit 0\n")
         self.fetch.assert_not_called()
@@ -260,10 +259,10 @@ class Installer(Fixture):
         old = self.tart.root / "versions" / previous
         old_facts = (old / tart.EXECUTABLE).read_bytes()
         actual_probe = tart.probe
-        def incompatible(executable, origin, network):
-            if previous in str(executable): raise ValueError("old copy not compatible with this policy")
+        def incompatible(executable, origin):
+            if previous in str(executable): raise ValueError("old copy not compatible")
             if "versions" in str(executable): raise ValueError("final validation failed")
-            return actual_probe(executable, origin, network)
+            return actual_probe(executable, origin)
         with patch.object(tart, "probe", side_effect=incompatible):
             with self.assertRaisesRegex(ValueError, "final validation failed"):
                 self.install()
@@ -272,9 +271,9 @@ class Installer(Fixture):
         self.assertEqual(list((self.tart.root / "versions").iterdir()), [old])
         self.assertEqual(self.plan()[0]["action"], "use-existing")
 
-        def needs_replacement(executable, origin, network):
-            if previous in str(executable): raise ValueError("old copy not compatible with this policy")
-            return actual_probe(executable, origin, network)
+        def needs_replacement(executable, origin):
+            if previous in str(executable): raise ValueError("old copy not compatible")
+            return actual_probe(executable, origin)
         with patch.object(tart, "probe", side_effect=needs_replacement), \
                 patch.object(tart.os, "replace", side_effect=OSError("activation interrupted")):
             with self.assertRaisesRegex(OSError, "activation interrupted"):

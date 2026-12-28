@@ -61,7 +61,8 @@ peak memory and live instrumentation qualification remain outstanding.
 | Local clean-user | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
 | Guest desktop, ordinary app (`ui`) | Measured for TextEdit, [recorded below](#desktop-tests-in-a-disposable-vm) | None for the same combination; the comparison with a physical Mac was not made |
 | Guest desktop, special `books` and `picker` modes | Unsupported: both refuse every run | No supported way to read Books' whole library and sync settings, or macOS's undecided Documents consent |
-| Outbound VM networking, remote clean-user and spare pools | Unavailable | Separate implementation and qualification |
+| Networking in a VM or clean user | Not offered | None. [Isolated lanes have no network](user_guide.md#isolated-lanes-have-no-network) |
+| Remote clean-user and spare pools | Unavailable | Separate implementation and qualification |
 
 ### Approved disconnected remote CLI comparison
 
