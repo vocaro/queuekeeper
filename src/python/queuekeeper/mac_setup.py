@@ -149,7 +149,7 @@ def main(name, projects_named=(), labels=(), *, approved=False):
     print(f"{mac}: {'installing for' if install else 'plan for'} {', '.join(wanted) or 'no project, as none declares a toolchain'}")
     for problem in problems: print(f"  problem: {problem}")
     print("\nTools every project's gates use:", flush=True)
-    common = remote.setup(host, [], [], True)
+    common = remote.setup(host, [], True)
     if common: print(f"  To install them: `{shlex.join(['qk', 'remote', 'setup', '--host', mac])}`")
     failed, stopped, waiting = [], None, {}
     if install:

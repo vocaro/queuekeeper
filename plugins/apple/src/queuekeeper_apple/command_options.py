@@ -37,7 +37,7 @@ class Runtimes(plugins.Options):
 
     def answer(self, root, config, args):
         if not args.runtimes: return None
-        if args.formulae or args.imports or args.plan or args.toolchain or args.rev or args.json:
+        if args.formulae or args.plan or args.toolchain or args.rev or args.json:
             raise ValueError("--runtimes evens out only the simulator runtimes, and takes only --check and --host with it; "
                              "set up anything else in a command of its own")
         return runtimes.match_runtimes(remote.chosen(args.host), args.check)

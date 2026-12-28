@@ -229,7 +229,7 @@ qk features enable claude-pane
 qk claude-pane setup
 ```
 
-v2.0.0 has no `claude-pane`. With that release checked out, install it with:
+v2.0.0 has no `claude-pane` command. With that release checked out, install the pane from its folder there:
 
 ```sh
 claude plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane

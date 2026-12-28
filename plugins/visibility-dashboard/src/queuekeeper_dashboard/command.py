@@ -13,32 +13,17 @@ import json
 from pathlib import Path
 import sys
 
-from queuekeeper import plugins
 from queuekeeper_sections import overview, panes
 from . import panels
 
 HELP = "print what the dashboard's Now tab shows, as JSON, without serving it"
 READINGS = ("now",)
-# What this command did before the panes were features of their own, by the command that does it now. A pane installed
-# before then still asks here, until 2027-03-26.
-MOVED = {"pane": ("claude-pane", "read"), "codex-mcp": ("codex-pane", "serve")}
 
 
 def main(argv, project=None):
     if argv[:1] and argv[0] in READINGS: return reading(argv, project)
-    if argv[:1] and argv[0] in MOVED: return moved(argv, project)
     from . import server
     return server.main(argv, project)
-
-
-def moved(argv, project):
-    """Answer a command that is another feature's now, through the command that feature registered."""
-    name, operation = MOVED[argv[0]]
-    if name not in plugins.COMMANDS:
-        print(f"queuekeeper: `qk dashboard {argv[0]}` is `qk {name} {operation}` now, and that feature is off: "
-              f"qk features enable {name}", file=sys.stderr)
-        return 2
-    return plugins.COMMANDS[name][1]([operation, *argv[1:]], project)
 
 
 def reading(argv, project=None):

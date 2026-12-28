@@ -71,7 +71,7 @@ class MacSetup(unittest.TestCase):
                              side_effect=lambda root, *_: contextlib.nullcontext(root)), \
                 contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
             status = mac_setup.main("studio", *arguments, **options)
-        self.assertTrue(common.call_args.args[3], "the common tools are only checked")
+        self.assertTrue(common.call_args.args[2], "the common tools are only checked")
         return status, output.getvalue()
 
     def test_by_default_it_plans_every_project_and_installs_nothing(self):

@@ -327,8 +327,8 @@ def stopped(number, frame):
 def main(argv, project=None):
     parser = argparse.ArgumentParser(prog="qk dashboard", description="Serve a read-only web page of every queue and "
                                      "Mac from this Mac, and open it in the default browser.", epilog="qk dashboard now prints what "
-                                     "the Now tab shows as JSON, with no server; qk dashboard now -h explains it. The panes beside "
-                                     "a chat run pane and codex-mcp. Write a repository's folder of one of those names as ./now.")
+                                     "the Now tab shows as JSON, with no server; qk dashboard now -h explains it. Write a "
+                                     "repository's folder of that name as ./now.")
     parser.add_argument("repositories", nargs="*", type=Path, metavar="REPOSITORY", help="a repository to show, by a "
                         "path to a checkout of it, beside this project's and those whose queues have run while the "
                         "feature was on")

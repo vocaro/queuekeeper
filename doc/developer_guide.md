@@ -5069,9 +5069,9 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
 - **A UI in Queuekeeper's Python** (`queuekeeper_dashboard`, `queuekeeper_notify`, `queuekeeper_watch`,
   `queuekeeper_mcp`) imports `queuekeeper.views` and no other core module, except the version, its own
   `queuekeeper.visibility` settings, the plugin hooks it registers in (`plugins.COMMANDS`,
-  `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`), and `queuekeeper.restartable`, by which the dashboard's server
-  restarts itself when its checkout moves, `queuekeeper.installed`, which gives the lasting path of a UI's own files, and
-  `queuekeeper.forwarding` for a moved module. None of the three reads the queue. `test_a_ui_reads_the_core_through_its_views_alone` in
+  `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`), `queuekeeper.restartable`, by which the dashboard's server
+  restarts itself when its checkout moves, and `queuekeeper.installed`, which gives the lasting path of a UI's own files.
+  Neither of the last two reads the queue. `test_a_ui_reads_the_core_through_its_views_alone` in
   `tests/architecture/test_queuekeeper_imports.py` refuses anything else, with no exceptions left. It takes the
   list from `queuekeeper-workspace.json`: each component with a `visibility`, `interface` or `library` role.
 - **A UI in another process** reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane
@@ -5177,10 +5177,6 @@ the HTML in `static/codex-pane.html`. The Codex pane asks the MCP Apps bridge fo
 while visible. It shows the selected queue's verdict and its reason, with queue-wide gate progress
 and entries scoped to the chat. The server uses the host's thread ID when present, then an explicit
 chat link. Without either it returns the verdict, current round, and general queue notices. Both panes read locally without the web server.
-
-Until 2027-03-26, panes installed before they were features of their own keep working: `qk dashboard pane` and
-`qk dashboard codex-mcp` answer through the feature's command (`command.MOVED`), and the plugins' old folders under
-`plugins/visibility-dashboard/` are links to the new ones.
 
 For isolated work, `GateWatch` records the request and dispatch before delivery. The receiver survey
 includes the same opaque dispatch, validated like an attempt ID. `views.gate_environment` matches
@@ -5581,38 +5577,27 @@ for the maintenance window.
 ### Moving a module
 
 Projects import Queuekeeper's modules by name, in their scripts and tests and as the module given to `python3 -m`
-in a string, and each Mac's checkout takes a move on its own. A move with nothing left at the old name breaks each
-project on that Mac the moment its checkout updates, whatever its queue holds (#103, #116, #213). So:
+in a string, and each Mac's checkout takes a move on its own. A move breaks each project that still uses the old
+name on that Mac the moment its checkout updates, whatever its queue holds (#103, #116, #213). Queuekeeper keeps no
+old names and marks nothing deprecated: its few consumers are known, so they move first and the old name then goes.
+This holds for modules, functions, commands and options alike.
 
-- **Leave a forwarder at the old name** for three months: a module whose body is one call,
-  `forwarding.forward(__name__, "NEW.NAME", moved="DATE", until="DATE")`
-  ([forwarding.py](../src/python/queuekeeper/forwarding.py)). The old name then is the new module, for
-  imports, `mock.patch` and `python3 -m` alike, and warns with a DeprecationWarning naming the new one.
-  [queuekeeper_apple/leases.py](../plugins/apple/src/queuekeeper_apple/leases.py) is one.
-- **List it** under `forwarded` in
-  [tests/architecture/module_names.json](../tests/architecture/module_names.json), which lists the module names
-  of the core and the plugins. `tests/architecture/test_module_names.py` fails when a listed name is gone with
-  no forwarder, and when a forwarder lasts less than three months, does not stand for its module or does not
-  warn. A new module that no document tells a reader to run need not be listed when it lands, since entries
-  gated together often each add one; [the release's bump](#cutting-a-release) lists every one. Until then
-  nothing holds its name, so add it under `modules` in its own change when another project is to import or run
-  it before the next release. A [documented command's](#checks-this-repository-runs) module must be listed at once.
-- **Keep a function's old name during a migration.** When renaming a function another project calls
-  or patches, leave a wrapper with the old signature that calls the replacement. Give it a
-  `DeprecationWarning` that names the replacement and gives the retirement date, as
-  `foreground.second_mac` does for `farm_mac`. If there is no replacement, warn and keep the
-  old function working while its consumers move off it.
-- **Search consumer projects' `origin/main`** for the old module or function name. Include
+- **Search consumer projects' `origin/main`** for the old module, function, command or option. Include
   attribute calls, `mock.patch` targets, and module strings passed to `python3 -m` from shell or
-  Swift. Land each consumer's changes while the old name works. Once the retirement date passes
-  and a fresh search finds no uses, remove the old name and its `forwarded` entry if it has one.
+  Swift. If nothing uses the name, move it and remove the old one in one change.
+- **If a project uses it, land the replacement first**, beside the old name. Move each project from a session in
+  its own repository, search again, and remove the old name as soon as no project uses it, before the next release.
+- **Look for uses outside a repository**, such as an installed pane, whose settings or files hold a path or command.
+- **Take a gone module out of** [tests/architecture/module_names.json](../tests/architecture/module_names.json), which
+  lists the module names of the core and the plugins. `tests/architecture/test_module_names.py` fails when a
+  listed name is gone, so that none goes by accident. A new module that no document tells a reader to run need not
+  be listed when it lands, since entries gated together often each add one;
+  [the release's bump](#cutting-a-release) lists every one. Until then nothing holds its name, so add it under
+  `modules` in its own change when another project is to import or run it before the next release. A
+  [documented command's](#checks-this-repository-runs) module must be listed at once.
+- **Name it in the changelog**, with what to use instead.
 
-A forwarder may only import what its own component may (see `test_queuekeeper_imports.py`), so the old
-`queuekeeper.apple` and `queuekeeper.mac_desktop` names, which became plugins of their own, cannot have one.
-When the component boundary prevents a forwarder, provide the replacement while the old API still
-works, then coordinate each consumer's migration before removing the old one. Each migration lands
-from a session in its own repository. The module inventory protects existing names. Treat a name
-used by another project's scripts, commands or tests as a compatibility dependency even when it is
+Treat a name used by another project's scripts, commands or tests as a compatibility dependency even when it is
 undocumented.
 
 ### Checking consumers before landing
@@ -5644,11 +5629,9 @@ that project (#295). So a `queuekeeper.json` key is renamed or retired in two la
 between them, as `extensions` became `plugins` (#48) and `queue.unread` replaced `queue.docsOnly` and
 `queue.carryOver` (#189):
 
-1. **Accept both, and warn.** Read the new key, and the old one only while the new one is absent; refuse the
-   two together; mark the old one `"deprecated": true` in the schema; and warn of it, naming the new key, in
-   `qk doctor`'s warnings and in `qk land`, as `config.old_plugins_warning` did (7441b051). A key retired with
-   no replacement is read as before and warned of. A module renamed with it keeps a forwarder
-   ([Moving a module](#moving-a-module)).
+1. **Accept both.** Read the new key, and the old one only while the new one is absent, and refuse the
+   two together. This lasts only until the projects have moved, which can be the same day: mark nothing
+   deprecated and give no date. A key retired with no replacement needs no such step.
 2. **Wait for the shared checkout to hold step 1.** A project's own `scripts/qk` and a program that
    imports Queuekeeper load `~/Development/queuekeeper`, which follows `origin/main` only while nothing runs from it. Wait for a file or line that step 1 adds, not
    for its SHA, which a rewrite of `main` would change.
@@ -5658,8 +5641,8 @@ between them, as `extensions` became `plugins` (#48) and `queue.unread` replaced
    retirement may hold several refused keys, as one held `spelling` (#69) and `queue.docsOnly` beside
    `extensions`, so move every key the coming release refuses in one change.
 4. **Confirm each project from its `origin/main`** (below), and repeat until none gives the old key.
-5. **Then refuse.** Refuse the old key with a message naming the new one, and remove the fallback, the warning,
-   the schema entry and the forwarder (e71d9bc6). Land it only after step 4 finds no project still giving the
+5. **Then refuse.** Refuse the old key with a message naming the new one, and remove the fallback and
+   the schema entry (e71d9bc6). Land it only after step 4 finds no project still giving the
    key.
 
 **Find every project from `origin/main`, never from checkouts.** A project is a repository whose `main` has a
@@ -5679,10 +5662,8 @@ folders under `~/Development/queuekeeper-workers/` name the projects whose queue
 on the list. The search matches the key's name anywhere in the file, so read each hit.
 
 **What `qk doctor` reports.** `qk doctor` reads the working tree's `queuekeeper.json`, as every command but
-`qk land` and `qk queue` does. During step 1 it lists the old key's warning; once step 5 lands it stops with the
-refusal. Either way it speaks for that checkout, not for `main`: a clean `qk doctor` in a checkout behind
-`origin/main` says nothing of what the queue reads. `qk land` warns of `origin/main`'s file, which it judges the
-entry by, so its warning does speak for `main`, but only for a project that lands something. Confirm with the read
+`qk land` and `qk queue` does. Once step 5 lands it stops with the refusal. It speaks for that checkout, not for
+`main`: a clean `qk doctor` in a checkout behind `origin/main` says nothing of what the queue reads. Confirm with the read
 above, or with `qk doctor` in a checkout at `origin/main`.
 
 **A project the scan missed is not stranded, but it is stopped.** When `parse` refuses `origin/main`'s file,
@@ -5884,8 +5865,8 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
    It also reconciles [the module inventory](#moving-a-module): it refuses when a listed name is gone,
    and otherwise lists every module not yet listed in the same commit and prints their names. It never
    removes a name. It also prints any name the previous release tag held, as a module or in its
-   inventory, that is now gone and unlisted. For each, restore it with a forwarder before landing,
-   or check that the changelog says what to use instead.
+   inventory, that is now gone and unlisted. For each, check that the changelog says what to use
+   instead.
    The script commits on `release-X.Y.Z` and prints the `qk land` command to run next.
 2. **Land.** Run `python3 scripts/qk land --wait --json` from that branch and follow it to its result,
    as for any change.

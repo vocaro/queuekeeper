@@ -1,5 +1,5 @@
 """Every `python3 -m` command the documentation gives for a Queuekeeper module runs a module that is there, and the
-module inventory holds its name, so that a move leaves a forwarder (vocaro/queuekeeper#606)."""
+module inventory holds its name, so that a move is noticed (vocaro/queuekeeper#606)."""
 import json
 from pathlib import Path
 import re
@@ -44,7 +44,7 @@ def runs(folder):
     if not path.is_file(): return False
     source = path.read_text()
     return folder.name == "__main__" or bool(
-        re.search(r"^(if __name__ == .__main__.:|forwarding\.forward\(__name__,)", source, re.M))
+        re.search(r"^if __name__ == .__main__.:", source, re.M))
 
 
 def problems(root):
@@ -52,18 +52,18 @@ def problems(root):
     what to do."""
     packages = module_inventory.sources(json.loads((root / module_inventory.WORKSPACE).read_text()))
     names = json.loads((root / module_inventory.NAMES).read_text())
-    held = set(names["modules"]) | set(names["forwarded"])
+    held = set(names["modules"])
     found = []
     for document in documents(root):
         for line, name in invocations((root / document).read_text()):
             where = f"{document}:{line}: `python3 -m {name}`"
             owner = name.partition(".")[0]
             if owner not in packages or not runs(root / packages[owner] / Path(*name.split("."))):
-                found.append(f"{where} runs no module: give the command's current name, or leave a forwarder at this "
-                             f"one ({module_inventory.GUIDE})")
+                found.append(f"{where} runs no module: give the command's current name "
+                             f"({module_inventory.GUIDE})")
             elif name not in held:
                 found.append(f"{where} is not in {module_inventory.NAMES}: add it under modules, so that a move "
-                             f"leaves a forwarder ({module_inventory.GUIDE})")
+                             f"is noticed ({module_inventory.GUIDE})")
     return found
 
 
@@ -98,7 +98,7 @@ class DocumentedModules(unittest.TestCase):
             (package / "runs.py").write_text('if __name__ == "__main__":\n    pass\n')
             (package / "quiet.py").write_text("WORD = 1\n")
             (package / "tool/__init__.py").write_text("")
-            (root / module_inventory.NAMES).write_text(json.dumps({"modules": ["queuekeeper.quiet"], "forwarded": {}}))
+            (root / module_inventory.NAMES).write_text(json.dumps({"modules": ["queuekeeper.quiet"]}))
             (root / "doc/guide.md").write_text("".join(f"python3 -m {name}\n" for name in (
                 "queuekeeper.runs", "queuekeeper.quiet", "queuekeeper.gone", "queuekeeper.tool", "queuekeeper_gone")))
             found = problems(root)
@@ -109,7 +109,7 @@ class DocumentedModules(unittest.TestCase):
             for line in found[1:]: self.assertIn("runs no module", line)
             (package / "tool/__main__.py").write_text("")
             (root / module_inventory.NAMES).write_text(json.dumps(
-                {"modules": ["queuekeeper.runs", "queuekeeper.tool"], "forwarded": {}}))
+                {"modules": ["queuekeeper.runs", "queuekeeper.tool"]}))
             (root / "doc/guide.md").write_text("python3 -m queuekeeper.runs\npython3 -m queuekeeper.tool\n")
             self.assertEqual(problems(root), [])
 

@@ -129,7 +129,7 @@ class RegistrationTests(unittest.TestCase):
         with patch.object(remote, "chosen", side_effect=lambda host: f"chosen {host}"), \
                 patch.object(runtimes, "match_runtimes", return_value=3) as match:
             self.assertIsNone(plugins.answer(None, {}, self.read("remote", "setup", "--check")))
-            for words in (["numpy"], ["--import", "numpy"], ["--plan"], ["--toolchain", "tool"], ["--rev", "HEAD"], ["--json"]):
+            for words in (["numpy"], ["--plan"], ["--toolchain", "tool"], ["--rev", "HEAD"], ["--json"]):
                 with self.subTest(words), self.assertRaisesRegex(ValueError, "evens out only the simulator runtimes"):
                     plugins.answer(None, {}, self.read("remote", "setup", "--runtimes", *words))
             match.assert_not_called()

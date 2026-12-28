@@ -2243,22 +2243,19 @@ class RemoteSetupTests(unittest.TestCase):
 
     def test_setup_puts_homebrew_on_the_login_path_installs_and_checks_from_a_new_login_shell(self):
         self.install_homebrew()
-        status, output, error = self.qk("numpy", "epubcheck", "--import", "json")
+        status, output, error = self.qk("numpy", "epubcheck")
         self.assertEqual(status, 0, output + error)
-        self.assertIn("--import is deprecated", error)
-        self.assertIn("--toolchain LABEL", error)
         self.assertEqual(self.installs(), [" ".join([*remote.formulae(), "numpy", "epubcheck"])])
         profile = (self.home / ".zprofile").read_text()
         self.assertEqual(profile.count(f'eval "$({self.brew} shellenv)"'), 1)
         for line in ["ok      Homebrew at", f"ok      python3 is {self.prefix}/bin/python3", "ok      numpy",
-                     "ok      epubcheck", "ok      import json", "fake is ready for qk remote"]:
+                     "ok      epubcheck", "fake is ready for qk remote"]:
             self.assertIn(line, output)
         self.assertNotIn("numpy: this Mac", output)
         # Again: the PATH line is not written twice, and what is installed stays installed.
         status, output, error = self.qk("numpy", "epubcheck")
         self.assertEqual(status, 0, output + error)
         self.assertEqual((self.home / ".zprofile").read_text(), profile)
-        self.assertNotIn("deprecated", error)
 
     def test_homebrew_after_the_system_on_the_path_is_put_first(self):
         # brew is found, but /usr/bin's python3 comes first.
@@ -2274,16 +2271,16 @@ class RemoteSetupTests(unittest.TestCase):
 
     def test_check_installs_nothing_and_names_what_is_missing(self):
         self.install_homebrew()
-        status, output, _ = self.qk("--check", "numpy", "--import", "no_such_module")
+        status, output, _ = self.qk("--check", "numpy")
         self.assertEqual(status, 1)
         self.assertEqual(self.installs(), [])
         self.assertIn("MISSING Homebrew on the login shell's PATH", output)
         self.assertIn("fake is not ready", output)
-        # On the PATH but with nothing installed, every formula and import is named.
+        # On the PATH but with nothing installed, every formula is named.
         (self.home / ".zprofile").write_text(f'eval "$({self.brew} shellenv)"\n')
-        status, output, _ = self.qk("--check", "numpy", "--import", "no_such_module")
+        status, output, _ = self.qk("--check", "numpy")
         self.assertEqual(status, 1)
-        for line in ["MISSING Homebrew's python3 first", "MISSING numpy", "MISSING import no_such_module"]:
+        for line in ["MISSING Homebrew's python3 first", "MISSING numpy"]:
             self.assertIn(line, output)
 
     def test_check_reports_named_formula_versions_and_only_warns_when_they_differ(self):
@@ -2423,12 +2420,11 @@ class RemoteSetupTests(unittest.TestCase):
         self.assertEqual(status, 0, output + error)
         self.assertIn("ok      checkout kit", output)
 
-    def test_names_that_are_not_formulae_or_modules_are_refused_before_anything_runs(self):
+    def test_names_that_are_not_formulae_are_refused_before_anything_runs(self):
         self.install_homebrew()
-        for arguments in [["numpy; rm -rf ~"], ["--import", "os; import shutil"]]:
-            status, _, error = self.qk(*arguments)
-            self.assertEqual(status, 2, error)
-            self.assertEqual(self.installs(), [])
+        status, _, error = self.qk("numpy; rm -rf ~")
+        self.assertEqual(status, 2, error)
+        self.assertEqual(self.installs(), [])
 
 
 # Two Macs on one file system, for qk doctor: FAKE_MAC names the Mac a command runs on. An Xcode is

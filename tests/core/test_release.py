@@ -74,7 +74,7 @@ NAMES = "tests/architecture/module_names.json"
 
 
 def names(*modules):
-    return json.dumps({"modules": sorted(modules), "forwarded": {}}, indent=2) + "\n"
+    return json.dumps({"modules": sorted(modules)}, indent=2) + "\n"
 
 
 def tree(root, version="1.0.0"):
@@ -321,11 +321,11 @@ class Inventory(Repository):
 
     def test_bump_refuses_to_drop_a_listed_name(self):
         self.land_modules(removed=["plugins/apple/src/queuekeeper_apple/shards.py"])
-        self.refused("queuekeeper_apple.shards is gone with no forwarder", "bump", "1.1.0")
+        self.refused("queuekeeper_apple.shards is gone", "bump", "1.1.0")
         self.assertIn("queuekeeper_apple.shards", self.listed())
         status, out, err = self.step("check")
         self.assertEqual(status, 1, err)
-        self.assertIn("problem: queuekeeper_apple.shards is gone with no forwarder", out)
+        self.assertIn("problem: queuekeeper_apple.shards is gone", out)
 
     def test_bump_names_a_released_module_dropped_from_the_tree_and_the_inventory(self):
         write(self.repo, NAMES, names("queuekeeper", "queuekeeper_mcp.server"))
