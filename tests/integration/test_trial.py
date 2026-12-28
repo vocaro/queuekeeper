@@ -69,9 +69,10 @@ class Trial(Fixture):
     def setUp(self):
         super().setUp()
         self.trial = self.base / "trial"
-        # The trial alone: every namespace host_isolation set is taken away, and the module defaults put back.
-        alone = {name: value for name, value in os.environ.items() if name not in host_isolation.ISOLATION
-                 and name not in trial.PLACES}
+        # The trial alone: every namespace host_isolation set is taken away, and the module defaults put back. The home
+        # stays this process's own, since what a run starts would otherwise find the account's.
+        alone = {name: value for name, value in os.environ.items() if name == "HOME"
+                 or name not in host_isolation.ISOLATION and name not in trial.PLACES}
         environment = patch.dict(os.environ, {**alone, trial.VARIABLE: str(self.trial)}, clear=True)
         environment.start()
         self.addCleanup(environment.stop)

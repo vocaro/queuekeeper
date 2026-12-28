@@ -3394,6 +3394,20 @@ Bonjour lists no Mac. A test that leaves a remote call unpatched fails the same 
 Fixtures map each plugin to its own checkout rather than rewriting every `path` to the
 toolkit's.
 
+### Tests have a home of their own
+
+`tests/host_isolation.py` gives each test process an empty home folder, removed when the process ends,
+so a test can't leave a file in the account's home, share one with a test beside it or pass because of
+what the owner keeps there (vocaro/queuekeeper#722). `HOME` names it for the process and everything it
+starts. In the test process `pwd.getpwuid` names it too, for code that ignores `HOME` on purpose, such
+as the admission log's. Its `.gitconfig` holds a name to commit by and a
+made-up GitHub login, and drops every other credential helper, so no test is given the owner's token.
+
+What this doesn't reach: a Python process that a test starts, and a tool that asks macOS for the
+account's home, still find the real one there. Code that a test runs in a process of its own takes such
+a path from a setting the suite redirects, as `QUEUEKEEPER_DEVICE_RECORD` does. A test of the real path
+calls `host_isolation.GETPWUID` and reads nothing there.
+
 ### Tests never reach GitHub
 
 A `gh` stand-in also comes first on `PATH`: it exits 1 and says which test ran it and with what
