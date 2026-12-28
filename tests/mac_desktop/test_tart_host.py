@@ -37,6 +37,27 @@ def archive(path, entries=None):
             output.addfile(member, io.BytesIO(data))
 
 
+class PreparedRecords(unittest.TestCase):
+    def test_a_vm_prepared_earlier_still_names_this_tart(self):
+        """The id in a prepared VM's record covers all that the probe returns; a changed one refuses every such VM."""
+        path = host_isolation.executable(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "tart",
+                                         "#!/bin/sh\nexit 0\n")
+        run = ("--no-graphics", "--no-audio", "--no-usb-accessories", "--no-clipboard", "--net-bridged <name>",
+               "--net-softnet", "--net-softnet-allow <list>", "--net-fd <fd>", "--provisioning-opts <opts>",
+               "--vsock-socket <path>", "--dir <share>")
+        answers = {"--version": "2.43.0",
+                   "--help": "".join(f"  {name}  text\n" for name in (*tart.REQUIRED_COMMANDS, "exec")),
+                   "run": "".join(f"  {flag}  text\n" for flag in run)}
+        with patch.object(tart, "command", side_effect=lambda words: answers[words[1]]):
+            found = tart.probe(path, "manual")
+        self.assertEqual(found, {
+            "origin": "manual", "executable": str(path), "sha256": tart.digest(path), "version": "2.43.0",
+            "commands": ["clone", "create", "delete", "get", "ip", "list", "run", "stop"],
+            "runOptions": ["--no-graphics", "--net-fd", "--net-softnet", "--provisioning-opts", "--vsock-socket", "--dir"],
+            "baselineCommands": ["exec"],
+            "baselineRunOptions": ["--no-graphics", "--no-audio", "--no-usb-accessories", "--no-clipboard"]})
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
