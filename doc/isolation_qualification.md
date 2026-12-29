@@ -8,13 +8,13 @@ measured remote CLI comparison recorded below.
 
 | Capability | Synthetic evidence (landed revision) | Real qualification status |
 | --- | --- | --- |
-| Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent; real capacity and admission comparison pending |
+| Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent. A real VM used the two slots and the one VM place that admission showed; [below](#runs-sent-from-another-mac) |
 | Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Remote Tart CLI probe and disposal measured below; an interrupted run and its recovery [measured below](#repeat-of-the-command-line-comparison) |
-| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Pinned upstream archive and externally installed Tart executable verified; managed activation pending |
+| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Pinned upstream archive and externally installed Tart executable verified; a Tart that Queuekeeper installs was not measured |
 | Packaged CLI runner and prepared candidate | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#584) | Strict and explicit fresh-provisioning paths, offline restore and preparation history, scoped diagnostics and disposable clone qualification use private fixtures; guest-wide account, data-protection key, privacy and all-console observations unavailable through the documented standard-login APIs. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits). |
-| Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | macOS 27 supervised native first boot measured; earlier compatible macOS and new setup-password rotation remain pending |
+| Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | macOS 27 supervised native first boot measured; an earlier compatible macOS and a new setup-password rotation were not |
 | CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Remote and local runs measured with the pinned runner, below; other contracts not measured |
-| Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | A queue gate with a real VM lane was not measured. A native and a VM lane sent as separate commands, and an interruption, were, below. |
+| Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | A queue gate that mixes a native and a real VM lane, with its retry and bisection, [measured below](#a-merge-queue-gate-that-mixes-native-and-vm-lanes) |
 | Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
 | Scoped desktop readiness and independent fresh-provisioning desktop qualification | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#586) | Independent scoped console and permission preflights; native capture and protected service are separately covered below. Speech and picker consent are not supported. Books was only opened in the background, [recorded below](#desktop-tests-in-a-disposable-vm). |
 | Protected desktop broker and native authorized UI guard | `mac_desktop.test_desktop_service`, `mac_desktop.test_desktop_install`, `mac_desktop.test_desktop_native` (#586) | Synthetic authenticated parent/guest commands, interruption, restoration and offline delivery; compiled native Automation, Accessibility, continuous ScreenCaptureKit freshness latching, Focus and display assertion code. Actual service deployment, supported Focus layout, capture/frame behavior and comparison remain pending. |
@@ -22,7 +22,7 @@ measured remote CLI comparison recorded below.
 | Books and VoiceOver observations | `mac_desktop.test_desktop_native`, `mac_desktop.test_desktop_service` (#586) | Compiled scoped account menu and published VoiceOver property reader, changed-phrase and cursor checks with synthetic observations. Complete signed-out unsynced empty library, attribution to the book and real reading are unresolved. Native reservation refuses before import. |
 | Automated desktop first boot and attended staging | `mac_desktop.test_tart_first_boot`, `mac_desktop.test_tart_baseline` (#586) | Explicit GUI recipe, protected service material checks, guest-only password prompt, administrator rotation and bounded attended desktop diagnostic window covered by synthetic boundaries. Actual GUI setup, service startup and independent app observations require the separate live pilot. |
 | Offline desktop starting-condition evidence | `mac_desktop.test_desktop_first_use`, `mac_desktop.test_desktop_service` (#586) | Two independently fingerprinted attended histories per app can both verify without establishing prior app use. Root-owned account/home continuity checkpoint and broker lease history distinguish replacement and broker reuse, with challenge-bound status and explicit unknown application facts. Fresh account creation, controlled first launch and app-specific measurements remain separately approved experiments. Neither profile is enabled. |
-| Farm and historical view | #570 (`889af74f6986`, 5,161 gate passes), #571 (`d0d5ba44395f`, 5,223 gate passes) | Synthetic screenshot and scope checks completed; the live Farm tab [measured below](#runs-sent-from-another-mac). Now, the panes, watch and history draw queue gates, and were not compared with a real VM. |
+| Farm and historical view | #570 (`889af74f6986`, 5,161 gate passes), #571 (`d0d5ba44395f`, 5,223 gate passes) | Synthetic screenshot and scope checks completed; Farm, Flow, Now, Activity and the panes' reading [measured below](#a-merge-queue-gate-that-mixes-native-and-vm-lanes) with real VMs. The panes' drawing of it, `qk watch` and a quarantined VM were seen only in synthetic runs. |
 
 ## Integrated synthetic checks
 
@@ -54,8 +54,8 @@ peak memory were not measured.
 | --- | --- | --- |
 | Eligible local or remote Mac, external Tart, prepared stopped CLI baseline | Both measured below | None for the same combination |
 | Same CLI contract on sender and receiver | Measured for a remote-only fresh-provisioning policy | Additional contracts and placement combinations need separately approved pilots |
-| Direct archive installation | Verified external installation; managed activation pending | Separate approved managed activation on disposable equipment |
-| Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS pending | Approved restore image provenance and attended setup on earlier compatible hardware |
+| Direct archive installation | Verified external installation; managed activation not measured | Separate approved managed activation on disposable equipment |
+| Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS not measured | Approved restore image provenance and attended setup on earlier compatible hardware |
 | Guest desktop, ordinary app (`ui`) | Measured for TextEdit, [recorded below](#desktop-tests-in-a-disposable-vm) | None for the same combination; the comparison with a physical Mac was not made |
 | Guest desktop, special `books` and `picker` modes | Unsupported: both refuse every run | No supported way to read Books' whole library and sync settings, or macOS's undecided Documents consent |
 | Networking in a VM | Not offered | None. [Isolated lanes have no network](user_guide.md#isolated-lanes-have-no-network) |
@@ -86,7 +86,7 @@ System private-key record, with test-login and other categories unlisted.
 The standard test identity, RPC parent, local mounts and disconnected addresses
 were confirmed. The aggregate visible-file-key emptiness observation retained
 its refusal. Guest-wide account, signing, privacy and console facts remained
-unknown. Strict qualification and other provider combinations remain pending.
+unknown. Strict qualification and other provider combinations were not measured.
 
 | Phase (elapsed wall time, including Queuekeeper checks) | Actual result |
 | --- | --- |
@@ -182,6 +182,40 @@ The dashboard's Farm tab was read every 15 to 20 seconds meanwhile. Each VM appe
 run's attempt reference and the two slots that Mac already showed as used, `1 of 1 VM slots used`. After disposal
 the VM was gone, the count was zero and the profile was `Ready`.
 
+### A merge queue gate that mixes native and VM lanes
+
+On 2026-12-28 and 29 a synthetic project with its own `main` and queue required a native lane and a VM lane of every
+change. It queued three: an ignore file, a harmless change, and one that fails only in the VM. The worker ran on a Mac
+without a VM.
+
+The first attempt found a defect. The VM lane failed as it should, but the queue gated the same batch four times and
+never bisected it, since it knew the batch by a commit ID that each round changes. The synthetic tests had missed it
+because their rounds took under a second. After the fix (`7d67f1818`) the same changes gave:
+
+| Round | VM lane | Preparation | Disposal |
+| --- | --- | --- | --- |
+| Ignore file, alone | Passed; landed | 173.2 s | 0.7 s |
+| Both others, first gate | Failed | 161.7 s | 0.6 s |
+| Both others, second gate | Failed again, so bisected | 165.6 s | 0.8 s |
+| Older half, the harmless change | Passed; landed | 177.2 s | 0.6 s |
+| Newer half, the failing change | Failed | 168.4 s | 0.6 s |
+| The failing change on the new `main` | Failed; sent back | 188.9 s | 0.7 s |
+
+Each VM had an identity of its own and was confirmed absent afterwards. Every test ran whole, with one test counted. A
+native round took 12 to 13 seconds on a free Mac, and a round with the VM lane four to five minutes. The queue also met,
+without a wrong verdict:
+
+- Another project's whole-Mac lane held the VM's Mac for hours. The VM lane waited 90 minutes at a time (exit 75), and
+  after the third wait the entries came back with that reason.
+- The other Mac's Queuekeeper moved to a newer revision during a wait. It refused the run (exit 78), the queue took the
+  newer revision too, and the next round ran.
+
+Farm, Flow, Now, Activity and the Claude pane's reading were recorded every 20 to 60 seconds. Farm showed each VM under
+the right Mac, with `1 of 1 VM slots used`, and none after disposal. Now named the profile, Mac and attempt, and Activity
+kept every attempt with `Disposal confirmed` and its result. The pane's reading, computed for the session that queued the
+changes from the readings recorded for Now, gave the same reference. For about a minute after each admission, while the
+base VM is verified, Now said `Placement unknown · Awaiting attempt observation`.
+
 For each attempted combination publish a comparison ID, date, toolkit revision,
 provider and runner versions, actual macOS/Xcode builds and architecture, test counts
 and disposition, setup/verification/clone/startup/work/disposal times, disk measurements, and whether
@@ -191,9 +225,10 @@ the approved changes was preserved. Keep raw captures, credentials, actual host 
 account names, hardware identifiers, private paths and personal artifacts off the public
 record. Keep the original journal on the approved physical parent for recovery.
 
-The integration and opt-in behavior are covered by synthetic tests. Closing #569 and
-#556 requires actual operator-approved qualification of the supported combinations and
-publication of the measured results. The presence of a Mac in a farm does not establish
+The integration and opt-in behavior are covered by synthetic tests in every gate. The
+operator-approved runs above measured one command-line and one desktop profile on macOS 27.3.
+What they left out is listed as not measured; qualify such a combination on your own
+equipment before you rely on it. The presence of a Mac in a farm does not establish
 permission to alter it.
 
 For the CLI VM pilot, record both the explicit strict or fresh-provisioning choice

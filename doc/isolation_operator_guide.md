@@ -721,7 +721,7 @@ is not detected.
 
 The strict path remains available for independent runners that can prove the
 original full contract. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits).
-Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/569).
+What was measured on real VMs, and what was not, is in the [qualification record](isolation_qualification.md).
 
 ## Qualifying a guest desktop
 
@@ -992,7 +992,7 @@ need resolution before these profiles can be enabled.
 
 ### Investigate the blocked application starting conditions
 
-This optional experiment needs separate approval under #569. Do not run it on
+This optional experiment needs separate approval from the Mac's owner. Do not run it on
 this Mac or on a baseline containing an existing account or user library. It
 is an investigation of evidence required by the current contract; it does not
 qualify either profile.
