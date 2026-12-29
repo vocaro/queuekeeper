@@ -38,13 +38,13 @@ release = loaded()
 
 NOTES = """Queuekeeper is a merge queue.
 
-### Install
+## Install
 
 ```sh
-git clone --branch v1.0.0 https://github.com/vocaro/queuekeeper.git
+brew install vocaro/tap/queuekeeper
 ```
 
-Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.0.0/README.md#getting-started).
+Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v3.0.0/README.md#getting-started).
 
 ## Thanks
 
@@ -498,7 +498,7 @@ elif words[0] == "test": kept["developer"].write_text("")
 ### Install
 
 ```sh
-git clone --branch v1.1.0 https://github.com/vocaro/queuekeeper.git
+brew install vocaro/tap/queuekeeper
 ```
 
 Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#getting-started).
@@ -508,7 +508,7 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
 - Fix a wait
 - Add a lane
 """)
-        self.assertEqual(self.gh(), [["release", "view", "v1.0.0", "--json", "body", "--jq", ".body"]])
+        self.assertEqual(self.gh(), [["release", "view", "v3.0.0", "--json", "body", "--jq", ".body"]])
         self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
         self.assertEqual(self.git(self.repo, "ls-remote", "--tags", "origin", "v1.1.0"), "")
 
@@ -525,6 +525,75 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
         self.assertEqual(text.count("\n### "), 3)  # the fenced line, Install and Commits since
         self.assertIn("\n### Install\n", text)
         self.assertIn("\n### Commits since v1.0.0\n", text)
+
+    def land_long_section(self, opening):
+        """Land 1.1.0 with a changelog section as long as 3.0.0's, about 190,000 characters, that starts with opening."""
+        entries = "- A lane now estimates its wait.\n" * 5800
+        self.land_changelog(CHANGELOG.replace(SUMMARY, f"{opening}### Breaking changes\n\n{entries}"))
+        self.land()
+
+    def test_a_section_too_long_for_github_is_drafted_as_its_opening_and_a_link_to_the_changelog(self):
+        self.land_long_section("The biggest release so far.\n\nRead [Breaking changes](#breaking-changes) first.\n\n")
+        status, _, err = self.step("publish", "1.1.0", "--notes", str(self.notes))
+        self.assertEqual(status, 0, err)
+        changelog = "https://github.com/vocaro/queuekeeper/blob/v1.1.0/CHANGELOG.md"
+        self.assertEqual(self.notes.read_text(), f"""The biggest release so far.
+
+Read [Breaking changes]({changelog}#breaking-changes) first.
+
+### Install
+
+```sh
+brew install vocaro/tap/queuekeeper
+```
+
+Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#getting-started).
+
+### Full changelog
+
+Every change is listed in [the changelog]({changelog}).
+""")
+
+    def test_a_section_too_long_for_github_with_no_opening_needs_notes_written_by_hand(self):
+        self.land_long_section("")
+        self.refused("has no summary before its first ### heading", "publish", "1.1.0", "--notes", str(self.notes))
+        self.assertFalse(self.notes.exists())
+        self.notes.write_text("Written by hand.\n")
+        status, _, err = self.step("publish", "1.1.0", "--notes", str(self.notes))
+        self.assertEqual(status, 0, err)
+
+    def refused_as_too_long(self, *yes):
+        """Publishing refuses the notes for their length, having tagged and published nothing. The notes' length."""
+        err = self.refused("nothing is published: the release notes at", "publish", "1.1.0", "--notes", str(self.notes),
+                           *yes)
+        length = len(self.notes.read_text(newline=""))
+        self.assertIn(f"{self.notes} have {length:,} characters, and GitHub takes at most 125,000; pass a shorter file "
+                      "with --notes", err)
+        self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
+        self.assertEqual(self.git(self.repo, "ls-remote", "--tags", "origin", "v1.1.0"), "")
+        self.assertNotIn(["release", "create"], [call[:2] for call in self.gh()])
+        self.assertEqual(self.tried(), [])
+        return length
+
+    def test_a_draft_that_github_would_refuse_stops_it_before_it_tags(self):
+        self.land_long_section("Long. " * 25_000 + "\n\n")
+        for yes in ([], ["--yes"]):
+            with self.subTest(yes=yes):
+                self.notes.unlink(missing_ok=True)
+                self.assertGreater(self.refused_as_too_long(*yes), 150_000)
+
+    def test_a_notes_file_that_github_would_refuse_stops_it_before_it_tags(self):
+        self.land()
+        # GitHub counts characters, not bytes, and both characters of a Windows line ending.
+        for text in ("é" * 125_001, "a" * 124_999 + "\r\n"):
+            self.notes.write_text(text, newline="")
+            for yes in ([], ["--yes"]):
+                with self.subTest(last=text[-1], yes=yes):
+                    self.assertEqual(self.refused_as_too_long(*yes), 125_001)
+        self.notes.write_text("é" * 125_000)
+        status, _, err = self.step("publish", "1.1.0", "--notes", str(self.notes), "--yes")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.gh()[-1][:2], ["release", "create"])
 
     def test_with_yes_it_tags_the_landed_commit_pushes_the_tag_and_creates_the_release(self):
         self.land()

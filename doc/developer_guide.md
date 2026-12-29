@@ -5949,9 +5949,9 @@ one, the owner uploads it under the repository's Settings → General → Social
 Add a line under `Unreleased` in [CHANGELOG.md](../CHANGELOG.md) for changes users would notice,
 such as a setting, command, exit code or plugin change. Put changes readers need to act on first.
 
-A release is a tag on a commit of `main` and a GitHub release whose notes give install steps pinned
-to that tag. A release rewrites the `version` fields of the core's `pyproject.toml` and of each
-plugin's, and every pin between these packages, and they must all agree. Nothing else stores
+A release is a tag on a commit of `main` and a GitHub release whose notes give the Homebrew
+install steps and link to the guide at that tag. A release rewrites the `version` fields of the
+core's `pyproject.toml` and of each plugin's, and every pin between these packages, and they must all agree. Nothing else stores
 the number: `queuekeeper.__version__`, which `qk --version` and the dashboard's About panel show,
 reads the core's `pyproject.toml` beside its package, as a checkout installed by
 `tools/install-checkout.py` has it without package metadata, and falls back to the installed
@@ -5978,12 +5978,23 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
 3. **Publish, at the owner's word.** `python3 tools/release.py publish X.Y.Z` checks that every
    version reference at `origin/main` reads X.Y.Z, the version's changelog section has entries,
    and tag `vX.Y.Z` is available. It drafts the notes with that section as the summary, the
-   installation instructions from v1.0.0 updated for the new tag, and the commit subjects since
+   Homebrew installation instructions from v3.0.0 updated for the new tag, and the commit subjects since
    the previous tag, excluding the release's own bump. Review the draft and use `--yes` to run the
    printed tag, push and GitHub release commands and update the Homebrew tap. The script keeps an
    existing draft. Delete that file to regenerate it from the landed changelog.
+
+   GitHub takes at most 125,000 characters of notes. When the draft would be longer, it holds only what
+   the changelog section says before its first `###` heading, the installation instructions and a link to
+   the changelog at the tag. So open a big release's section with a short summary, as 3.0.0's does;
+   without one, `publish` refuses to draft. To write the notes by hand, pass them with `--notes FILE`: an
+   existing file is published as it is, and a missing one is where the draft goes, in place of the
+   temporary folder. [3.0.0's notes](https://github.com/vocaro/queuekeeper/releases/tag/v3.0.0) are a
+   model: a summary, highlights, upgrade steps, the install and a link to the changelog. Notes over the
+   limit, drafted or written by hand, stop `publish` before it tags anything, in a dry run too.
+
    Before it tags anything, `--yes` tries the release with Homebrew on this Mac, and publishes nothing
-   if that fails ([trying a release with Homebrew](#trying-a-release-with-homebrew)).
+   if that fails ([trying a release with Homebrew](#trying-a-release-with-homebrew)). It also refuses
+   when it cannot read the Homebrew tap; a dry run says so.
 4. **Check the Homebrew tap.** `brew install vocaro/tap/queuekeeper` installs from the repository
    `vocaro/homebrew-tap`. `publish --yes` ends by downloading the new tag's source archive and pushing
    the formula that installs it, with the archive's checksum, to that repository. Its last line says
@@ -5991,10 +6002,6 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
    and says why: run `python3 tools/release.py tap X.Y.Z`, which does that part alone and can be
    repeated. No commit of the release can hold the checksum, so this repository keeps only the
    template, `packaging/homebrew/queuekeeper.rb`.
-
-**Creating the tap, once.** Before the first release after v2.0.0, the owner creates the repository with
-`gh repo create vocaro/homebrew-tap --public`. It may stay empty: `publish --yes` adds the formula.
-Until it exists, a dry run of `publish` says so and `--yes` refuses before it tags anything.
 
 <a id="trying-a-release-with-homebrew"></a>
 **Trying a release with Homebrew.** `python3 tools/release.py try [COMMIT]` installs a commit, by default
