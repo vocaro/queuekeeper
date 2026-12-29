@@ -4222,7 +4222,7 @@ class MacSettingsTests(unittest.TestCase):
         self.assertEqual(offload_host.mac_settings(),
                          {"takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False}, "set": [],
                           "labels": [], "excludes": {"projects": {}, "toolchains": {}, "lanes": {}},
-                          "file": str(self.file), "ignored": []})
+                          "keepRuntimes": {}, "file": str(self.file), "ignored": []})
         # The file is beside the limits file, and is another file: an older toolkit refuses a limits key it does not know.
         self.assertEqual(self.file.parent, resources.limits_path().parent)
         self.assertNotEqual(self.file, resources.limits_path())
@@ -4264,6 +4264,9 @@ class MacSettingsTests(unittest.TestCase):
                             (json.dumps({"takes": ["wholeHost"]}), "gives takes as something other than an object"),
                             (json.dumps({"takes": {"wholeHost": "no"}}), 'sets takes.wholeHost to "no", not true or false'),
                             (json.dumps({"takes": {"model": 0}}), "sets takes.model to 0, not true or false"),
+                            (json.dumps({"keepRuntimes": ["24B5110a"]}), "gives keepRuntimes as something other than"),
+                            (json.dumps({"keepRuntimes": {"iOS 27.2": "why"}}), "gives keepRuntimes as something other"),
+                            (json.dumps({"keepRuntimes": {"24B5110a": " "}}), "gives keepRuntimes as something other"),
                             (json.dumps({"labels": "gpu"}), "gives labels as something other than a list of labels"),
                             (json.dumps({"labels": ["Unity License"]}), "gives labels as something other than a list")):
             with self.subTest(text=text):

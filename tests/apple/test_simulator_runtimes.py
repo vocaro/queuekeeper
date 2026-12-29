@@ -205,12 +205,12 @@ class HostProgramTests(unittest.TestCase):
         def ssh(host, script, **options):
             sent.append(script)
             return subprocess.CompletedProcess(script, 0, stdout='{"images": [], "free": 1}\n', stderr="")
-        with patch.object(remote, "ssh", side_effect=ssh), patch.object(runtimes, "runtime_pins", return_value=["P"]):
+        with patch.object(remote, "ssh", side_effect=ssh), patch.object(runtimes, "runtime_pins", return_value={"P": "why"}):
             self.assertEqual(runtimes.runtime_images("fake", "fake", "/X.app"), {"images": [], "free": 1})
         program, request = shlex.split(sent[0])[2:]
         packed = re.search(r"b64decode\('([^']+)'\)", program).group(1)
         self.assertEqual(zlib.decompress(base64.b64decode(packed)).decode(), runtimes.PROGRAM.read_text())
-        self.assertEqual(json.loads(request), {"images": "/X.app", "pinned": ["P"]})
+        self.assertEqual(json.loads(request), {"images": "/X.app", "pinned": {"P": "why"}})
 
     def test_a_delete_there_is_asked_of_the_plugins_program_and_here_runs_it_here(self):
         with patch.object(remote, "ask", return_value={"problem": None}) as ask, \
@@ -222,6 +222,11 @@ class HostProgramTests(unittest.TestCase):
                 patch.object(runtimes, "runtime_pins", return_value=["P"]):
             self.assertEqual(runtimes.delete_runtime("fake", runtimes.HERE, "/X.app", "B"), "in use")
         delete.assert_called_once_with("/X.app", "B", ["P"])
+
+    def test_the_host_program_reads_the_settings_that_the_core_writes(self):
+        self.assertEqual((runtime_host.MAC_SETTINGS, runtime_host.KEEP_RUNTIMES, runtime_host.RUNTIME_BUILD),
+                         (f"{offload_host.ADMISSION_STATE}/{offload_host.MAC_SETTINGS}", offload_host.KEEP_RUNTIMES,
+                          offload_host.RUNTIME_BUILD))
 
     def test_the_host_program_imports_only_the_standard_library_and_runs_on_python_3_9(self):
         source = runtimes.PROGRAM.read_text()

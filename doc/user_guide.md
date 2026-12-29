@@ -5208,8 +5208,8 @@ Run it at setup and whenever either Mac gains a runtime. The Apple plugin adds `
 a project without that plugin does not have. It makes the Macs hold the same runtimes of this Mac's
 Xcode:
 
-- A runtime on one Mac only that nothing uses (no pin and no device record names it) is deleted
-  there. One that is used is downloaded from Apple, by its build, on the Mac that lacks it.
+- A runtime on one Mac only that nothing uses or keeps (no pin, no device record and
+  [neither Mac's settings](#keeping-a-simulator-runtime) name it) is deleted there. One that is used or kept is downloaded from Apple, by its build, on the Mac that lacks it.
 - When Apple no longer offers a build, as for an old beta, the download fails and the Macs still
   differ. Move what uses that runtime to one both Macs have, then run the command again.
 - It deletes nothing while any simulator runs on that Mac, since that can crash them all, and
@@ -5222,6 +5222,31 @@ Xcode:
 with its size and this command in `runtimesMissing`. It does delete a runtime that only one Mac has and
 nothing uses. `qk remote setup --runtimes --check` lists what would be downloaded or deleted, with
 sizes, and changes nothing.
+
+#### Keeping a simulator runtime
+
+A runtime belongs to the whole Mac, so a plugin that pins one build protects it only from the projects that list
+that plugin. To keep a build whichever project cleans up, name it in the Mac's own settings:
+
+```sh
+qk farm keep-runtime here 24B5110a --reason "Qualified for the VoiceOver tests"
+qk farm keep-runtime NAME 24B5110a --reason WHY   # the same on a Mac of the farm
+qk farm keep-runtime here                         # list what this Mac keeps
+qk farm keep-runtime here 24B5110a --off          # no longer keep it
+```
+
+The build is the one `xcrun simctl runtime list` shows. The command writes `keepRuntimes`, each build with its reason, to
+that Mac's [`mac-settings.json`](#what-a-mac-takes), and needs no project.
+
+- `qk disk --delete`, `qk remote setup --runtimes` and `qk doctor` then never delete that build there, and say why.
+- **On another Mac**, its own settings protect its copy, read there just before a deletion. The settings and
+  the plugin pins of the Mac you run the command on protect it too. To protect a build on two Macs whichever of them
+  runs the command, name it on both.
+- A kept build counts as used: when only one Mac has it, `qk remote setup --runtimes` downloads it on the other.
+- **Settings that cannot be read, or are malformed, stop every deletion of a runtime** on that Mac, and the
+  message names the file. `qk remote setup --runtimes` then changes neither Mac.
+- A Mac whose Queuekeeper is older than this setting does not read it when the command runs there.
+- It does not stop `xcrun simctl runtime delete` or Xcode's own settings.
 
 #### Private sources
 
@@ -5332,7 +5357,8 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
 {
   "takes": {"wholeHost": false, "foreground": true},
   "labels": ["unity-license", "apple-m5-max"],
-  "excludes": {"projects": {"example": "Kept free for class"}}
+  "excludes": {"projects": {"example": "Kept free for class"}},
+  "keepRuntimes": {"24B5110a": "Qualified for the VoiceOver tests"}
 }
 ```
 
@@ -5364,6 +5390,8 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
   that Mac's settings; `--off` in place of `--reason` removes it, and `here` names this Mac. A run that passes the
   Mac by says the reason, and so does `qk queue placement LANE`. `qk remote run` and `qk remote admit`, which name the
   Mac, still run there. A lane that needs isolation ignores exclusions: its Mac's registered environments decide.
+- **Keeping runtimes.** `keepRuntimes` names simulator runtimes that no cleanup may delete there
+  ([Keeping a simulator runtime](#keeping-a-simulator-runtime)).
 - **Foreground.** A Mac marked `"foreground": true` lends its screen to foreground lanes without
   a window agreed beforehand. `qk farm foreground NAME` writes the mark, `--off` removes it, and
   `qk farm foreground here` marks this Mac. While no reachable Mac takes it, a foreground lane is
@@ -8339,7 +8367,7 @@ open file or an argument inside it. The rules for each category:
 | Pool simulators | The pool's pruning rule allows it; removed by `qk apple simulator-pool prune`. One that `simctl` was refused permission to delete is an owner item |
 | Old disposable simulators (UUID in the name) | Shut down, idle, and named by no process and no device record |
 | Xcode's default devices, unavailable devices, orphaned device folders | Always (`qk doctor` deletes this Mac's defaults itself). Any other named device is kept, since it may belong to a pool Queuekeeper cannot see |
-| Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is pinned by the toolkit or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses its copy |
+| Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is [kept by this Mac's settings](#keeping-a-simulator-runtime), pinned by a plugin or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses or keeps its copy |
 | DerivedData | Idle for `--min-idle-hours` (24 by default), unused, and its `info.plist` names a missing project workspace as described below. A folder without an `info.plist` must also be idle and unused and hold only what a stray `xcodebuild` leaves (`Logs`, `SourcePackages`, `TestResults`, or a `Build` with only `ProfileData` or `Intermediates.noindex` or both). Shared folders such as `ModuleCache.noindex` stay |
 | Xcode device support (`~/Library/Developer/Xcode/iOS DeviceSupport`, and watchOS, tvOS and visionOS) | Idle and unused, and for a beta build (its build number ends in a letter, such as `24B5110a`), or the same platform has a later release build for the same device model. A model's newest release build is an owner item. Xcode copies a folder again when a device on that build connects |
 | Kept app builds under a name no project has (`~/Library/Application Support/queuekeeper/apps/NAME/`) | No project in the development folder gives that name in its checkout, in any worktree of its repository or at any local or remote branch, and every one of them could be read. The store's `source/` is locked by `qk apple app` in one of those repositories, with no changes and no commit that only it holds. No process uses the store, it holds no probe builds, and it has not changed for seven days, also when space is short. The whole store goes, and `source/` through Git, with its ignored files. A project in another folder is not seen. While any project gives the name, its kept builds stay |

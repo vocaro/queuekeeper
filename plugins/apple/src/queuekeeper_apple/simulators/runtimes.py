@@ -43,10 +43,11 @@ PROGRAM = Path(runtime_host.__file__)
 
 
 def runtime_pins():
-    """The runtime builds the toolkit pins (disk.pinned_builds), which a host program cannot read on another
-    Mac, since it imports nothing but itself there: a superseded one keeps its users."""
+    """The runtime builds that a plugin pins or this Mac's settings keep, each with why (disk.pinned_builds), which a
+    host program cannot read on another Mac, since it imports nothing but itself there. That Mac adds those its own
+    settings keep. Raises ValueError when this Mac's settings cannot be read."""
     from .. import disk  # which imports this module
-    return sorted(disk.pinned_builds())
+    return disk.pinned_builds()
 
 
 def runtime_lock():
@@ -107,7 +108,7 @@ def runtime_differences(here, there, host):
 def runtime_plan(found, stores, host):
     """A step for each runtime that only one Mac lists: the runtime, its build, the Mac that has it
     (source), the one that lacks it (target), and how the two come to match: a delete from the source
-    when no simulator but Xcode's defaults uses it there, so a runtime nobody uses costs no Mac
+    when no simulator but Xcode's defaults uses it there and nothing keeps it, so a runtime nobody uses costs no Mac
     its space (none uses a build its identifier no longer resolves to, runtime_host.images), else a
     download from Apple there by its build, else None, with why."""
     plan = []
@@ -119,9 +120,10 @@ def runtime_plan(found, stores, host):
             held = [image for image in stores[target]["images"] if image["build"] == build]
             images = [image for image in stores[source]["images"] if image["build"] == build]
             platform = (name.split() or [""])[0]
+            step["kept"] = next((image["kept"] for image in images if image.get("kept")), None)
             if build is None:
                 step.update(how=None, why="its name gives no build")
-            elif len(images) == 1 and images[0].get("users") == []:
+            elif len(images) == 1 and images[0].get("users") == [] and not step["kept"]:
                 step.update(how="delete", size=images[0]["sizeBytes"], supersededBy=images[0].get("supersededBy"))
             elif held:
                 step.update(how=None, why=f"{target} holds its image ({held[0]['state']}), which the Xcode there does "
@@ -171,7 +173,8 @@ def match_runtimes(host, check, missing=None):
     developer directory lists, as `qk doctor` compares them, and return 0 once both list the same.
 
     A runtime only one Mac lists that no simulator but Xcode's defaults uses there is deleted from
-    that Mac (the owner's decision, 2026-11-03). Any other is downloaded with xcodebuild, by its build, on
+    that Mac (the owner's decision, 2026-11-03), unless a plugin's pin or either Mac's own settings keep it
+    (vocaro/queuekeeper#729). While either Mac's settings cannot be read, nothing changes. Any other is downloaded with xcodebuild, by its build, on
     the Mac that lacks it; one Apple no longer offers stays on one Mac, and is named. A
     download that would leave less than RUNTIME_MARGIN free where it lands is refused before it
     starts. Then each Mac's runtimes are listed again, and what still differs is named. With
@@ -180,6 +183,10 @@ def match_runtimes(host, check, missing=None):
     if plugins.LEFT_OUT and not check:
         print(f"runtimes: {', '.join(plugins.LEFT_OUT)}, which may pin a runtime, is not approved to load, so nothing "
               "changes: run `qk plugins allow` in the project if you trust it, then this again", flush=True)
+        return 1
+    try: runtime_pins()
+    except ValueError as problem:
+        print(f"runtimes: nothing changes, since which runtimes this Mac keeps is unknown: {problem}", flush=True)
         return 1
     developer = remote.developer_directory()
     if developer is None:
@@ -217,6 +224,10 @@ def bring_runtimes(host, developer, check, missing=None):
     xcode = f"{version(found[HERE]['xcode'])} at {developer}"
     stores = {side: runtime_images(host, side, developer) for side in (HERE, host)}
     for side in (HERE, host):
+        if stores[side].get("problem"):
+            print(f"runtimes: nothing changes, since which runtimes {side} keeps is unknown: {stores[side]['problem']}",
+                  flush=True)
+            return 1
         if found[side].get("runtimes") is None or stores[side]["images"] is None:
             print(f"runtimes: simctl did not list the runtimes on {side}", flush=True)
             return 1
@@ -231,6 +242,7 @@ def bring_runtimes(host, developer, check, missing=None):
         runtime, source, target = step["runtime"], step["source"], step["target"]
         if processes.requested() is not None:
             raise processes.Interrupted(processes.requested(), f"before {runtime} came to {target}")
+        if step["kept"]: print(f"runtimes: {runtime}: kept on {source}: {step['kept']}", flush=True)
         if step["how"] is None:
             print(f"runtimes: {runtime}: cannot come to {target}: {step['why']}", flush=True)
             continue

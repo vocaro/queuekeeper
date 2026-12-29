@@ -32,7 +32,7 @@ from queuekeeper.disk import (
 from queuekeeper_mobile import devices as device_record
 from . import app_builds as kept_apps, app_stores, apple_platform  # noqa: F401 -- switches the Apple platform on
 from . import derived_data as derived_checks
-from .simulators import pool as simulator_pool
+from .simulators import pool as simulator_pool, runtime_host
 
 CATEGORIES = {"simulator": "Simulators", "runtime": "Simulator runtimes", "derived-data": "Xcode DerivedData",
               "device-support": "Xcode device support (symbols copied from connected devices)",
@@ -359,6 +359,7 @@ def runtimes_there(second):
         found = simulator_runtimes.runtime_images(second, second, developer)
     except Exception as error:  # an unreachable or misconfigured Mac, whatever it raises
         return {"error": str(error).splitlines()[0][:200] if str(error) else type(error).__name__}
+    if isinstance(found, dict) and found.get("problem"): return {"error": found["problem"]}
     if not isinstance(found, dict) or not isinstance(found.get("images"), list):
         return {"error": "simctl did not list its runtime images"}
     return {"images": found["images"]}
@@ -390,6 +391,9 @@ def across(host, item, build):
             users = max(len(image["users"]) for image in copies)
             return kept(f"{second} holds a copy, which the {users} simulators on its identifier there count as used, so "
                         f"`qk remote setup --runtimes` would download it here again; it can go once {second}'s copy can")
+        elif keeping := next((image["kept"] for image in copies if image.get("kept")), None):
+            return kept(f"{second} keeps its copy ({keeping}), so `qk remote setup --runtimes` would download it here "
+                        "again")
         else:
             item.reason += (f"; {second} holds a copy no simulator uses there, which `qk remote setup --runtimes` then "
                             "deletes, leaving the Macs alike")
@@ -402,9 +406,12 @@ PINNED = []
 
 
 def pinned_builds():
-    """The runtime builds something outside the plugin names, each with where (PINNED)."""
+    """The runtime builds that this Mac's own settings keep, whichever project runs this (runtime_host.kept_runtimes),
+    or that something outside the plugin names (PINNED), each with why. Raises ValueError when the settings cannot be
+    read, and then no runtime may be deleted."""
     found = {}
     for pinned in PINNED: found.update(pinned())
+    found.update({build: f"this Mac's settings keep it: {why}" for build, why in runtime_host.kept_runtimes().items()})
     return found
 
 
@@ -475,10 +482,14 @@ def simulators_running(host):
 
 def runtimes(host):
     """Each runtime image, none of them a candidate while simulators run (simulators_running), nor while a plugin that
-    may pin one is left out (plugins.LEFT_OUT)."""
+    may pin one is left out (plugins.LEFT_OUT) or this Mac's settings cannot say which it keeps (host.pins_problem)."""
     if plugins.LEFT_OUT:
         why = (f"; but {', '.join(plugins.LEFT_OUT)}, which may pin it, is not approved to load, so every runtime stays: "
                "run `qk plugins allow` in the project if you trust it")
+        return [Item(item.category, item.path, KEPT, item.reason + why, item.size, None, item.idle)
+                if item.status == CANDIDATE else item for item in listed_runtimes(host)]
+    if host.pins_problem:
+        why = f"; but which runtimes this Mac keeps is unknown, so every runtime stays: {host.pins_problem}"
         return [Item(item.category, item.path, KEPT, item.reason + why, item.size, None, item.idle)
                 if item.status == CANDIDATE else item for item in listed_runtimes(host)]
     busy = None if host.runtimes is None or host.simulators is None else simulators_running(host)
@@ -528,7 +539,8 @@ def listed_runtimes(host):
                                   f"{within} ago or never", size, command, idle), build))
         elif used.get(identifier):
             items.append(Item("runtime", label, KEPT, f"{used[identifier]} devices use it" +
-                              (f": the build of its identifier {chosen[identifier][1]}" if identifier in chosen else ""), size))
+                              (f": the build of its identifier {chosen[identifier][1]}" if identifier in chosen else "") +
+                              (f"; {host.pinned[build]}" if build in host.pinned else ""), size))
         elif build in host.pinned: items.append(Item("runtime", label, KEPT, f"no device uses it, but {host.pinned[build]}", size))
         elif image.get("deletable") is False:
             items.append(Item("runtime", label, KEPT, "not deletable: it came with Xcode", size))
@@ -813,7 +825,8 @@ class Host(disk.Host):
     records: dict = field(default_factory=dict)
     pools: frozenset = frozenset()
     matches: dict = None  # `simctl runtime match list -j`: the runtime build chosen for each SDK
-    pinned: dict = field(default_factory=dict)  # runtime builds something else names, each with where
+    pinned: dict = field(default_factory=dict)  # runtime builds a plugin or this Mac's settings keep, each with why
+    pins_problem: str = None  # why those cannot be known (pinned_builds)
     # Another Mac's runtime images as `qk remote setup --runtimes` reads them (simulators.runtimes), or
     # {"error": why} when they cannot be read; None without another Mac.
     remote_runtimes: dict = None
@@ -827,7 +840,9 @@ class Host(disk.Host):
         host.simulators, host.runtimes = _json(run, "list", "-j"), _json(run, "runtime", "list", "-j")
         host.default_devices, host.device_directory, host.records = default_devices(devices), devices, device_records()
         host.pools = pools(host.development, run) | logged_pools()
-        host.matches, host.pinned = _json(run, "runtime", "match", "list", "-j"), pinned_builds()
+        host.matches = _json(run, "runtime", "match", "list", "-j")
+        try: host.pinned = pinned_builds()
+        except ValueError as problem: host.pins_problem = str(problem)
         host.remote_runtimes_by = {mac: runtimes_there(mac) for mac in host.offload_hosts}
         host.remote_runtimes = host.remote_runtimes_by.get(host.offload_host) if host.offload_hosts \
             else runtimes_there(host.offload_host)

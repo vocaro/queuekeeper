@@ -848,6 +848,9 @@ def limits_main(argv=None, out=print):
                          f" ({'set' if kind in settings['set'] else 'default'})")
     out(f"takes: {', '.join(said(kind) for kind in offload_host.KINDS)}; settings file {settings['file']}")
     out(f"labels: {', '.join(settings['labels']) or 'none'}")
+    if settings[offload_host.KEEP_RUNTIMES]:
+        out("keeps simulator runtimes: " + "; ".join(
+            f"{build} ({why})" for build, why in sorted(settings[offload_host.KEEP_RUNTIMES].items())))
     if settings["ignored"]:
         out(f"ignored: {', '.join(settings['ignored'])}, which this toolkit does not know")
     return 0

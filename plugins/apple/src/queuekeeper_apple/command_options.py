@@ -32,7 +32,7 @@ class Runtimes(plugins.Options):
     def add(self, parser):
         parser.add_argument("--runtimes", action="store_true", help="instead, give this Mac and the farm's other Macs the "
             "same simulator runtimes of the Xcode at this Mac's developer directory: a runtime only one Mac has is "
-            "deleted there when no simulator but Xcode's defaults uses it, and otherwise downloaded from Apple on the "
+            "deleted there when no simulator but Xcode's defaults uses it and nothing keeps it, and otherwise downloaded from Apple on the "
             "Mac that lacks it; it exits 0 only when both list the same")
 
     def answer(self, root, config, args):

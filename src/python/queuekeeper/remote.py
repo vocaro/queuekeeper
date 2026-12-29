@@ -4010,6 +4010,18 @@ def exclude(host, kind, name, reason):
     return found
 
 
+def keep_runtime(host, build=None, reason=None):
+    """Have the settings of the Mac at host, or of this one with None, keep the simulator runtime of build for reason, or
+    with None no longer keep it (offload_host.keep_runtime). Without build, only read them."""
+    request = {"keepRuntime": {"build": build, "reason": reason} if build else {}}
+    found = offload_host.answer(request) if host is None else ask(host, request, timeout=CENSUS_TIMEOUT)
+    if not isinstance(found, dict) or found.get("error") or not isinstance(found.get(offload_host.KEEP_RUNTIMES), dict):
+        why = found.get("error") if isinstance(found, dict) else None
+        raise ValueError(f"{called(host) if host else 'This Mac'}'s settings were not {'changed' if build else 'read'}: "
+                         f"{why or 'it gave no answer this toolkit reads'}")
+    return found
+
+
 def zsh_lines(host, add=False):
     """The lines that zsh lacks on the Mac at host, or on this one with None (offload_host.zsh_lacks). With add, add them
     to ~/.zshenv there and return those added."""

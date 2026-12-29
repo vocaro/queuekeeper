@@ -127,6 +127,10 @@ KINDS = {"wholeHost": "whole-host gates", "exclusive": "exclusive work", "model"
 # What a Mac's settings may keep off it by name under "excludes", each with what a message calls it.
 # A lane is named PROJECT/LANE.
 EXCLUDES = {"projects": "project", "toolchains": "toolchain", "lanes": "lane"}
+# A Mac's settings' key for the simulator runtimes it keeps, by build, each with its reason, and a build's form. The Apple
+# plugin's host program reads them (queuekeeper_apple/simulators/runtime_host.py, vocaro/queuekeeper#729).
+KEEP_RUNTIMES = "keepRuntimes"
+RUNTIME_BUILD = re.compile(r"[0-9]+[A-Z][0-9]+[a-z]?")
 # A label, as a Mac's settings give it and a lane names it: lowercase words joined by hyphens, as a chip is named.
 LABEL = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # The simulators' devices, relative to the home: a booted device's processes name its directory.
@@ -3142,7 +3146,7 @@ def mac_settings():
     A Mac's settings say which kinds of work it takes (KINDS) and which labels it has, and a lane says which labels
     it needs; no lane is named in a Mac's settings (the owner's decision, 2026-11-17, vocaro/queuekeeper#211).
     Returns {"takes": {each kind: True or False}, "set": [the kinds the file says], "labels": [its labels, sorted],
-    "file": the file's path, "ignored": [keys of it this toolkit does not know]}. A kind the file leaves out keeps
+    "excludes": {each of EXCLUDES: {name: reason}}, "keepRuntimes": {build: reason}, "file": the file's path, "ignored": [keys of it this toolkit does not know]}. A kind the file leaves out keeps
     its default: a Mac takes whole-host gates, exclusive work and model runs, and no foreground work, which takes
     its screen: that it takes only when its settings say so, on whichever Mac that is (the foreground mark alone;
     `qk farm foreground NAME` writes it, mark_foreground). Until 2026-11-17 a Mac was taken to be one that takes
@@ -3165,6 +3169,10 @@ def mac_settings():
             not isinstance(named, dict) or any(not isinstance(why, str) or not why.strip() for why in named.values())
             for named in excludes.values()):
         raise wrong("gives excludes as something other than projects, toolchains and lanes, each name with its reason")
+    kept = data.get(KEEP_RUNTIMES, {})
+    if not isinstance(kept, dict) or any(not RUNTIME_BUILD.fullmatch(build) or not isinstance(why, str) or not why.strip()
+                                         for build, why in kept.items()):
+        raise wrong(f"gives {KEEP_RUNTIMES} as something other than runtime builds, such as 24B5110a, each with its reason")
     if not isinstance(takes, dict): raise wrong("gives takes as something other than an object of kinds")
     for kind, value in takes.items():
         if kind in KINDS and not isinstance(value, bool):
@@ -3172,12 +3180,13 @@ def mac_settings():
     if not isinstance(labels, list) or any(not isinstance(label, str) or not LABEL.fullmatch(label) for label in labels):
         raise wrong("gives labels as something other than a list of labels, each lowercase words joined by hyphens, "
                     "such as [\"unity-license\"]")
-    ignored = sorted([key for key in data if key not in ("takes", "labels", "excludes")]
+    ignored = sorted([key for key in data if key not in ("takes", "labels", "excludes", KEEP_RUNTIMES)]
                      + [f"excludes.{kind}" for kind in excludes if kind not in EXCLUDES]
                      + [f"takes.{kind}" for kind in takes if kind not in KINDS])
     found = {kind: takes.get(kind, kind != "foreground") for kind in KINDS}
     return {"takes": found, "set": sorted(kind for kind in takes if kind in KINDS), "labels": sorted(set(labels)),
-            "excludes": {kind: dict(excludes.get(kind, {})) for kind in EXCLUDES}, "file": str(path), "ignored": ignored}
+            "excludes": {kind: dict(excludes.get(kind, {})) for kind in EXCLUDES}, KEEP_RUNTIMES: dict(kept),
+            "file": str(path), "ignored": ignored}
 
 
 def excluded(settings, project, tools=(), lanes=()):
@@ -3204,6 +3213,19 @@ def exclude(kind, name, reason):
         excludes = {each: names for each, names in excludes.items() if names}
         data = {key: value for key, value in data.items() if key != "excludes"}
         return {**data, "excludes": excludes} if excludes else data
+    return change_settings(change)
+
+
+def keep_runtime(build, reason):
+    """Have this Mac's settings keep the simulator runtime of build for reason, or with None no longer keep it, and return
+    mac_settings() as it then reads (`qk farm keep-runtime`)."""
+    if not RUNTIME_BUILD.fullmatch(build):
+        raise ValueError(f"{build!r} is no runtime build: give one as `xcrun simctl runtime list` shows it, such as 24B5110a")
+    def change(data):
+        kept = {each: why for each, why in data.get(KEEP_RUNTIMES, {}).items() if each != build}
+        if reason is not None: kept[build] = reason
+        data = {key: value for key, value in data.items() if key != KEEP_RUNTIMES}
+        return {**data, KEEP_RUNTIMES: kept} if kept else data
     return change_settings(change)
 
 
@@ -5335,6 +5357,10 @@ def answer(request):
     if "exclude" in request:
         wanted = request["exclude"]
         try: return {"mac": mac_name(), **exclude(wanted["kind"], wanted["name"], wanted.get("reason"))}
+        except (OSError, ValueError) as error: return {"mac": mac_name(), "error": str(error)}
+    if "keepRuntime" in request:
+        wanted = request["keepRuntime"]
+        try: return {"mac": mac_name(), **(keep_runtime(wanted["build"], wanted.get("reason")) if wanted else mac_settings())}
         except (OSError, ValueError) as error: return {"mac": mac_name(), "error": str(error)}
     if "zshLines" in request:
         try: return {"added": add_zsh_lines()} if request["zshLines"] == "add" else {"lacks": zsh_lacks()}
