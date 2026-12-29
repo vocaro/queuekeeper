@@ -12,7 +12,7 @@ import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import agent_hooks, agent_setup, config, plugins
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE_PLUGINS = {"doc/user_guide.md": [], "doc/isolation_operator_guide.md": [], "README.md": ["queuekeeper_apple"]}
+EXAMPLE_PLUGINS = {"doc/user_guide.md": [], "doc/developer_guide.md": [], "README.md": ["queuekeeper_apple"]}
 # A whole configuration, at any indentation, as in a list item; fragments and --json results are tagged plain json.
 EXAMPLE = re.compile(r"^([ \t]*)```json queuekeeper\.json[ \t]*\n(.*?)^\1```", re.M | re.S)
 RULE_BLOCK = re.compile(r"^```markdown[ \t]*([^\n]*)\n(.*?)^```", re.M | re.S)
@@ -121,7 +121,7 @@ class SetupExamples(unittest.TestCase):
             self.assertEqual([problem.split()[0] for problem in unchecked(root)], ["doc/new.md"])
 
     def test_setup_configurations_are_accepted_with_the_documented_plugins(self):
-        # The user guide and the operator guide demonstrate the core; the README demonstrates iOS with the Apple plugin.
+        # The user guide and the developer guide demonstrate the core; the README demonstrates iOS with the Apple plugin.
         # The json queuekeeper.json tag identifies whole configurations among fragments and --json results
         # that may also give schemaVersion (vocaro/queuekeeper#272).
         schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())

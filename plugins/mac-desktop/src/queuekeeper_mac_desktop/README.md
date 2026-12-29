@@ -23,7 +23,7 @@ Queuekeeper finds them by where it is itself installed, before it loads any proj
 ([trusted providers](../../../../doc/developer_guide.md#trusted-providers)). A Queuekeeper without
 this package still runs ordinary lanes. Isolated environments need a checkout of Queuekeeper: one
 installed as a distribution offers no lifecycle adapter. Preparing and qualifying the Macs that host them is in the
-[isolation operator guide](../../../../doc/isolation_operator_guide.md).
+[user guide](../../../../doc/user_guide.md#setting-up-tart-on-a-vm-host).
 
 ## What it handles
 

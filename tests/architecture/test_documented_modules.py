@@ -120,9 +120,9 @@ class DocumentedModules(unittest.TestCase):
         project = config.load(ROOT)
         given = [name for name in documents(ROOT)
                  if config.unread(project, name) and invocations((ROOT / name).read_text())]
-        self.assertIn("doc/isolation_operator_guide.md", given)
+        self.assertIn("doc/developer_guide.md", given)
         named = {"README.md", "AGENTS.md", "CONTRIBUTING.md", "doc/user_guide.md", "doc/developer_guide.md",
-                 "doc/isolation_qualification.md", "doc/related_tools.md"}
+                 "doc/related_tools.md"}
         for name in named | set(given):
             with self.subTest(name=name):
                 self.assertIn(LANE, config.unread_named(project, [name]))
