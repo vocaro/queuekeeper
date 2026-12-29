@@ -19,9 +19,12 @@ any name the previous release had that is gone, and the `qk land` command that l
 it does not land by itself. `publish` runs only after that landing: it refuses unless every reference at origin/main
 reads X.Y.Z, the changelog on origin/main has a nonempty section for that version, and tag vX.Y.Z does not exist.
 It drafts the release notes from that section, the install section of
-v1.0.0's notes with the new tag and the subjects of the commits since the previous tag other than the release's own bump
+v3.0.0's notes with the new tag and the subjects of the commits since the previous tag other than the release's own bump
 commit, to --notes (by default a file in the temporary folder), and keeps a notes file that is already there, so that an
-edit made after a dry run is what --yes publishes. Without --yes it runs nothing and prints the commands it would run;
+edit made after a dry run is what --yes publishes. When those notes would be longer than GitHub takes, the draft holds
+only what the section says before its first `###` heading, the install section and a link to the changelog at the tag.
+It refuses notes longer than GitHub takes, drafted or written by hand, with or without --yes
+(vocaro/queuekeeper#738). Without --yes it runs nothing and prints the commands it would run;
 with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354), and refuses, before it
 tags anything, when it cannot read the Homebrew tap, the repository homebrew-tap beside this one's origin, or when
 `try` fails.
@@ -77,11 +80,16 @@ CONSTANT = re.compile(r"""^(__version__|VERSION)\s*=\s*["']""", re.M)
 DEPENDENCY = re.compile(r"\s*(queuekeeper(?:[-_.][A-Za-z0-9_.-]*)?)(?![A-Za-z0-9])(.*)", re.I | re.S)
 PIN = re.compile(r"\s*(?:\[[^\]]*\]\s*)?==\s*(\d+\.\d+\.\d+)\s*(?:;.*)?", re.S)
 VERSION = re.compile(r"\d+\.\d+\.\d+")
-TEMPLATE = "v1.0.0"  # The release whose notes hold the install section every release repeats.
+TEMPLATE = "v3.0.0"  # The release whose notes hold the install section every release repeats.
 ISSUE = 348
 LAND = "python3 scripts/qk land --wait --json"
 BUMP = "Release Queuekeeper {version}"  # The subject of the commit bump makes, which the drafted notes leave out.
 FORMULA = "packaging/homebrew/queuekeeper.rb"  # The formula's template, with @URL@ and @SHA256@ to fill in.
+# The most characters GitHub takes in a release's notes. Its documentation gives no limit; its API refuses more with
+# "body is too long (maximum is 125000 characters)", counting code points, as other projects report (cli/cli#7705,
+# Replikanti/boneli#448).
+NOTES_LIMIT = 125_000
+CHANGELOG_AT = "https://github.com/vocaro/queuekeeper/blob/{tag}/" + CHANGELOG
 ARCHIVE = "https://github.com/vocaro/queuekeeper/archive/refs/tags/v{version}.tar.gz"
 TAP = "vocaro/homebrew-tap"  # What `brew install vocaro/tap/queuekeeper` installs from.
 TAP_FORMULA = "Formula/queuekeeper.rb"
@@ -417,7 +425,7 @@ def demote_headings(text):
 
 def notes(root, version, previous, main, summary):
     """The drafted notes: the changelog summary, the install section, and the subject of each commit since previous
-    other than the release's own bump."""
+    other than the release's own bump. When GitHub would refuse those as too long, the short notes instead."""
     tag = f"v{version}"
     done = subprocess.run(["gh", "release", "view", TEMPLATE, "--json", "body", "--jq", ".body"], cwd=root,
                           capture_output=True, text=True)
@@ -428,7 +436,22 @@ def notes(root, version, previous, main, summary):
     subjects = [s for s in git(root, "log", "--no-merges", "--format=%s", span).splitlines() if s != bump]
     since = f"since {previous}" if previous else "in this release"
     changes = "\n".join(f"- {subject}" for subject in subjects) or "- (none)"
-    return f"### Summary\n\n{demote_headings(summary)}\n\n{install_section(done.stdout, tag)}\n\n### Commits {since}\n\n{changes}\n"
+    install = demote_headings(install_section(done.stdout, tag))
+    full = f"### Summary\n\n{demote_headings(summary)}\n\n{install}\n\n### Commits {since}\n\n{changes}\n"
+    return full if len(full) <= NOTES_LIMIT else short_notes(version, summary, install)
+
+
+def short_notes(version, summary, install):
+    """The notes of a release whose changelog section is too long for them: what the section says before its first
+    heading, the install section, and a link to the changelog at the tag."""
+    opening = re.split(r"^### ", summary, maxsplit=1, flags=re.M)[0].strip()
+    if not opening:
+        raise Refused(f"the {version} section of {CHANGELOG} is too long for GitHub's release notes and has no summary "
+                      "before its first ### heading to use instead; write the notes in a file and pass it with --notes")
+    changelog = CHANGELOG_AT.format(tag=f"v{version}")
+    opening = opening.replace("](#", f"]({changelog}#")  # The headings it links to stay in the changelog.
+    return (f"{opening}\n\n{install}\n\n### Full changelog\n\n"
+            f"Every change is listed in [the changelog]({changelog}).\n")
 
 
 def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
@@ -453,7 +476,11 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
     else:
         path.write_text(notes(root, version, previous, main, summary))
         print(f"Drafted the release notes at {path}.", file=out)
-    unwritten = PLACEHOLDER in path.read_text()
+    text = path.read_text(newline="")  # As GitHub gets it, each character of a line ending counted.
+    if len(text) > NOTES_LIMIT:
+        raise Refused(f"nothing is published: the release notes at {path} have {len(text):,} characters, and GitHub "
+                      f"takes at most {NOTES_LIMIT:,}; pass a shorter file with --notes")
+    unwritten = PLACEHOLDER in text
     if unwritten and yes:
         raise Refused(f"the release notes at {path} still hold the placeholder summary; delete the draft "
                       f"to regenerate it from {CHANGELOG} and run this step again")
@@ -670,7 +697,8 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     step = steps.add_parser("publish", help="tag the landed bump, create its GitHub release and update the Homebrew tap")
     step.add_argument("version")
     step.add_argument("--yes", action="store_true", help="run the commands instead of printing them")
-    step.add_argument("--notes", help="the release notes file to draft or keep")
+    step.add_argument("--notes", metavar="FILE", help="the release notes: a file to publish as it is, or to draft when "
+                      "it does not exist")
     step = steps.add_parser("try", help="install and test a commit on this Mac with Homebrew, publishing nothing")
     step.add_argument("revision", nargs="?", default="origin/main", help="the commit to try (default: origin/main)")
     step = steps.add_parser("tap", help="update the Homebrew tap to a published release, when publish could not")
