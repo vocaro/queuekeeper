@@ -301,10 +301,18 @@ WAITING = {"service": "its protected desktop service", "sign-in": "qk-test to be
            "window": "the test app to show a window", "front": "the test app's one window to be in front, uncovered"}
 
 
-def open_target(recipe, endpoint, *, seconds=120):
-    """Have a fresh clone open the approved app, which nobody is there to do. Refuses with what it still waits for."""
+# How long the test app must stay in front before a test may start. A clone that is still starting can refuse the guard
+# just after the app's window appears, though nothing takes its place, and a clone's only lease is then used up. In
+# slowed clones that happened without this wait and not with it (#586); why the guard is lost there is not known.
+STEADY_SECONDS = 5
+
+
+def open_target(recipe, endpoint, *, seconds=120, steady=STEADY_SECONDS):
+    """Have a fresh clone open the approved app, which nobody is there to do, and wait until it stays in front.
+    Refuses with what it still waits for."""
     if recipe["desktop"]["mode"] != "ui": return
     end, waiting = time.monotonic() + seconds, WAITING["service"]
+    verified, since = False, None
     while True:
         challenge = os.urandom(16).hex()
         request = guest_desktop.signed_request(recipe, {"operation": "open", "challenge": challenge})
@@ -313,6 +321,7 @@ def open_target(recipe, endpoint, *, seconds=120):
                               timeout=30, interactive=True, restoring=False)
         except TimeoutError:
             result = None
+        ready = False
         if result is not None and not result.returncode:
             if len(result.stdout) > desktop_service.LIMIT:
                 raise ValueError("protected desktop service answer exceeds its limit")
@@ -322,11 +331,17 @@ def open_target(recipe, endpoint, *, seconds=120):
             if answer == "nothing":
                 # Whatever checked the service before may have asked it before anyone was signed in.
                 try:
-                    if verify_guest(recipe, endpoint).get("signingIdentity") == "absent": return
-                    waiting = "its login keychain to be readable"
+                    verified = verified or verify_guest(recipe, endpoint).get("signingIdentity") == "absent"
+                    ready, waiting = verified, "its login keychain to be readable"
                 except ServiceUnavailable: waiting = WAITING["service"]
             elif answer in WAITING: waiting = WAITING[answer]
             else: raise ValueError("unknown guest desktop answer")
+        if not ready: since = None
+        else:
+            now = time.monotonic()
+            if since is None: since = now
+            if now - since >= steady: return
+            waiting = "the test app to stay in front"
         if time.monotonic() >= end:
             raise ValueError("the guest's screen was not ready for a test: it still waited for " + waiting)
         time.sleep(1)
