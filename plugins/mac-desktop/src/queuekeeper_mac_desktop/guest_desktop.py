@@ -250,6 +250,8 @@ def signed_reply(recipe, reply, operation="work"):
                    "native-capture": "visible-window capture could not be verified",
                    "native-console": "dedicated active unlocked console could not be verified",
                    "native-guard": "continuous native guard is unavailable",
+                   "lease-expired-or-interrupted": "the guard ended the session, as it does when another app comes to the "
+                                                   "front, VoiceOver is turned on or off, or the time runs out",
                    "work-not-quiescent": "a process the test started was still running when it ended",
                    "unrestored-quiescent": "a process the test started could not be shown to have ended",
                    "unrestored-voiceRestored": "VoiceOver could not be put back as it was",

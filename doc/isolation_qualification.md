@@ -9,14 +9,14 @@ measured remote CLI comparison recorded below.
 | Capability | Synthetic evidence (landed revision) | Real qualification status |
 | --- | --- | --- |
 | Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent; real capacity and admission comparison pending |
-| Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Remote Tart CLI probe and disposal measured below; other provider probes and interrupted recovery pending |
+| Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Remote Tart CLI probe and disposal measured below; an interrupted run and its recovery [measured below](#repeat-of-the-command-line-comparison) |
 | Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Pinned upstream archive and externally installed Tart executable verified; managed activation pending |
 | Packaged CLI runner and prepared candidate | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#584) | Strict and explicit fresh-provisioning paths, offline restore and preparation history, scoped diagnostics and disposable clone qualification use private fixtures; guest-wide account, data-protection key, privacy and all-console observations unavailable through the documented standard-login APIs. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits). |
 | Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | macOS 27 supervised native first boot measured; earlier compatible macOS and new setup-password rotation remain pending |
-| CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Remote-only disconnected pilot measured with the pinned runner; local execution and other contracts pending |
+| CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Remote and local runs measured with the pinned runner, below; other contracts not measured |
 | Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | Real mixed gate, interruption and bisection pending |
 | Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
-| Scoped desktop readiness and independent fresh-provisioning desktop qualification | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#586) | Independent scoped console and permission preflights; native capture and protected service are separately covered below. Actual speech, Books and picker consent remain unqualified. |
+| Scoped desktop readiness and independent fresh-provisioning desktop qualification | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#586) | Independent scoped console and permission preflights; native capture and protected service are separately covered below. Speech and picker consent are not supported. Books was only opened in the background, [recorded below](#desktop-tests-in-a-disposable-vm). |
 | Protected desktop broker and native authorized UI guard | `mac_desktop.test_desktop_service`, `mac_desktop.test_desktop_install`, `mac_desktop.test_desktop_native` (#586) | Synthetic authenticated parent/guest commands, interruption, restoration and offline delivery; compiled native Automation, Accessibility, continuous ScreenCaptureKit freshness latching, Focus and display assertion code. Actual service deployment, supported Focus layout, capture/frame behavior and comparison remain pending. |
 | Protected command-capable picker and scratch staging | `mac_desktop.test_tart_picker`, `mac_desktop.test_desktop_native`, `mac_desktop.test_desktop_install`, `mac_desktop.test_desktop_service` (#586) | Compiled app, exclusive synthetic scratch and identity-fenced removal, private challenged driver and protected bundle delivery. Actual remote-panel interaction, untouched Documents consent, grant-free notification guard and physical comparison pending. The native guard refuses before app launch. |
 | Books and VoiceOver observations | `mac_desktop.test_desktop_native`, `mac_desktop.test_desktop_service` (#586) | Compiled scoped account menu and published VoiceOver property reader, changed-phrase and cursor checks with synthetic observations. Complete signed-out unsynced empty library, attribution to the book and real reading are unresolved. Native reservation refuses before import. |
@@ -52,7 +52,7 @@ peak memory and live instrumentation qualification remain outstanding.
 
 | Combination | Status | Required operator input |
 | --- | --- | --- |
-| Eligible local or remote Mac, external Tart, prepared stopped CLI baseline | Remote CLI measured below; local pending | Approved disposable Apple Silicon Mac, compatible Tart and template, pinned runner, resource budget and window for the local comparison |
+| Eligible local or remote Mac, external Tart, prepared stopped CLI baseline | Both measured below | None for the same combination |
 | Same CLI contract on sender and receiver | Measured for a remote-only fresh-provisioning policy | Additional contracts and placement combinations need separately approved pilots |
 | Direct archive installation | Verified external installation; managed activation pending | Separate approved managed activation on disposable equipment |
 | Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS pending | Approved restore image provenance and attended setup on earlier compatible hardware |
@@ -122,6 +122,49 @@ packaged runner `qk-cli-8`, disconnected from any network. A small synthetic pro
 key presses, corrected the text and read it back through Accessibility: 2 of 2 tests passed, and a control
 that expected the wrong text failed. Each run had its own copy of the VM, nobody clicked, and both copies were
 confirmed gone.
+
+On 2026-12-28 the lane [`desktop-vm-smoke`](isolation_operator_guide.md#qualifying-a-guest-desktop) passed 10 of 10
+runs in a row at `2035484d12cf`, 2 of 2 tests each, in about three to four minutes a run.
+
+The same day two trial lanes used the TextEdit profile to look at Apple Books and VoiceOver, with a synthetic EPUB:
+
+| Trial | Result |
+| --- | --- |
+| Open the EPUB in Books behind TextEdit and read Books' window through Accessibility | Passed, with no permission question. Books showed its "Welcome to Apple Books" screen, which nothing pressed, so whether the book was imported is unknown. |
+| The same, and start VoiceOver | No verdict: the guard ends a session in which VoiceOver is turned on or off. |
+| The first form of the second trial, which left Books running | No verdict, naming Books as still running |
+
+Not tried: a profile whose own app is Books, and any comparison with a physical Mac. The `books` and `picker`
+modes stay unsupported.
+
+### Repeat of the command-line comparison
+
+On 2026-12-28, on the same Mac as the comparison above (Tart 2.43.0, macOS 27.3 guest, runner `qk-cli-5`, disconnected),
+with a synthetic project and a run started on that Mac:
+
+| Run | Result |
+| --- | --- |
+| Deliberate failure at `2035484d12cf`, which first left one marker in the test user's home and one in `/private/var/tmp` | Exit 1, one test failed |
+| The same lane again | Exit 0, one test passed in a new VM that held neither marker |
+| Sender killed with `kill -9` while its lane ran | No verdict. The VM kept running and held the Mac's VM limit; the next isolated run waited 90 minutes and ended with exit 75. `qk doctor --isolation … --repair` then removed the VM and confirmed the base VM's identity in 70 seconds. |
+| The same interruption with the recovery that landed as `3198e2e2edf1` | The next isolated run removed the killed run's VM by itself and passed, about four minutes after it was started |
+
+Every disposable VM was confirmed absent. Times and disk use of the first two runs:
+
+| Phase, seconds | Failing run | Passing run |
+| --- | --- | --- |
+| Base VM checked before the clone | 65.8 | 71.8 |
+| Clone | 0.02 | 0.02 |
+| Base VM checked after the clone | 65.5 | 69.2 |
+| Boot until the control channel answered | 11.2 | 14.0 |
+| Guest checks | 16.1 | 20.6 |
+| Whole preparation | 158.8 | 175.8 |
+| Workload with its transport | 6.5 | 6.8 |
+| Stop, and disposal | 0.2, 0.5 | 0.2, 0.5 |
+
+The base VM's disk is 120.0 GB in size and holds 34.1 GB. Free space fell by 0.19 GB and 0.40 GB at the lowest
+sample and was back to within 0.13 GB after disposal; these samples include whatever else the Mac did. Peak memory
+was not measured.
 
 For each attempted combination publish a comparison ID, date, toolkit revision,
 provider and runner versions, actual macOS/Xcode builds and architecture, test counts
