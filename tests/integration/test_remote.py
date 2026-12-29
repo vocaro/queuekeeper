@@ -3367,7 +3367,7 @@ while [ $# -gt 0 ]; do
 done
 shift
 cd "$FAKE_HOME" || exit 255
-FAKE_MAC=there HOME="$FAKE_HOME" SHELL="$FAKE_SHELL" exec /bin/sh -c "$*"
+HEAVY_SLOT_DIR="$FAKE_HOME" FAKE_MAC=there HOME="$FAKE_HOME" SHELL="$FAKE_SHELL" exec /bin/sh -c "$*"
 """
 
 
@@ -3910,6 +3910,73 @@ class RemoteRuntimeTests(unittest.TestCase):
                     self.assertEqual(self.logged("there", "deletes.log"), ["simctl runtime delete 24Z5423a"])
                     self.assertEqual(self.held("there"), ["iOS 27.0 (24Z434)"])
                     self.assertEqual(self.logged("here", "downloads.log"), [])
+
+    def keep(self, mac, text):
+        """A Mac's own settings, which its slot directory holds here."""
+        folder = self.home if mac == "there" else Path(os.environ["HEAVY_SLOT_DIR"])
+        path = folder / "mac-settings.json"
+        self.addCleanup(path.unlink, missing_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps({"keepRuntimes": text}))
+        return path
+
+    def test_a_runtime_that_either_macs_settings_keep_is_not_deleted(self):
+        # vocaro/queuekeeper#729: nothing uses it, no plugin pins it, and only one Mac has it.
+        kept, other = ("iOS 27.2", "24Z5110a"), ("iOS 27.1", "24Z5111a")
+        self.offer([kept])
+        for keeper, source, said in (("there", "there", "kept on fake: its settings keep it: Qualified"),
+                                     ("here", "there", "kept on fake: this Mac's settings keep it: Qualified"),
+                                     ("here", "here", "kept on this Mac: its settings keep it: Qualified"),
+                                     (None, "there", None)):
+            with self.subTest(keeper=keeper, source=source):
+                self.empty()
+                target = "here" if source == "there" else "there"
+                self.give(source, [kept, other])
+                for mac in ("here", "there"): self.devices(mac, {})
+                path = keeper and self.keep(keeper, {kept[1]: "Qualified"})
+                self.assertEqual(self.qk("--check")[0], 1)
+                self.assertEqual(self.logged(source, "deletes.log"), [])
+                status, output, error = self.qk()
+                self.assertEqual(status, 0, output + error)
+                deletes = [f"simctl runtime delete {other[1]}"]
+                if keeper:
+                    self.assertIn(f"runtimes: iOS 27.2 (24Z5110a): {said}", output)
+                    self.assertEqual((self.held(source), self.held(target)), (["iOS 27.2 (24Z5110a)"],) * 2)
+                    path.unlink()
+                else:  # the control
+                    deletes.append(f"simctl runtime delete {kept[1]}")
+                    self.assertEqual(self.held(source), [])
+                self.assertEqual(sorted(self.logged(source, "deletes.log")), sorted(deletes))
+
+    def test_a_pin_keeps_a_runtime_that_no_simulator_is_on(self):
+        self.give("there", [self.OLD])
+        self.devices("there", {})
+        self.offer([self.OLD])
+        with patch.object(apple_disk, "PINNED", [lambda: {self.OLD[1]: "named by a test pin"}]):
+            status, output, error = self.qk()
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("kept on fake: named by a test pin", output)
+        self.assertEqual(self.logged("there", "deletes.log"), [])
+
+    def test_settings_that_cannot_be_read_on_either_mac_change_no_runtime(self):
+        for keeper, name in (("here", "this Mac"), ("there", "fake")):
+            for text in ("{", '{"keepRuntimes": ["24Z5110a"]}'):
+                with self.subTest(keeper=keeper, text=text):
+                    self.empty()
+                    for mac in ("here", "there"):
+                        self.give(mac, [("iOS 27.2", "24Z5110a")] if mac == "here" else [("iOS 27.1", "24Z5111a")])
+                        self.devices(mac, {})
+                    path = self.keep(keeper, text)
+                    status, output, error = self.qk()
+                    self.assertEqual(status, 1, output + error)
+                    self.assertIn(f"runtimes: nothing changes, since which runtimes {name} keeps is unknown", output)
+                    self.assertIn(str(path), output)
+                    for mac in ("here", "there"):
+                        self.assertEqual(self.logged(mac, "deletes.log") + self.logged(mac, "downloads.log"), [])
+                    # The delete itself reads the settings again, so one broken after the plan stops it too.
+                    if keeper == "here":
+                        self.assertIn("which runtimes this Mac keeps is unknown",
+                                      runtime_host.delete_runtime(str(self.developer), "24Z5110a"))
+                    path.unlink()
 
     def test_check_says_what_it_would_do_and_changes_nothing(self):
         self.give("here", HERE_RUNTIMES)

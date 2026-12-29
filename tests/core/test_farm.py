@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- isolates this module's host state as every test module's
-from queuekeeper import cli, farm, farm_drain, farm_restart, offload_host, remote
+from queuekeeper import cli, farm, farm_drain, farm_restart, offload_host, remote, resources
 
 STUDIO = {"id": "AAAA-1", "name": "Studio"}
 MINI = {"id": "BBBB-2", "name": "Mini"}
@@ -337,6 +337,49 @@ class CommandTests(FarmCase):
             status, output, error = self.qk("foreground", "nobody")
             self.assertEqual(status, 2)
             self.assertIn("the farm has no Mac named nobody", error)
+
+    def test_the_owner_keeps_a_simulator_runtime_on_a_mac_in_that_macs_own_settings(self):
+        """`qk farm keep-runtime` (vocaro/queuekeeper#729): list, add and remove, here and on another Mac."""
+        self.macs["studio.local"] = STUDIO
+        self.qk("add", "studio.local")
+        path = offload_host.mac_settings()["file"]
+        Path(path).write_text(json.dumps({"labels": ["gpu"], "later": 1}))
+        self.assertEqual(self.qk("keep-runtime", "here"),
+                         (0, f"This Mac keeps no simulator runtimes, by its settings ({path})\n", ""))
+        kept = f"This Mac keeps these simulator runtimes, by its settings ({path}):\n  24B5110a: Qualified for a test\n"
+        self.assertEqual(self.qk("keep-runtime", "here", "24B5110a", "--reason", " Qualified for a test "), (0, kept, ""))
+        self.assertEqual(self.qk("keep-runtime", "here"), (0, kept, ""))
+        # What else the file says stays.
+        self.assertEqual(json.loads(Path(path).read_text()),
+                         {"labels": ["gpu"], "later": 1, "keepRuntimes": {"24B5110a": "Qualified for a test"}})
+        said = []
+        self.assertEqual(resources.limits_main([], out=said.append), 0)
+        self.assertIn("keeps simulator runtimes: 24B5110a (Qualified for a test)", said)
+        self.assertIn("keeps no simulator runtimes", self.qk("keep-runtime", "here", "24B5110a", "--off")[1])
+        self.assertEqual(json.loads(Path(path).read_text()), {"labels": ["gpu"], "later": 1})
+        for words, why in ((("24B5110a",), "Give --reason"), (("24B5110a", "--off", "--reason", "x"), "--off takes no --reason"),
+                           (("--off",), "Give the runtime's BUILD"), (("iOS 27.2", "--reason", "x"), "is no runtime build")):
+            with self.subTest(words):
+                status, output, error = self.qk("keep-runtime", "here", *words)
+                self.assertEqual((status, output), (2, ""))
+                self.assertIn(why, error)
+        # Another Mac answers with its own program, which this Mac sends it.
+        sent = []
+        def ask(host, request, **options):
+            sent.append((host, request))
+            return offload_host.answer(request)
+        with patch.object(remote, "ask", side_effect=ask):
+            status, output, error = self.qk("keep-runtime", "studio", "24B5110a", "--reason", "Qualified")
+            self.assertEqual((status, error), (0, ""))
+            self.assertIn("Studio keeps these simulator runtimes", output)
+            self.assertIn("24B5110a: Qualified", self.qk("keep-runtime", "studio")[1])
+            Path(path).write_text("{")
+            status, output, error = self.qk("keep-runtime", "studio", "24B5110a", "--off")
+        self.assertEqual(sent[:2], [("studio.local", {"keepRuntime": {"build": "24B5110a", "reason": "Qualified"}}),
+                                    ("studio.local", {"keepRuntime": {}})])
+        self.assertEqual((status, output), (2, ""))
+        self.assertIn("Studio's settings were not changed: Invalid Mac settings", error)
+        self.assertEqual(Path(path).read_text(), "{")
 
     def test_a_refusal_says_why_and_changes_nothing(self):
         status, output, error = self.qk("add", "away.local")

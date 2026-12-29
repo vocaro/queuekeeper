@@ -7,7 +7,8 @@ it whole, with a request as its one argument (remote.ask's program): `{"toolchai
 Xcode's version and available runtimes. `{"inventory": DEVELOPER_DIR}` reads this Mac's default Xcode, with
 the selected Xcode's runtimes, for `qk doctor` (inventory). `{"images": DEVELOPER_DIR, ...}` lists the Mac's runtime images
 with its free space (stored), and `{"deleteRuntime": ...}` deletes one that
-no simulator but Xcode's defaults uses (delete_runtime). It prints its answer as one line of JSON.
+no simulator but Xcode's defaults uses and nothing keeps (delete_runtime). Each of the two reads the builds that the
+Mac's own settings keep (kept_runtimes). It prints its answer as one line of JSON.
 
 Since the sending Mac sends this file with each request, the other Mac's own toolkit and plugin revisions do not
 matter to it. A core from before this file existed answered these requests itself, in offload_host.py."""
@@ -31,6 +32,12 @@ PLATFORMS = {"com.apple.platform.iphonesimulator": "iOS", "com.apple.platform.ap
 DEVICE_RECORD = "Library/Application Support/queuekeeper/device-handoff.json"
 # Device records older toolkits left, which devices.LEGACY names and disk still reads.
 LEGACY_RECORDS = "/private/tmp/*device-handoff*.json"
+# The Mac's own settings, relative to the home, and their key for the runtime builds it keeps, each with its reason: core
+# offload_host's MAC_SETTINGS, KEEP_RUNTIMES and RUNTIME_BUILD, which this module cannot import. `qk farm keep-runtime`
+# writes them.
+MAC_SETTINGS = "Library/Application Support/queuekeeper/mac-settings.json"
+KEEP_RUNTIMES = "keepRuntimes"
+RUNTIME_BUILD = re.compile(r"[0-9]+[A-Z][0-9]+[a-z]?")
 
 
 def output(command, environment=None, *, timeout=60):
@@ -182,6 +189,28 @@ def recorded_builds():
     return found
 
 
+def kept_runtimes():
+    """The runtime builds this Mac's own settings keep, each with its reason, whichever project runs the command
+    (vocaro/queuekeeper#729). A runtime is the whole Mac's, so a HEAVY_SLOT_DIR namespace's settings add to the account's
+    and never replace them. Raises ValueError, naming the file, when one cannot be read or is malformed: no runtime may be
+    deleted then."""
+    paths = [Path(pwd.getpwuid(os.getuid()).pw_dir) / MAC_SETTINGS]
+    if os.environ.get("HEAVY_SLOT_DIR"): paths.append(Path(os.environ["HEAVY_SLOT_DIR"]) / Path(MAC_SETTINGS).name)
+    found = {}
+    for path in paths:
+        try: settings = json.loads(path.read_text())
+        except FileNotFoundError: continue
+        except (OSError, ValueError) as error: raise ValueError(f"{path} cannot be read: {error}")
+        if not isinstance(settings, dict): raise ValueError(f"{path} holds no JSON object")
+        kept = settings.get(KEEP_RUNTIMES, {})
+        if not isinstance(kept, dict) or any(not RUNTIME_BUILD.fullmatch(build) or not isinstance(why, str)
+                                             or not why.strip() for build, why in kept.items()):
+            raise ValueError(f"{path} gives {KEEP_RUNTIMES} as something other than runtime builds, such as 24B5110a, "
+                             "each with its reason")
+        found.update(kept)
+    return found
+
+
 def images(developer_dir, pinned=()):
     """The runtime disk images `simctl runtime list` reports, each with the runtime it holds named as
     toolchain names it, NAME (BUILD), and in users the simulators on its runtime
@@ -191,8 +220,11 @@ def images(developer_dir, pinned=()):
     A superseded build, one whose identifier CoreSimulator resolves to another build (chosen_builds), runs
     none of those simulators, so it has no users and supersededBy names that build.
     A pinned one keeps its identifier's users: a build in pinned, which the caller names because this
-    module cannot read the toolkit (disk.pinned_builds), or one this Mac's device records name; and every
-    superseded build keeps them while a record cannot be read."""
+    module cannot read the toolkit (disk.pinned_builds), one this Mac's own settings keep, or one its device records
+    name; and every superseded build keeps them while a record cannot be read. kept says why a build in pinned, or one the
+    settings keep, stays even without users; it is None for any other. Raises ValueError as kept_runtimes does."""
+    pinned = dict(pinned) if isinstance(pinned, dict) else dict.fromkeys(pinned, "a plugin of the project pins it")
+    pinned.update({build: f"its settings keep it: {why}" for build, why in kept_runtimes().items()})
     environment = {**os.environ, "DEVELOPER_DIR": developer_dir}
     listed = output(["xcrun", "simctl", "runtime", "list", "-j"], environment)
     try:
@@ -216,21 +248,23 @@ def images(developer_dir, pinned=()):
         found.append({"runtime": f"{name} ({build})", "name": name, "build": build,
                       "identifier": record.get("identifier"), "state": record.get("state"),
                       "sizeBytes": record.get("sizeBytes"), "architectures": record.get("supportedArchitectures") or [],
-                      "supersededBy": superseded,
+                      "supersededBy": superseded, "kept": pinned.get(build),
                       "users": None if users is None or not identifier else [] if superseded and not kept
                       else users.get(identifier, [])})
     return sorted(found, key=lambda image: image["runtime"])
 
 
 def delete_runtime(developer_dir, build, pinned=()):
-    """Delete the runtime image of build once simctl lists it, no simulator but Xcode's defaults uses it
-    and no simulator on any runtime is running (running_simulators), all read again now: none uses a
+    """Delete the runtime image of build once simctl lists it, no simulator but Xcode's defaults uses it, neither
+    pinned nor this Mac's settings keep it (images) and no simulator on any runtime is running (running_simulators), all read again now: none uses a
     superseded build that nothing pins (images). Return None once it is deleted, else why it was not."""
-    found = [image for image in images(developer_dir, pinned) or [] if image["build"] == build]
+    try: found = [image for image in images(developer_dir, pinned) or [] if image["build"] == build]
+    except ValueError as problem: return f"{problem}, so which runtimes this Mac keeps is unknown"
     if len(found) != 1: return f"simctl lists {len(found)} images of {build}"
     image = found[0]
     if image["users"] is None: return "simctl did not list the simulators that might use it"
     if image["users"]: return f"{', '.join(image['users'])} use{'s' if len(image['users']) == 1 else ''} it"
+    if image["kept"]: return image["kept"]
     running = running_simulators(developer_dir)
     if running is None: return "simctl did not list the simulators that might be running"
     if running:
@@ -248,8 +282,11 @@ def delete_runtime(developer_dir, build, pinned=()):
 
 
 def stored(developer_dir, pinned=()):
-    """This Mac's runtime images and the free bytes of the volume its home and CoreSimulator's images share."""
-    return {"images": images(developer_dir, pinned), "free": shutil.disk_usage(Path.home()).free}
+    """This Mac's runtime images and the free bytes of the volume its home and CoreSimulator's images share. While its
+    settings cannot say which it keeps (kept_runtimes), problem says why, and there are no images."""
+    free = shutil.disk_usage(Path.home()).free
+    try: return {"images": images(developer_dir, pinned), "free": free}
+    except ValueError as problem: return {"images": None, "free": free, "problem": str(problem)}
 
 
 def answer(request):

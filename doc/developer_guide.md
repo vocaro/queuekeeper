@@ -3214,6 +3214,12 @@ it. For another Mac, `remote.ask` with `program` sends it whole with the request
 `offload_host.py` no longer answers `images`, `deleteRuntime` or
 `receive`. The architecture check holds it to no `simctl runtime` command.
 
+What keeps a runtime build comes from two places: the plugins' pins (`disk.PINNED`), which only the projects that
+list a plugin load, and `keepRuntimes` in each Mac's `mac-settings.json` (`runtime_host.kept_runtimes`), which holds
+for every project. `disk.pinned_builds` joins them on the Mac that runs the command and sends them to another Mac,
+whose copy of `runtime_host.py` adds its own settings. Code that deletes a runtime asks one of the two, and deletes
+none when it raises `ValueError`, since the settings then cannot say what they keep.
+
 **Mixed versions.** The sending Mac sends each host program with every request, so another Mac's
 own toolkit and plugin revisions never decide what runs there. What matters is that the core and
 the Apple plugin on the sending Mac come from the same revision:

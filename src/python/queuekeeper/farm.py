@@ -586,6 +586,12 @@ def main(argv):
     named_work.add_argument("--lane", metavar="PROJECT/LANE")
     keeping_off.add_argument("--reason", help="why, which placement shows")
     keeping_off.add_argument("--off", action="store_true")
+    runtimes = operations.add_parser("keep-runtime", help="keep a simulator runtime on a Mac, whichever project cleans "
+                                     "up there, or with --off no longer; without BUILD, list those it keeps")
+    runtimes.add_argument("name", help="a Mac of the farm, or `here` for the Mac this runs on")
+    runtimes.add_argument("build", nargs="?", metavar="BUILD", help="as `xcrun simctl runtime list` shows it, such as 24B5110a")
+    runtimes.add_argument("--reason", help="why, which `qk disk` shows")
+    runtimes.add_argument("--off", action="store_true")
     keeping = operations.add_parser("device-record", help="say which Mac's device record keeps physical-device "
                                     "reservations, or with a name make that Mac the keeper")
     keeping.add_argument("name", nargs="?", help="a Mac of the farm, or `here` for the Mac this runs on (the "
@@ -662,6 +668,17 @@ def main(argv):
             mac, found = exclude(args.name, kind, what, None if args.off else args.reason.strip(), write=remote.exclude)
             print(f"{mac['name'] if mac else 'This Mac'} {'takes' if args.off else 'takes no'} work of the "
                   f"{offload_host.EXCLUDES[kind]} {what}{' again' if args.off else ''}, by its settings ({found.get('file')})")
+        elif args.operation == "keep-runtime":
+            reason = (args.reason or "").strip()
+            if not args.build and (reason or args.off): raise ValueError("Give the runtime's BUILD")
+            if args.build and bool(reason) == args.off:
+                raise ValueError("--off takes no --reason" if args.off else "Give --reason, which qk disk shows")
+            mac = None if args.name.lower() in THIS_MAC else find(args.name)
+            found = remote.keep_runtime(mac and mac["ssh"], args.build, reason or None)
+            kept = found[offload_host.KEEP_RUNTIMES]
+            print(f"{mac['name'] if mac else 'This Mac'} keeps {'these' if kept else 'no'} simulator runtimes, by its "
+                  f"settings ({found.get('file')})" + (":" if kept else ""))
+            for build, why in sorted(kept.items()): print(f"  {build}: {why}")
         elif args.operation == "device-record":
             mac = keep_device_record(args.name, holds=held_here)
             print(keeper_line())

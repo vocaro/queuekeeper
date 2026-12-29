@@ -15,7 +15,7 @@ import uuid
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, disk, plugins
+from queuekeeper import cli, disk, offload_host, plugins
 from queuekeeper_apple import disk as apple_disk
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
@@ -470,6 +470,81 @@ class SimulatorTests(Fixture):
         items = found(None, second=None)
         self.assertEqual(items["beta"].status, disk.CANDIDATE)
         self.assertNotIn("worker", items["beta"].reason)
+
+    def test_a_runtime_that_this_macs_settings_keep_stays_from_a_project_with_no_plugin(self):
+        # vocaro/queuekeeper#729: a runtime is the whole Mac's, and only a project that listed the pinning plugin kept it.
+        ios = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+        images = {build: {"identifier": build, "sizeBytes": 8, "build": build, "runtimeIdentifier": f"{ios}-{build}"}
+                  for build in ("24Z5110a", "24Z5111a", "24Z5112a")}
+        answers = {"list": {"devices": {f"{ios}-24Z5112a": [device("Other iPhone 1")]}}, "runtime": images, "match": {}}
+        deleted = []
+        def run(command, **options):
+            answer = ""
+            if command[:4] == ["xcrun", "simctl", "runtime", "delete"]: deleted.append(command[4])
+            elif command[:2] == ["xcrun", "simctl"]:
+                answer = json.dumps(answers["match" if "match" in command else command[2]])
+            return subprocess.CompletedProcess(command, 0, answer, "")
+        def items():
+            host = apple_disk.Host.current(0, self.development, run)
+            host.home, host.now = self.home, LATER
+            return disk.inventory(host, disk.Sizes(measure=False), ["runtime"])
+        def delete(found):
+            deleted.clear()
+            said = []
+            disk.delete(found, lambda category: items(), self.root / "ledger.jsonl", out=said.append, run=run, free=lambda: None)
+            return "\n".join(said)
+        def statuses(found): return {item.path.split(" ")[0]: item.status for item in found}
+        settings = [Path(os.environ["HEAVY_SLOT_DIR"]) / "mac-settings.json",
+                    Path(offload_host.pwd.getpwuid(os.getuid()).pw_dir) / offload_host.ADMISSION_STATE / "mac-settings.json"]
+        for path in settings: self.addCleanup(path.unlink, missing_ok=True)
+        with patch.object(apple_disk, "PINNED", []), patch.object(apple_disk, "device_records", return_value={}), \
+                patch.object(apple_disk, "logged_pools", return_value=frozenset()), \
+                patch.object(disk, "census", return_value=[]):
+            before = items()
+            self.assertEqual(statuses(before), {"24Z5110a": disk.CANDIDATE, "24Z5111a": disk.CANDIDATE, "24Z5112a": disk.KEPT})
+            for path in settings:  # a slot directory of its own does not hide the account's settings
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with self.subTest(path):
+                    path.write_text(json.dumps({"keepRuntimes": {"24Z5110a": "Qualified for a test", "24Z5112a": "In use"}}))
+                    found = items()
+                    self.assertEqual(statuses(found),
+                                     {"24Z5110a": disk.KEPT, "24Z5111a": disk.CANDIDATE, "24Z5112a": disk.KEPT})
+                    why = {item.path.split(" ")[0]: item.reason for item in found}
+                    self.assertIn("no device uses it, but this Mac's settings keep it: Qualified for a test", why["24Z5110a"])
+                    self.assertIn("1 devices use it; this Mac's settings keep it: In use", why["24Z5112a"])
+                    # A setting made after the inventory still holds the deletion back.
+                    self.assertIn("skipped: no device uses it, but this Mac's settings keep it", delete(before))
+                    self.assertEqual(deleted, ["24Z5111a"])
+                    for text in ("{", "[]", '{"keepRuntimes": ["24Z5110a"]}', '{"keepRuntimes": {"iOS 27.2": "x"}}',
+                                 '{"keepRuntimes": {"24Z5110a": ""}}'):
+                        path.write_text(text)
+                        found = items()
+                        self.assertEqual(set(statuses(found).values()), {disk.KEPT}, text)
+                        self.assertIn("which runtimes this Mac keeps is unknown, so every runtime stays: "
+                                      f"{path}", found[0].reason + found[1].reason)
+                        delete(before)
+                        self.assertEqual(deleted, [], text)
+                    path.unlink()
+                    path.mkdir()  # there, and cannot be read
+                    self.assertEqual(set(statuses(items()).values()), {disk.KEPT})
+                    path.rmdir()
+            # A plugin's pin still keeps its build.
+            with patch.object(apple_disk, "PINNED", [lambda: {"24Z5111a": "named by a test pin"}]):
+                self.assertEqual(statuses(items())["24Z5111a"], disk.KEPT)
+            delete(before)
+            self.assertEqual(deleted, ["24Z5110a", "24Z5111a"])
+
+    def test_a_copy_that_another_macs_settings_keep_keeps_the_build_here(self):
+        images = {"unused": {"identifier": "unused", "sizeBytes": 8, "build": "24A100", "runtimeIdentifier": "iOS-26-0"}}
+        def found(image):
+            host = self.host(simulators={"devices": {}}, runtimes=images, offload_host="worker",
+                             remote_runtimes={"images": [{"build": "24A100", "users": [], **image}]})
+            [item] = disk.inventory(host, disk.Sizes(measure=False), ["runtime"])
+            return item
+        self.assertEqual(found({"kept": None}).status, disk.CANDIDATE)
+        item = found({"kept": "its settings keep it: Qualified"})
+        self.assertEqual(item.status, disk.KEPT)
+        self.assertIn("worker keeps its copy (its settings keep it: Qualified)", item.reason)
 
     def test_no_runtime_is_a_candidate_while_a_simulator_runs_or_is_reserved(self):
         # vocaro/queuekeeper#154: deleting two unused iOS 27.2 builds crashed the launch host every simulator
