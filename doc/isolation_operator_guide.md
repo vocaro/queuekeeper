@@ -965,6 +965,19 @@ unavailable permission, or a visible system prompt causes refusal even if a
 later frame or focus check succeeds. It restores original voice and focus when independently safe
 and releases only its own display assertion. Any prompt or guard loss gives no verdict.
 
+**What a `ui` test can do beside its app.** The app in the profile must stay in front, and VoiceOver must stay as it
+was when the test began. A test may open another app in the background (`open -g`) and read its windows through
+Accessibility, and must quit every app it opened, or the run gives no verdict. Tried on macOS 27.3 with a TextEdit
+profile:
+
+- `open -g -a Books FILE.epub` raised no permission question, and the test could read Books' window. Books then showed
+  its "Welcome to Apple Books" screen, which waits for its Get Started button. Nothing pressed it, so whether the
+  book was imported is unknown.
+- Starting VoiceOver ended the session without a verdict. A `ui` test cannot use VoiceOver.
+
+A test in which Books itself is in front needs a profile made for Books, which macOS asks a person to approve once in
+the VM. That was not tried.
+
 Books and pre-consent picker profiles currently refuse before native mutation.
 The protected Books diagnostic may show a scoped sign-in or sign-out menu
 indicator and a readable VoiceOver publication. The entire library and both

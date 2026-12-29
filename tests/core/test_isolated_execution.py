@@ -290,6 +290,35 @@ def register():
         self.assertEqual(isolation_receipts.project_usage(self.root), 0)
         self.assertEqual(self.backend.events.count('dispose'), 1)
 
+    def test_a_remote_refusal_says_why_and_an_older_receiver_gives_none(self):
+        mac = {**self.mac, 'name': 'worker', 'ssh': 'synthetic'}
+        for older in (False, True):
+            def fake_ssh(command, *, data, **options):
+                with patch.object(isolated_wire, 'read_input', return_value=json.loads(data)), \
+                        patch.object(isolated_transport, 'watch_sender'), \
+                        patch.object(execution, 'clean_tree', return_value=False), \
+                        contextlib.redirect_stdout(StringIO()) as output:
+                    isolated_transport.main(str(self.base))
+                answer = json.loads(output.getvalue())
+                if older: answer.pop('reason')
+                return subprocess.CompletedProcess(command, 0, json.dumps(answer).encode(), b'')
+
+            with self.subTest(older=older), patch.object(isolated_wire, 'call', side_effect=fake_ssh), \
+                    contextlib.redirect_stderr(StringIO()) as said:
+                self.assertEqual(self.invoke('remote', 'run', '--host', 'synthetic', 'install', mac=mac), 78)
+            self.assertIn('worker refused the isolated run: ' + ('it gave no reason' if older else
+                          'its shared Queuekeeper checkout is at another revision'), said.getvalue())
+        self.assertEqual(self.backend.events, [])
+
+    def test_an_uncommitted_project_is_refused_before_the_wait_for_a_busy_mac(self):
+        (self.root / 'untracked').write_text('changed')
+        busy = remote.EnvironmentPlacement([], [None], ['full'])
+        with patch.object(remote, 'isolated_placement', return_value=busy), \
+                patch.object(remote, 'wait_isolated', side_effect=AssertionError('waited')), \
+                contextlib.redirect_stderr(StringIO()) as said:
+            self.assertEqual(cli.main(['--project', str(self.root), 'run', '--here', 'install']), 78)
+        self.assertIn('need a clean committed project tree', said.getvalue())
+
     def test_no_executor_and_queue_refuse_before_startup(self):
         with patch.object(execution, 'provider_for', return_value=None), patch.object(cli, 'load_plugins') as load:
             self.assertEqual(self.invoke('run', '--here', 'install'), 78)

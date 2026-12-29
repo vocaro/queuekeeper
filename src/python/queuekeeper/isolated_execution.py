@@ -204,15 +204,21 @@ def plugin_paths(project):
     return found
 
 
-def package(root, toolkit, project, lane, request, arguments, expect, *, vm_policy=None):
-    root, toolkit = Path(root), Path(toolkit)
-    if safe_path(lane).name != lane: raise isolation.Invalid("invalid isolated lane name")
+def committed(root, toolkit, project):
+    """The commits of the project and the toolkit that a guest is given, both with nothing uncommitted."""
     commit = revision(root, 'HEAD')
     if not clean_tree(root, commit) or project != json.loads(git(root, 'show', f'{commit}:queuekeeper.json')):
         raise isolation.Unavailable('isolated runs currently need a clean committed project tree')
     kit = revision(toolkit, 'HEAD')
     if not clean_tree(toolkit, kit):
         raise isolation.Unavailable('isolated runs need a clean trusted Queuekeeper checkout')
+    return commit, kit
+
+
+def package(root, toolkit, project, lane, request, arguments, expect, *, vm_policy=None):
+    root, toolkit = Path(root), Path(toolkit)
+    if safe_path(lane).name != lane: raise isolation.Invalid("invalid isolated lane name")
+    commit, kit = committed(root, toolkit, project)
     pending, selected = plugin_paths(project), {}
     held = pins.held() or {}
     while pending:
@@ -583,6 +589,7 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
     try:
         observed, found = free()
         if found.status == resources.BUSY and not immediate:
+            committed(Path(root), Path(toolkit), project)  # Said now, not after the wait.
             with processes.forwarding_signals():
                 found = remote.wait_isolated(lambda: free()[1], 5400, tell=lambda words: print(
                     f'queuekeeper: {name} waits up to 90 minutes for a Mac that can start its VM. {words}', file=sys.stderr))
