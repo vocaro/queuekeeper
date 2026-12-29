@@ -302,7 +302,7 @@ class ServiceTest(unittest.TestCase):
                 mock.patch.object(tart_desktop_service, "verify_guest") as verify:
             answers = [None, "sign-in", "app", "window", "nothing", "nothing", "nothing"]
             verify.side_effect = [silent, {"signingIdentity": "unknown"}, {"signingIdentity": "absent"}]
-            tart_desktop_service.open_target(recipe, endpoint(answers))
+            tart_desktop_service.open_target(recipe, endpoint(answers), steady=0)
             self.assertEqual(answers, [])
             verify.side_effect = ValueError("the VM holds a signing identity")
             with self.assertRaisesRegex(ValueError, "signing identity"):
@@ -312,6 +312,19 @@ class ServiceTest(unittest.TestCase):
                 tart_desktop_service.open_target(recipe, endpoint(["app", "system-window"]))
             with self.assertRaisesRegex(ValueError, "unknown guest desktop answer"):
                 tart_desktop_service.open_target(recipe, endpoint(["a private window title"]))
+            # Any other answer, or none, starts the wait for a steady screen anew.
+            clock = iter(range(1000))
+            verify.side_effect = None
+            verify.reset_mock()
+            verify.return_value = {"signingIdentity": "absent"}
+            answers = ["nothing", "nothing", "front", None, *["nothing"] * 20]
+            with mock.patch.object(tart_desktop_service.time, "monotonic", side_effect=lambda: next(clock)):
+                tart_desktop_service.open_target(recipe, endpoint(answers), steady=5)
+            self.assertEqual(len(answers), 16)
+            verify.assert_called_once()
+            with mock.patch.object(tart_desktop_service.time, "monotonic", side_effect=lambda: next(clock)), \
+                    self.assertRaisesRegex(ValueError, "still waited for the test app to stay in front"):
+                tart_desktop_service.open_target(recipe, endpoint(["nothing"] * 20), seconds=6, steady=50)
         tart_desktop_service.open_target({**recipe, "desktop": {**recipe["desktop"], "mode": "books"}}, None)
 
     def test_permission_questions_are_asked_only_before_any_test_and_never_for_a_picker(self):
