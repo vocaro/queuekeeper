@@ -203,6 +203,9 @@ class DisposableAVDs(unittest.TestCase):
         self.assertEqual(disk.delete(rows, self.collect, self.ledger), 0)
         os.utime(image, (self.host.now, self.host.now))
         self.assertEqual(self.collect()[0].status, disk.KEPT)
+        self.host.cutoff = 0
+        self.host.critical = True
+        self.assertEqual(self.collect()[0].status, disk.CANDIDATE)
         os.utime(image, (self.host.now - 4000, self.host.now - 4000))
         self.host.scoped = True
         with patch.object(disk, "scoped_use", side_effect=[None, "in use"]) as check:

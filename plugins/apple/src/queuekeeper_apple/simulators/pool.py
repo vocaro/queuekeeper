@@ -592,11 +592,11 @@ def prunable(member, pool_members, entries, now, idle_kinds=False, kind_after=KI
     broken = marked_deleted(member.data, member.udid)
     kind = [other for other in pool_members if other.kind == member.kind
             and (other.udid == member.udid or not marked_deleted(other.data, other.udid))]
-    after = PRUNE_AFTER
+    after = PRUNE_AFTER if kind_after else timedelta(0)
     if not broken and member.number == min(other.number for other in kind):
         keeps = "the lowest-numbered member of its kind, which keeps the kind and its approval"
         if not idle_kinds: return False, keeps
-        after = max(kind_after, PRUNE_AFTER)
+        after = max(kind_after, after)
         used = [other for other in kind if other.udid != member.udid and
                 (other.state != "Shutdown" or other.last_used is None or now - other.last_used <= after)]
         if used:
@@ -625,7 +625,7 @@ def template_prunable(template, pool_members, entries, now, after=KIND_PRUNE_AFT
     """(True, reason) when a requested prune may delete the template, else (False, reason): its runtime is no
     longer installed, or its kind has no member left and neither it nor its record entry shows a use within
     after (KIND_PRUNE_AFTER, or the shorter limit `qk disk` gives). The next new member of the kind warms another."""
-    after = max(after, PRUNE_AFTER)
+    if after: after = max(after, PRUNE_AFTER)
     if not template.available:
         return True, "its runtime is no longer installed"
     kept = "members are reset from it and new members cloned from it"
@@ -2001,7 +2001,7 @@ def main(argv, project=None):
     prune.add_argument("--kind-idle-hours", type=float, metavar="HOURS",
                        help=f"how long a whole kind must be unused before its last member and template go, instead "
                             f"of {span(KIND_PRUNE_AFTER)}; `qk disk` shortens it when the volume is short of space "
-                            f"(never under {span(PRUNE_AFTER)})")
+                            f"(zero waives idle waits at critical space)")
     reap = action("reap", help="shut down members and warmed templates left booted for 2 hours that "
                                "nothing accounts for, on this Mac and the farm's other Macs")
     reap.add_argument("--dry-run", action="store_true", help="say what it would stop and keep, and stop nothing")

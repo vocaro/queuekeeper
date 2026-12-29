@@ -173,6 +173,14 @@ class PinnedCheckoutTests(Fixture):
         self.assertFalse(old.exists())
         self.assertTrue(new.is_dir())
 
+    def test_critical_space_reclaims_recent_unused_pins(self):
+        checkout = offload_host.pinned_checkout(self.kit, "kit", self.one)
+        host = SimpleNamespace(now=time.time(), critical=True, cutoff=0)
+        item, = disk.pinned_checkouts(host, SimpleNamespace(of=lambda path: None), SimpleNamespace(of=lambda path: 5))
+        self.assertEqual(item.command[-2:], ["--prune-pins", "--critical"])
+        self.assertEqual(disk.prune_pins(lambda line: None, critical=True), 0)
+        self.assertFalse(checkout.exists())
+
     def orphan(self):
         """A pin whose commit's folder was removed some other way, leaving its ready file (vocaro/queuekeeper#360)."""
         made = offload_host.pinned_checkout(self.kit, "kit", self.one)

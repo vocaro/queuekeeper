@@ -372,7 +372,7 @@ class QueueWorkerTests(Fixture):
             with self.subTest(name=name):
                 self.assertEqual(self.workers_of(self.host())[str(path)].status, disk.CANDIDATE)
                 week = self.workers_of(self.host(now=time.time() + 6 * 86400, cutoff=0.0))[str(path)]
-                self.assertEqual(week.status, disk.KEPT if name == "Project" else disk.CANDIDATE)
+                self.assertEqual(week.status, disk.CANDIDATE)
                 for other in (beside if reason == own else own, "the owner's own checkout"):
                     git(self.main, "worktree", "unlock", str(path))
                     git(self.main, "worktree", "lock", "--reason", other, str(path))
@@ -390,9 +390,22 @@ class QueueWorkerTests(Fixture):
         self.assertEqual(items[str(self.beside)].status, disk.KEPT)
         self.assertIn("not proven landed", items[str(self.beside)].reason)
 
-    def test_pressure_does_not_shorten_worker_age_or_override_unknown_ownership(self):
-        host = self.host(now=time.time() + 6 * 86400, cutoff=3600)
-        self.assertEqual(self.workers_of(host)[str(self.checkout)].status, disk.KEPT)
+    def test_primary_worker_waits_a_day_under_pressure_and_only_for_safety_at_critical_space(self):
+        def status(hours, free):
+            host = self.host(now=time.time() + hours * 3600)
+            sizes = disk.Sizes(measure=False)
+            items = disk.inventory(host, sizes, ["queue-workers"])
+            found, _ = disk.loosen(host, sizes, items, free * disk.GIB, 50 * disk.GIB, 100 * disk.GIB, ["queue-workers"])
+            return next(item.status for item in found if item.path == str(self.checkout))
+        self.assertEqual(status(38, 50), disk.KEPT)
+        self.assertEqual(status(38, 48), disk.CANDIDATE)
+        self.assertEqual(status(23, 20), disk.KEPT)
+        self.assertEqual(status(24, 20), disk.CANDIDATE)
+        self.assertEqual(status(0.5, 19), disk.CANDIDATE)
+        (self.checkout / "README").write_text("changed")
+        self.assertEqual(status(0.5, 19), disk.KEPT)
+
+    def test_pressure_does_not_override_unknown_ownership(self):
         git(self.main, "worktree", "unlock", str(self.checkout))
         item = self.workers_of(self.host())[str(self.checkout)]
         self.assertEqual(item.status, disk.KEPT)
@@ -401,7 +414,7 @@ class QueueWorkerTests(Fixture):
     def test_a_spare_checkout_waits_only_the_ordinary_idle_window_which_pressure_shortens(self):
         def status(hours, **values):
             items = self.workers_of(self.host(now=time.time() + hours * 3600, **values))
-            self.assertEqual(items[str(self.checkout)].status, disk.KEPT)  # the queue's own keeps its seven days
+            self.assertEqual(items[str(self.checkout)].status, disk.KEPT)
             return items[str(self.beside)].status
         self.assertEqual(status(23), disk.KEPT)
         self.assertEqual(status(25), disk.CANDIDATE)
@@ -991,7 +1004,7 @@ class PressureTests(Extended):
         self.assertEqual(items["days"].status, disk.KEPT)
         self.assertIsNone(pressure.cutoff)
         # With nothing past a floor, the standard rules stay.
-        items, pressure, host = self.loosened([("now", 600, 1)], free=10)
+        items, pressure, host = self.loosened([("now", 600, 1)], free=20)
         self.assertIsNone(host.cutoff)
         lines = []
         pressure.report(lines.append)
@@ -1085,7 +1098,8 @@ class PressureTests(Extended):
         self.assertIsNotNone(value["pressure"]["cutoff"])
         with patch.dict(os.environ, {"QUEUEKEEPER_DISK_LOW_GB": "30"}):
             self.assertNotIn("loosened", run())
-        run("--delete")
+        os.utime(self.scratch, (LATER - 60, LATER - 60))
+        self.assertIn("below the critical", run("--delete", free=19))
         self.assertFalse(self.scratch.exists())
         self.assertFalse(self.other.exists())
         entries = [json.loads(line) for line in self.ledger.read_text().splitlines()]

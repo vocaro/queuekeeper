@@ -315,15 +315,16 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.pool.prune(udids={left}), ["Project Duo 3"])
         self.assertEqual(self.simctl.deleted(), [left])
 
-    def test_a_shorter_kind_limit_lets_the_lowest_member_go_sooner_but_never_within_the_hour(self):
+    def test_only_a_zero_kind_limit_at_critical_space_waives_the_hour(self):
         # `qk disk` passes a shorter limit when the volume is short of space.
         left = self.simctl.add("Project Duo 1", days=2)
         self.assertEqual(self.pool.prune(udids={left}), [])
         self.assertEqual(self.pool.prune(udids={left}, kind_after=timedelta(days=3)), [])
         self.assertEqual(self.pool.prune(udids={left}, kind_after=timedelta(days=1)), ["Project Duo 1"])
         recent = self.simctl.add("Project Duo 2", days=0.5 / 24)
-        self.assertEqual(self.pool.prune(udids={recent}, kind_after=timedelta(0)), [])
-        self.assertEqual(self.simctl.deleted(), [left])
+        self.assertEqual(self.pool.prune(udids={recent}, kind_after=timedelta(minutes=5)), [])
+        self.assertEqual(self.pool.prune(udids={recent}, kind_after=timedelta(0)), ["Project Duo 2"])
+        self.assertEqual(self.simctl.deleted(), [left, recent])
 
     def test_a_member_used_after_it_was_found_eligible_is_not_pruned(self):
         self.simctl.add("Project Duo 1", days=40)
