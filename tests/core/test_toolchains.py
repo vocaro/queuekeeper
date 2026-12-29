@@ -23,7 +23,7 @@ class Toolchains(unittest.TestCase):
     def test_parser_and_schema_include_verification(self):
         source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations("/opt/demo")}
         self.assertEqual(config.parse(json.dumps(source))["toolchains"], source["toolchains"])
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertIn("toolchains", schema["properties"])
         for check in [{"command": "demo --version"}, {"command": ["./demo"]}, {"path": "relative"},
                       {"command": ["demo"], "atLeast": "latest"}, {"command": ["demo"], "version": "4.3.x"},
@@ -36,7 +36,7 @@ class Toolchains(unittest.TestCase):
 
     def test_a_version_parses_unless_homebrew_cannot_promise_it(self):
         source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations("/opt/demo")}
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         described = next(choice["properties"] for choice in schema["properties"]["toolchains"]["additionalProperties"][
             "properties"]["tools"]["additionalProperties"]["properties"]["verify"]["oneOf"] if "command" in choice["properties"])
         self.assertEqual(set(described), {"command", "precededBy", *toolchains.RULES})

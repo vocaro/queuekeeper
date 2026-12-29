@@ -35,7 +35,7 @@ class Settings(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "incompatible tool"): config.parse(json.dumps(data))
 
     def test_strict_object_and_profile_match_the_schema(self):
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         lane = schema["properties"]["lanes"]["additionalProperties"]
         field = lane["properties"]["isolation"]
         self.assertIn("isolation", lane["oneOf"][0]["propertyNames"]["enum"])

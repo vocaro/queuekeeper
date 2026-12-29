@@ -1177,7 +1177,7 @@ class CarryOverChecks(Fixture):
                 with self.assertRaisesRegex(ValueError, "carryOverChecks"): self.config()
 
     def test_the_schema_knows_the_setting(self):
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         check = schema["properties"]["queue"]["properties"]["carryOverChecks"]["items"]
         self.assertEqual(set(check["properties"]), {"command", "paths"})
 
@@ -1936,7 +1936,7 @@ class Unread(unittest.TestCase):
         self.assertEqual(self.parsed(config["queue"])["queue"]["carryOverChecks"], [check])
 
     def test_the_schema_knows_the_setting(self):
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         queue = schema["properties"]["queue"]["properties"]
         self.assertEqual(set(queue["unread"]["properties"]), {"paths", "exclude", "lanes", "defaults"})
         self.assertEqual(queue["unread"]["properties"]["lanes"]["items"]["not"], {"const": "gate"})
@@ -2388,7 +2388,7 @@ class DefaultDocsOnly(Fixture):
             "doc/user_guide.md": ["setup-examples", "plugin-lists", "package-guides", "documented-modules"],
             "doc/developer_guide.md": ["setup-examples", "plugin-lists", "package-guides", "documented-modules"],
             "README.md": ["setup-examples", "plugin-lists", "documented-modules"],
-            **dict.fromkeys(("AGENTS.md", "CONTRIBUTING.md", "doc/related_tools.md"),
+            **dict.fromkeys(("AGENTS.md", ".github/CONTRIBUTING.md", "doc/related_tools.md"),
                             ["documented-modules"]),
             "assets/overview.svg": ["plugin-lists"],
             "tools/dashboard-screenshots.py": ["dashboard-screenshots"],
@@ -2551,7 +2551,7 @@ class AheadOfTheQueue(Fixture):
                 (self.repo / "queuekeeper.json").write_text(json.dumps(
                     {**self.configured, "queue": {name: {"why": "a setting that no longer exists"}}}))
                 with self.assertRaisesRegex(ValueError, "queue supports only"): self.config()
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())["properties"]["queue"]["properties"]
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())["properties"]["queue"]["properties"]
         self.assertFalse({"front", "noGate"} & set(schema))
 
     def test_a_front_entry_is_tested_next_as_a_batch_of_its_own(self):

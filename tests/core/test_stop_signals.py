@@ -1,4 +1,4 @@
-"""The stop-signal probes in tools/stop-signals."""
+"""The stop-signal probes in tools/probes/stop-signals."""
 import os
 from pathlib import Path
 import signal
@@ -10,7 +10,7 @@ import unittest
 import host_isolation
 from host_isolation import stretched
 
-KIT = Path(__file__).resolve().parents[2] / "tools/stop-signals"
+KIT = Path(__file__).resolve().parents[2] / "tools/probes/stop-signals"
 
 # Recorded on historical issue 19 (trial 3, a subagent's TaskStop) and #17 (the second interrupt, whose child in
 # its own session was missed), as siglog.py and watch.py wrote them.

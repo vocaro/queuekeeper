@@ -34,7 +34,7 @@ here, in a tap that only this Mac has. It runs the formula's test, `brew style` 
 all again. An installed queuekeeper is left alone. It needs no release, so it can be run at any time.
 
 `tap` is the last thing `publish --yes` does, since only a published release has the archive whose checksum a formula
-names. It downloads the tag's source archive from GitHub, fills in packaging/homebrew/queuekeeper.rb with its address and
+names. It downloads the tag's source archive from GitHub, fills in tools/queuekeeper.rb with its address and
 checksum, and commits and pushes the result to the tap from a temporary clone. Run it by itself when the release was
 published and the tap was not updated. It changes nothing when the tap already offers the release, and refuses one older
 than the tap offers. `formula` prints the same formula, or writes it to --output, and changes no repository. Both refuse
@@ -84,7 +84,7 @@ TEMPLATE = "v3.0.0"  # The release whose notes hold the install section every re
 ISSUE = 348
 LAND = "python3 scripts/qk land --wait --json"
 BUMP = "Release Queuekeeper {version}"  # The subject of the commit bump makes, which the drafted notes leave out.
-FORMULA = "packaging/homebrew/queuekeeper.rb"  # The formula's template, with @URL@ and @SHA256@ to fill in.
+FORMULA = "tools/queuekeeper.rb"  # The formula's template, with @URL@ and @SHA256@ to fill in.
 # The most characters GitHub takes in a release's notes. Its documentation gives no limit; its API refuses more with
 # "body is too long (maximum is 125000 characters)", counting code points, as other projects report (cli/cli#7705,
 # Replikanti/boneli#448).

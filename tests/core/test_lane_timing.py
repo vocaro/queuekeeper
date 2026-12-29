@@ -128,7 +128,7 @@ class SettingTests(unittest.TestCase):
             with self.subTest(lane=lane), self.assertRaises(ValueError): self.parsed(**lane)
 
     def test_the_schema_lists_the_new_keys(self):
-        schema = json.loads((Path(cli.TOOLKIT_ROOT) / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((Path(cli.TOOLKIT_ROOT) / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         text = json.dumps(schema)
         for key in ('"timing"', '"notice"', '"minSamples"', '"testAllowance"'): self.assertIn(key, text)
 
@@ -574,7 +574,7 @@ class TargetTests(unittest.TestCase):
                          "a lane the queue does not list as preflight keeps the default timeout")
 
     def test_the_schema_takes_a_target_on_a_lane(self):
-        schema = json.loads((Path(cli.TOOLKIT_ROOT) / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((Path(cli.TOOLKIT_ROOT) / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertIn('"targetMinutes"', json.dumps(schema))
         self.assertIn("targetMinutes", config.LANE_KEYS)
         self.assertNotIn("targetMinutes", config.GROUP_KEYS)

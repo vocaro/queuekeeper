@@ -124,7 +124,7 @@ class QuickChecks(unittest.TestCase):
         self.assertEqual(config.quick(project(lanes, {"quick": ["lint"]})), ["lint"])
 
     def test_the_schema_knows_the_setting(self):
-        schema = json.loads((Path(__file__).resolve().parents[2] / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((Path(__file__).resolve().parents[2] / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         quick = schema["properties"]["queue"]["properties"]["quick"]
         self.assertEqual((quick["type"], quick["uniqueItems"], quick["items"]),
                          ("array", True, {"type": "string", "minLength": 1}))

@@ -1,6 +1,6 @@
 """Admitted, foreground-only check of Finder's creation/destruction accessibility events.
 
-Run with this checkout's `qk admit --foreground -- python3 tools/finder-window-probe.py`.
+Run with this checkout's `qk admit --foreground -- python3 tools/probes/finder-window-probe.py`.
 Only windows made by this script are closed; no window titles or user content are logged.
 """
 import ctypes as C
@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import checkout
 checkout.activate()
 from queuekeeper_mac_desktop import reservations

@@ -106,6 +106,14 @@ While `terminal` is false, keep the cursor for a later read, not one at once
 Use `queue status` and `queue doctor` to investigate holds; fix and resume a session's hold yourself,
 and involve the owner when the hold says it requires the owner.
 
+## Keep the repository tidy
+
+Documentation goes in [the user guide](doc/user_guide.md) or [the developer guide](doc/developer_guide.md); add no other
+document under `doc/`. Put evidence, such as measurements, qualification records, test counts and dated run results, on the
+issue it belongs to and never in the repository, guides included: a guide says what holds now. Add no file or folder at the
+top level when an existing folder can hold it. `tests/architecture/test_repository_layout.py` lists what is allowed;
+extend its lists only when the owner approves.
+
 ## Stay in your repository and keep its evidence
 
 Work in another repository is done by a session started there. A change spread across repositories runs
@@ -128,7 +136,7 @@ are evidence, not caches.
 - `src/python/queuekeeper/agent_cli.py`, `agent_results.py`, `agent_logs.py` and `recovery.py`:
   structured results, resumable log reads and recovery commands.
 - `src/python/queuekeeper/agent_setup.py` and `agent_hooks.py`: `qk agents` and the Claude Code hooks it installs.
-- `src/python/queuekeeper/config.py` and `schemas/queuekeeper.schema.json`: project settings;
+- `src/python/queuekeeper/config.py` and `src/python/queuekeeper/queuekeeper.schema.json`: project settings;
   keep the parser and schema consistent.
 - `src/python/queuekeeper/plugins.py`: plugin hooks. Keep platform behavior in its plugin;
   the core does not import plugins directly.

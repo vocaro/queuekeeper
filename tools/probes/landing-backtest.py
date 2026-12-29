@@ -2,7 +2,7 @@
 """Backtest the landing estimate's range on a queue's own journal (vocaro/queuekeeper#467; the developer guide's
 "Landing estimates").
 
-    python3 -I tools/landing-backtest.py [JOURNAL] [--low 25 --low 10 ...]
+    python3 -I tools/probes/landing-backtest.py [JOURNAL] [--low 25 --low 10 ...]
 
 For each timed passing round in the journal, takes the range `landing_estimate.round_range` would have given from only
 the earlier rounds (a range needs FEWEST earlier rounds of the same workload), and checks whether the round's actual time
@@ -19,7 +19,7 @@ import statistics
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "python"))
 from queuekeeper import landing_estimate as le, lane_timing  # noqa: E402
 
 

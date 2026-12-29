@@ -744,7 +744,7 @@ class LinkTests(Fixture):
         self.assertEqual(config.siblings(settings), {"kit": "KIT_ROOT", "plain": "PLAIN_ROOT",
                                                      "both": {"variable": "BOTH_ROOT", "revision": self.one}})
         self.assertEqual(config.sibling_links({"siblings": settings}), {"kit": "kit", "both": "both"})
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         entry = schema["properties"]["siblings"]["additionalProperties"]["oneOf"][1]
         pattern = entry["properties"]["link"]["pattern"]
         self.assertEqual(set(entry["properties"]), {"variable", "revision", "link"})

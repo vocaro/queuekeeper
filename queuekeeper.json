@@ -72,8 +72,7 @@
     "selects": {"sim-key-smoke": [], "desktop-vm-smoke": []},
     "skip": {
       "tests/apple/fixtures/XCTestShards/": "a Swift package the XCTest shard tests stand in for; built by hand against the real toolchain as their positive control, and FailingTests fails on purpose",
-      "tests/apple/fixtures/SimulatorSmoke/": "a Swift package kept as a fixture for simulator tests, not a suite of Queuekeeper's own",
-      "tools/settings-template-probe/": "the Settings template-copy qualification probe (vocaro/queuekeeper#55), run by hand through its run.py as a record"}},
+      "tests/apple/fixtures/SimulatorSmoke/": "a Swift package kept as a fixture for simulator tests, not a suite of Queuekeeper's own"}},
   "queue": {
     "preflight": ["repository-rules"],
     "unread": {"paths": {
@@ -89,7 +88,7 @@
       "AGENTS.md": {
         "why": "only test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) reads it",
         "lanes": ["documented-modules"]},
-      "CONTRIBUTING.md": {
+      ".github/CONTRIBUTING.md": {
         "why": "only test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) reads it",
         "lanes": ["documented-modules"]},
       "doc/related_tools.md": {

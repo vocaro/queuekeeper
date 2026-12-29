@@ -57,7 +57,7 @@ class Setting(unittest.TestCase):
             self.assertEqual(postflight.configured(configuration.load(Path(directory))), ["latest"])
 
     def test_the_schema_lists_it_beside_the_other_queue_settings(self):
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         found = schema["properties"]["queue"]["properties"]["postflight"]
         self.assertEqual((found["type"], found["uniqueItems"], found["items"]["type"]), ("array", True, "string"))
         self.assertIn("landed revision", found["description"])

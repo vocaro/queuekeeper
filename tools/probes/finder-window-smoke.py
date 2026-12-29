@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import checkout
 checkout.activate()
 from queuekeeper_mac_desktop import finder_windows, reservations
@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix="qk-finder-smoke-") as directory, contro
     driver_before = ids()
     try:
         with finder_windows.guarded(owner, record=record, said=lambda line: print(line, flush=True)):
-            root = Path(__file__).resolve().parents[1]
+            root = Path(__file__).resolve().parents[2]
             window = json.loads(subprocess.check_output(
                 [sys.executable, "scripts/qk", "devices", "finder-window", directory], cwd=root,
                 env={**os.environ, "QUEUEKEEPER_ROOT": str(root)}, text=True, timeout=60))

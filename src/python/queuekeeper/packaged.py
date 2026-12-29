@@ -1,4 +1,4 @@
-"""A Queuekeeper that a package manager installed, as Homebrew does (packaging/homebrew/queuekeeper.rb): a folder of one
+"""A Queuekeeper that a package manager installed, as Homebrew does (tools/queuekeeper.rb): a folder of one
 release's files with no Git history, which an upgrade replaces and deletes (vocaro/queuekeeper#679).
 
 Nothing runs from that folder. A queue's worker and a dispatch to another Mac both need the toolkit as a commit, the

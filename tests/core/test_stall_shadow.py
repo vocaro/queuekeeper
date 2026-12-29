@@ -140,7 +140,7 @@ class PausedQuietTests(unittest.TestCase):
 
 class SummaryTests(unittest.TestCase):
     def test_runs_are_counted_once_and_those_that_differ_are_named(self):
-        tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/stall-shadow-summary.py"))
+        tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/probes/stall-shadow-summary.py"))
 
         def record(run, observed, state, **paused):
             return {"run": run, "observedAt": observed, "state": state, "lane": run, "pausedQuiet": paused}

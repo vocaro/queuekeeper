@@ -43,7 +43,7 @@ this guide assumes you know what a lane, a gate, admission and the farm are.
   Never push to `main`.
 - **Add no hosted CI.** The queue's gate is this repository's only CI; see [No hosted CI](#no-hosted-ci).
 - **Keep the parser and the schema in step.** A setting added to `config.py` goes into
-  `schemas/queuekeeper.schema.json` too.
+  `src/python/queuekeeper/queuekeeper.schema.json` too.
 
 Changing Queuekeeper while other projects' work runs on it has its own rules:
 [Changing Queuekeeper while work runs](#changing-queuekeeper-while-work-runs).
@@ -76,7 +76,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/toolchain_plan.py`, `toolchains.py` | Committed installation plans and standalone host-tool verification |
 | `src/python/queuekeeper/toolchain_upgrade.py` | `qk remote setup --upgrade`: compares the Macs' versions, and upgrades through `toolchain_install` |
 | `src/python/queuekeeper/toolchain_install.py` | Their installation on the receiving Mac: `fetch` downloads without admission, since even one slot would keep whole-host work waiting, and `execute` installs under an exclusive one |
-| `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
+| `src/python/queuekeeper/config.py`, `src/python/queuekeeper/queuekeeper.schema.json` | Project settings |
 | `src/python/queuekeeper/isolation.py` | Lane isolation requirements and checks before loading project code |
 | `src/python/queuekeeper/providers.py` | The toolkit's own environment providers: each lane kind's provider, and how its code is found and started ([trusted providers](#trusted-providers)) |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
@@ -97,8 +97,8 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `plugins/visibility-claude-pane/`, `plugins/visibility-codex-pane/` | The panes beside a Claude and a Codex conversation, each a feature with the plugin its app installs |
 | `queuekeeper-workspace.json` | Which plugins a checkout is composed of |
 | `tests/` | Component suites, `integration/`, architecture checks and `test_support/` fixtures |
-| `tools/` | Install script, screenshot script and other one-off tools |
-| `packaging/homebrew/queuekeeper.rb` | The template of the Homebrew formula, which `tools/release.py` fills in for the tap ([cutting a release](#cutting-a-release)) |
+| `tools/` | The install, release and screenshot scripts; `probes/` holds diagnostic scripts run by hand |
+| `tools/queuekeeper.rb` | The template of the Homebrew formula, which `tools/release.py` fills in for the tap ([cutting a release](#cutting-a-release)) |
 
 Tests set up host isolation first (`import host_isolation`); follow the neighboring tests, and see
 [Test fixtures and plugins](#test-fixtures-and-plugins).
@@ -639,7 +639,7 @@ A key a plugin adds to `queuekeeper.json`, at the top level or in a lane, is wri
 - **The core's parser** (`config.py`) declares the owner: `PLUGIN_CONFIG_KEYS` for a top-level key, and both
   `LANE_KEYS` and `PLUGIN_LANE_KEYS` for a lane key. `parse` refuses a key whose plugin is not switched on,
   naming the package to list. A key the core itself takes goes in `TOP_LEVEL_KEYS` or `LANE_KEYS` alone.
-- **The schema** (`schemas/queuekeeper.schema.json`) lists it, since an editor loads no plugin. A lane key goes in the
+- **The schema** (`src/python/queuekeeper/queuekeeper.schema.json`) lists it, since an editor loads no plugin. A lane key goes in the
   lane's `properties` and in the `command` form's `propertyNames`.
 - **The plugin's `register`** adds its validator to `plugins.CONFIG_KEYS` or `plugins.LANE_KEYS`. Only the declared
   owner registers it. A plugin that needs another's key names that plugin in `REQUIRES`.
@@ -1914,7 +1914,7 @@ changes nothing; restarting a dead worker is not its job yet.
 
 #### Qualifying recovery after login
 
-Use `tools/queue-login-recovery.py` on the Mac whose login should start the worker. The second
+Use `tools/probes/queue-login-recovery.py` on the Mac whose login should start the worker. The second
 Mac can host this check without rebooting the workstation. Its account needs a GUI login after
 reboot; SSH alone does not create the GUI launchd domain. Arrange the restart and any required
 login with the owner, after the Mac's admitted work has ended. Installing temporary LaunchAgents
@@ -1927,7 +1927,7 @@ Run `prepare` through admission, with a new absolute evidence directory, a Queue
 and an existing Apple-signed Queuekeeper app:
 
 ```sh
-python3 scripts/qk admit --here -- python3 tools/queue-login-recovery.py prepare /ABSOLUTE/EVIDENCE \
+python3 scripts/qk admit --here -- python3 tools/probes/queue-login-recovery.py prepare /ABSOLUTE/EVIDENCE \
   --toolkit /ABSOLUTE/QUEUEKEEPER --app /ABSOLUTE/Queuekeeper.app
 ```
 
@@ -2132,7 +2132,7 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   (how many times it reached the bound), `firstReachedAt`, `firstReachedAfterSeconds`,
   `todayQuietSecondsAtFirstReach` and `progressedAfterReachAt`, with `rules` naming the version of
   these rules. A fault in it leaves only `error` there and changes nothing else. The live copy
-  does not carry it. `python3 tools/stall-shadow-summary.py FOLDER...` counts, over the records and
+  does not carry it. `python3 tools/probes/stall-shadow-summary.py FOLDER...` counts, over the records and
   lane receipts under those folders, where it and the monitor differ; a lane it would have stopped
   that then made progress is the case that rules it out.
   What neither reading can see is work that happens wholly inside a gap and leaves nothing at either
@@ -4211,7 +4211,7 @@ written changes nothing. `qk queue estimates` (`landing_estimate.compare`) judge
 its first range.
 
 To rerun the backtest that chose the low end, run
-`python3 -I tools/landing-backtest.py [JOURNAL] --low 50 --low 25 --low 10`. For each timed passing
+`python3 -I tools/probes/landing-backtest.py [JOURNAL] --low 50 --low 25 --low 10`. For each timed passing
 round it takes the range the earlier rounds would have given and reports how often the round came
 in faster than the low end, inside the range and slower than the high end, with the Mac known and not
 yet known. On the journal of 2026-12-08 (98 timed rounds, 44 with their Mac known), the share of rounds faster than
@@ -4245,7 +4245,7 @@ commands past its turn; archiving the thread ends them, closing the window doesn
 
 ### Probing stop signals
 
-`tools/stop-signals` holds standard-library probes for measuring what an action does to a running
+`tools/probes/stop-signals` holds standard-library probes for measuring what an action does to a running
 command:
 
 - `siglog.py LOG child SECONDS` logs each SIGTERM, SIGINT and SIGHUP it gets, and starts a child in
@@ -4256,7 +4256,7 @@ command:
 - `report.py DIR` prints each probe's signals and ends in seconds from the first signal.
 
 ```sh
-K=~/Development/queuekeeper/tools/stop-signals D=/private/tmp/stop-probe/NAME
+K=~/Development/queuekeeper/tools/probes/stop-signals D=/private/tmp/stop-probe/NAME
 mkdir -p "$D" && python3 -I "$K/detach.py" python3 -I "$K/watch.py" "$D/probe.log" "$D/probe.watch" 1800
 python3 -I "$K/siglog.py" "$D/probe.log" child 300 && true    # run by the tool under test
 python3 -I "$K/report.py" "$D"                                # once the action is done
@@ -5103,8 +5103,8 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   window's close button, and waits for its destruction notification. A lost event source or process,
   failed callback, changed lease, or ambiguous creation closes nothing further; saved tokens are
   evidence only, never recovery locators. `QUEUEKEEPER_FINDER_WINDOWS=off` disables the service in
-  tests, which use fake observers. The admitted live checks are `tools/finder-window-probe.py` and
-  `tools/finder-window-smoke.py`; run each with `qk remote admit --foreground -- python3 SCRIPT`.
+  tests, which use fake observers. The admitted live checks are `tools/probes/finder-window-probe.py` and
+  `tools/probes/finder-window-smoke.py`; run each with `qk remote admit --foreground -- python3 SCRIPT`.
   An attempted close whose destruction cannot be verified marks the lease uncertain and keeps it held.
   Destruction alone can also mean a hidden AX element: a read-only Finder query confirms that the
   creation's numeric ID is absent before reporting a verified close. An ID still present is left alone.
@@ -5114,7 +5114,7 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   outside that tree. Cleanup never presses a tab group's red close button.
   The retained window must also still be in Finder's application children: inactive tabs retain
   window references without exposing the selected tab's tab bar, and are left alone.
-  `tools/finder-window-tabs.py` checks that behavior through an owned tab group on an empty Finder
+  `tools/probes/finder-window-tabs.py` checks that behavior through an owned tab group on an empty Finder
   baseline, using the same foreground-admitted command as the other live checks.
 - **The lease.** On another Mac the foreground is that Mac's own `mac-foreground` entry. `foreground.slot`
   reserves it as `queuekeeper PID on MAC`, records its process as the active run and sets
@@ -5723,7 +5723,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   name that lane.
 - **Documented module commands.** `tests/architecture/test_documented_modules.py` reads each
   `python3 -m` command (or `"-m", "NAME"` argument pair) that names a `queuekeeper` package in the README,
-  `CONTRIBUTING.md`, `AGENTS.md`, `doc/` and the plugins' READMEs, and fails when the module is not
+  `.github/CONTRIBUTING.md`, `AGENTS.md`, `doc/` and the plugins' READMEs, and fails when the module is not
   there or cannot run, or when [the module inventory](#moving-a-module) does not list it. It does not
   read `CHANGELOG.md`, source comments, or other commands such as `qk python-path`. Other packages'
   names and placeholders such as `python3 -m NAME` are ignored; write a made-up plugin's name as a
@@ -5792,7 +5792,7 @@ matches ps, preserving unreadable identities as unknown and using ps when native
 For a stall such as [#76](https://github.com/vocaro/queuekeeper/issues/76), run:
 
 ```sh
-python3 scripts/qk admit -- python3 tools/process-listing-probe.py
+python3 scripts/qk admit -- python3 tools/probes/process-listing-probe.py
 ```
 
 Admission chooses the Mac. The probe starts sixty pairs of process listings, at least two
@@ -5816,7 +5816,7 @@ sysctl calls' durations. The native child runs as the admitted user and can be s
 For a kernel stack, `--kernel-stack` uses previously authorized `sudo -n /usr/sbin/spindump`
 with `-onlyTarget` for the slow process. It never prompts. A pending entry in `slow-census.jsonl`
 can also identify the supervisor to sample during a real gate, while the census is still blocked.
-Run `python3 tools/process-listing-probe.py --watch-live 3600` on that Mac to watch the log for an
+Run `python3 tools/probes/process-listing-probe.py --watch-live 3600` on that Mac to watch the log for an
 hour and sample fresh pending censuses by their verified supervisor PIDs. It also reads the wait
 channel of pending or still-reaping `ps` listings by exact PID, and samples them with either privileged option.
 This observer starts no full
@@ -5882,7 +5882,7 @@ since each landing pushes to `main`; the jobs were cancelled or failed on timing
 on the owner's Macs, and the workflow was removed
 ([#282](https://github.com/vocaro/queuekeeper/issues/282)). An outside pull request needs no hosted
 check either: a maintainer lands its commits through the queue, whose gate tests them
-([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests)).
+([CONTRIBUTING.md](../.github/CONTRIBUTING.md#pull-requests)).
 
 ### Spelling
 
@@ -6292,7 +6292,7 @@ pin, or when Python source stores a version constant such as `__version__ = "1.1
    that the tap now offers X.Y.Z. If the release was published and the tap was not updated, it exits 1
    and says why: run `python3 tools/release.py tap X.Y.Z`, which does that part alone and can be
    repeated. No commit of the release can hold the checksum, so this repository keeps only the
-   template, `packaging/homebrew/queuekeeper.rb`.
+   template, `tools/queuekeeper.rb`.
 
 <a id="trying-a-release-with-homebrew"></a>
 **Trying a release with Homebrew.** `python3 tools/release.py try [COMMIT]` installs a commit, by default

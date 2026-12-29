@@ -16,7 +16,7 @@ import module_inventory  # noqa: E402
 from queuekeeper import config  # noqa: E402
 
 # The documents a reader copies commands from. CHANGELOG.md records what past releases did, so it is not one.
-DOCUMENTS = ("README.md", "CONTRIBUTING.md", "AGENTS.md", "doc/*.md", "plugins/*/src/*/README.md")
+DOCUMENTS = ("README.md", ".github/CONTRIBUTING.md", "AGENTS.md", "doc/*.md", "plugins/*/src/*/README.md")
 LANE = "documented-modules"
 # `python3 -m NAME`, with interpreter options and line breaks between, and the `"-m", "NAME"` of a JSON argument list.
 INVOCATION = re.compile(r'(?:\bpython[0-9.]*(?:[\s\\]+-[A-Za-z]+)*[\s\\]+-m[\s\\]+|"-m",\s*")([\w.<>{}*…-]+)')
@@ -121,7 +121,7 @@ class DocumentedModules(unittest.TestCase):
         given = [name for name in documents(ROOT)
                  if config.unread(project, name) and invocations((ROOT / name).read_text())]
         self.assertIn("doc/developer_guide.md", given)
-        named = {"README.md", "AGENTS.md", "CONTRIBUTING.md", "doc/user_guide.md", "doc/developer_guide.md",
+        named = {"README.md", "AGENTS.md", ".github/CONTRIBUTING.md", "doc/user_guide.md", "doc/developer_guide.md",
                  "doc/related_tools.md"}
         for name in named | set(given):
             with self.subTest(name=name):
