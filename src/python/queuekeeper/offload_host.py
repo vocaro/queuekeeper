@@ -3146,7 +3146,8 @@ def mac_settings():
     A Mac's settings say which kinds of work it takes (KINDS) and which labels it has, and a lane says which labels
     it needs; no lane is named in a Mac's settings (the owner's decision, 2026-11-17, vocaro/queuekeeper#211).
     Returns {"takes": {each kind: True or False}, "set": [the kinds the file says], "labels": [its labels, sorted],
-    "excludes": {each of EXCLUDES: {name: reason}}, "keepRuntimes": {build: reason}, "file": the file's path, "ignored": [keys of it this toolkit does not know]}. A kind the file leaves out keeps
+    "excludes": {each of EXCLUDES: {name: reason}}, "keepRuntimes": {build: reason},
+    "file": the file's path, "ignored": [keys of it this toolkit does not know]}. A kind the file leaves out keeps
     its default: a Mac takes whole-host gates, exclusive work and model runs, and no foreground work, which takes
     its screen: that it takes only when its settings say so, on whichever Mac that is (the foreground mark alone;
     `qk farm foreground NAME` writes it, mark_foreground). Until 2026-11-17 a Mac was taken to be one that takes
@@ -7016,7 +7017,7 @@ if __name__ == "__main__":
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
     if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
             "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "exclude", "sandbox", "checkpointHold",
-            "zshLines", "activeLanding", "environments", *MOVED_REQUESTS} \
+            "keepRuntime", "zshLines", "activeLanding", "environments", *MOVED_REQUESTS} \
             & request.keys():
         print(json.dumps(answer(request)))
     else:
