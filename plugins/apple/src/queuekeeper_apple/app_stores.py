@@ -188,13 +188,14 @@ def store_holds(host, usage, path):
         return "it holds probe builds, which show that a checkout used it"
     if use := usage.of(path): return "in use: " + disk.described(use)
     if process := usage.naming(str(path)): return f"in use: PID {process.pid} names it"
-    if (idle := idle_of(host, path)) < STORE_IDLE: return f"it changed {disk.age(idle)} ago"
+    if (idle := idle_of(host, path)) < (0 if host.critical else STORE_IDLE): return f"it changed {disk.age(idle)} ago"
     return source_holds(host.run, common, source)
 
 
 def remove_command(host, path):
     return ["env", "PYTHONPATH=" + python_path("queuekeeper_apple.app_stores"), sys.executable, "-m",
-            "queuekeeper_apple.app_stores", "--development", str(host.development), str(path)]
+            "queuekeeper_apple.app_stores", "--development", str(host.development),
+            *(["--critical"] if host.critical else []), str(path)]
 
 
 def remove(host, usage, path):
@@ -223,11 +224,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="python3 -m queuekeeper_apple.app_stores", description="Remove a store of kept "
                                      "app builds that no project names, as `qk disk --delete` does.")
     parser.add_argument("--development", type=Path, required=True)
+    parser.add_argument("--critical", action="store_true")
     parser.add_argument("store", type=Path)
     args = parser.parse_args(argv)
     try:
         host = disk.Host(home=disk.account_home(), development=args.development, now=time.time(), min_idle=0,
-                         processes=disk.census())
+                         processes=disk.census(), critical=args.critical)
         remove(host, disk.Usage(host.processes), args.store)
     except (app_builds.Failed, OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"queuekeeper disk: {error}", file=sys.stderr)

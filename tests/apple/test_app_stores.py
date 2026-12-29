@@ -55,10 +55,10 @@ class Renamed(unittest.TestCase):
         git(checkout, "add", "-A")
         git(checkout, "commit", "-q", "-m", name)
 
-    def item(self, processes=(), days=8, development=None):
+    def item(self, processes=(), days=8, development=None, critical=False):
         """The item `qk disk` lists of the store itself: the first."""
         host = disk.Host(home=self.home, development=development or self.development, now=time.time() + days * DAY,
-                         min_idle=DAY, processes=list(processes))
+                         min_idle=DAY, processes=list(processes), critical=critical, cutoff=0 if critical else None)
         return apple_disk.app_builds(host, disk.Usage(host.processes), disk.Sizes(measure=False))[0]
 
     def assert_kept(self, words, **options):
@@ -93,6 +93,12 @@ class Renamed(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn(f"kept {self.store.path}: ", done.stderr)
         self.assertTrue((self.store.path / "kept/mac/abc/Demo.app").is_dir())
+
+    def test_only_critical_space_waives_the_wait_for_an_unused_store_during_recheck(self):
+        self.assertEqual(self.item(days=1).status, disk.KEPT)
+        found = self.item(days=1, critical=True)
+        self.assertEqual(found.status, disk.CANDIDATE, found.reason)
+        self.assertIn("--critical", found.command)
 
     def test_a_source_that_git_will_not_remove_stays_locked(self):
         host = disk.Host(home=self.home, development=self.development, now=time.time() + 8 * DAY, min_idle=0, processes=[])

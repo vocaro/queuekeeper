@@ -228,6 +228,10 @@ class SimulatorTests(Fixture):
         self.assertEqual(items[today["udid"]].command[-4:], ["prune", "--kind-idle-hours", "1.00", today["udid"]])
         self.assertEqual(items[recent["udid"]].status, disk.KEPT, items[recent["udid"]].reason)
         self.assertEqual(apple_disk.KIND_IDLE_FLOOR, disk.IDLE_FLOOR)
+        host.critical = True
+        items = {item.path.split(" ")[0]: item for item in disk.inventory(host, disk.Sizes(measure=False), ["simulator"])}
+        self.assertEqual(items[recent["udid"]].command[-3:], ["--kind-idle-hours", "0.00", recent["udid"]])
+        self.assertEqual(items[held["udid"]].status, disk.KEPT)
 
     def test_a_whole_kind_goes_before_a_lone_member_whose_template_stays(self):
         stamp = lambda hours: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - hours * 3600))

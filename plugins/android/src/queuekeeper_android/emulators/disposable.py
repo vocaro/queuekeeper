@@ -189,7 +189,8 @@ def items(host, usage, sizes):
             entries = inventory(folder)
             port, pid = proof(host, folder, entries)
             idle = host.now - max(info.st_mtime for info in entries.values())
-            reason = "changed within the last hour" if idle < 3600 else in_use(host, usage, folder, port, pid)
+            reason = "changed within the last hour" if idle < disk.window(host, 3600) else in_use(
+                host, usage, folder, port, pid)
             identity = fingerprint(entries)
             if not reason and host.scoped and (disk.path_state(folder) != "present" or
                                                identity != fingerprint(inventory(folder))):

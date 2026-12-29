@@ -56,7 +56,7 @@ DATA_VOLUME = "/System/Volumes/Data"
 # The lock reason the merge queue gives a checkout of its old layout that it could not move while a process
 # used it, once it has made the checkout afresh in its place (merge_queue.Worker.place).
 RETIRED = "retired by the merge queue"
-# Minimum inactivity for removing a landed, unused queue checkout, even under disk pressure. A spare one, and one that a
+# Standard wait for a landed, unused primary queue checkout. A spare one, and one that a
 # renamed project left, waits only for the ordinary idle window (worker_checkout).
 WORKER_IDLE = 7 * 86400
 # What git ls-remote prints when the repository a remote names no longer exists, as against a dropped connection
@@ -120,10 +120,10 @@ GIB = 1024 ** 3
 # limits shorten to their floors (loosen), and --delete removes the likeliest to free space first and stops when
 # measured free space reaches GOAL_FREE (vocaro/queuekeeper#386); aiming above
 # the trigger keeps one loosened run from leaving the volume just under it again. No rule that keeps an item for
-# a use, a process, a reservation or an owner's decision loosens, and no limit falls below its floor (IDLE_FLOOR,
-# or the floor a rule names).
+# a use, a process, a reservation or an owner's decision loosens. Only critical space waives idle floors.
 LOW_FREE = ("QUEUEKEEPER_DISK_LOW_GB", 50.0)
 GOAL_FREE = ("QUEUEKEEPER_DISK_GOAL_GB", 100.0)
+CRITICAL_FREE = 20 * GIB
 IDLE_FLOOR = 3600.0
 # How long the reclaim a lane that fills the disk runs before it starts (reclaim) may take, in seconds: an inventory
 # with a cold du of every simulator and DerivedData folder took about 10 minutes on the first Mac in November 2026.
@@ -447,6 +447,7 @@ class Host:
     cutoff: float = None
     scoped: bool = False  # the plugin checks use at the target instead of taking a host census
     target: str = None  # rechecking just this item before removing it
+    critical: bool = False
 
     def window(self, standard, floor=IDLE_FLOOR):
         return window(self, standard, floor)
@@ -471,8 +472,9 @@ class Host:
 def window(host, standard, floor=IDLE_FLOOR):
     """The idle limit, in seconds, of a rule whose standard limit is standard: that, or under pressure the host's
     loosened cutoff, never above standard and never below floor (or standard, when that is lower). A host with no
-    cutoff, such as a test's stand-in, keeps the standard limits."""
+    cutoff keeps the standard limits. Critical space waives the floor."""
     cutoff = getattr(host, "cutoff", None)
+    if getattr(host, "critical", False): return 0.0
     if cutoff is None: return standard
     return max(min(floor, standard), min(standard, cutoff))
 
@@ -616,20 +618,22 @@ def pinned_checkouts(host, usage, sizes):
     root = offload_host.pins_root()
     if not root.is_dir(): return []
     found = [path for path in sorted(root.glob("*/*")) if path.is_dir() and not path.is_symlink()]
-    listed = offload_host.stale_pins(now=host.now)
+    days = 0 if getattr(host, "critical", False) else offload_host.PIN_DAYS
+    listed = offload_host.stale_pins(days=days, now=host.now)
     markers = [ready for checkout, ready, _ in listed if orphaned_pin(checkout)]
     if not found and not markers: return []
     stale = [checkout for checkout, _, _ in listed if not orphaned_pin(checkout) and not usage.of(checkout)]
     counted = f"{len(found)} checkout{'s' if len(found) != 1 else ''} of {len({path.parent for path in found})} folder(s)"
     if markers:
         counted += f", and {len(markers)} ready file{'s' if len(markers) != 1 else ''} with no checkout left"
-    rule = f"one stays until no run has used it for {offload_host.PIN_DAYS} days"
+    rule = f"one stays until no run has used it for {days} days" if days else "no idle wait at critical space"
     idle = host.now - max(path.stat().st_mtime for path in found + markers)
     if stale or markers:
         past = f"{len(stale) or 'none'} past the rule: {rule}"
+        flags = ["--critical"] if not days else []
         return [Item("pinned-checkouts", str(root), CANDIDATE, f"{counted}; {past}",
                      sum(sizes.of(path) for path in stale + markers),
-                     ["python3", str(TOOLKIT_ROOT / "bin/qk"), "disk", "--prune-pins"], idle)]
+                     ["python3", str(TOOLKIT_ROOT / "bin/qk"), "disk", "--prune-pins", *flags], idle)]
     return [Item("pinned-checkouts", str(root), KEPT, f"{counted}; none past the rule: {rule}",
                  sum(sizes.of(path) for path in found), None, idle)]
 
@@ -919,7 +923,8 @@ def worker_checkout(host, usage, sizes, name, child, renamed=None):
     if renamed: words += f"; {name} is now {renamed.name}, whose queue has a folder of that name and never uses this one"
     if use: return Item("queue-workers", str(child), KEPT, f"{words}; in use: {described(use)}", sizes.of(child), None, idle)
     spare = spare_worker(child)
-    if idle < (window(host, host.min_idle) if renamed or spare else WORKER_IDLE):
+    limit = window(host, host.min_idle) if renamed or spare else window(host, WORKER_IDLE, 86400)
+    if idle < limit:
         return Item("queue-workers", str(child), KEPT, f"{words}; changed {age(idle)} ago", sizes.of(child), None, idle)
     if spare and not renamed and (failed := failure_evidence_in(host.development / name, child, host.now - WORKER_IDLE)):
         return Item("queue-workers", str(child), KEPT, f"{words}; holds the results of {failed}, which failed less than "
@@ -962,23 +967,24 @@ def orphaned_pin(checkout):
     return not checkout.parent.exists() and not checkout.parent.is_symlink()
 
 
-def prune_pins(out=print):
+def prune_pins(out=print, critical=False):
     """qk disk --prune-pins: remove the pinned checkouts past their rule that no process uses, and the ready files
     left with no checkout beside them."""
     from . import offload_host
     usage = Usage(host_class().current(0).processes)
     pruned = markers = 0
-    for found in offload_host.stale_pins():
+    days = 0 if critical else offload_host.PIN_DAYS
+    for found in offload_host.stale_pins(days=days):
         orphan = orphaned_pin(found[0])
         if not orphan and usage.of(found[0]): continue
-        if not offload_host.remove_pin(*found): continue
+        if not offload_host.remove_pin(*found, days=days): continue
         if orphan:
             markers += 1
             out(f"pruned {found[1]}, which had no checkout beside it")
         else:
             pruned += 1
             out(f"pruned {found[0]}")
-    out(f"{pruned} pinned checkout{'s' if pruned != 1 else ''} pruned, unused for {offload_host.PIN_DAYS} days, "
+    out(f"{pruned} pinned checkout{'s' if pruned != 1 else ''} pruned, unused for {days} days, "
         f"in {offload_host.pins_root()}")
     if markers: out(f"{markers} ready file{'s' if markers != 1 else ''} with no checkout left pruned")
     return 0
@@ -1042,6 +1048,8 @@ class Pressure:
         short = f"{human(self.free)} free is under {human(self.low)}"
         if self.cutoff is None:
             return f"{short}, but no rule's idle limit can shorten further"
+        if self.free < CRITICAL_FREE:
+            return f"{short} and below the critical {human(CRITICAL_FREE)}, so idle waits are waived"
         return f"{short}, so every idle limit shortens to its floor, toward {human(self.goal)} free"
 
     def report(self, out):
@@ -1069,12 +1077,14 @@ def loosen(host, sizes, items, free, low, goal, categories=None):
     progress, sizes.progress = sizes.progress, quiet
     try:
         known = {(item.category, item.path) for item in items if item.status == CANDIDATE}
+        host.critical = free < CRITICAL_FREE
         host.cutoff = 0.0
         loosened = inventory(host, sizes, categories)
     finally:
         sizes.progress = progress
     if not any(item.status == CANDIDATE and (item.category, item.path) not in known for item in loosened):
         host.cutoff = None
+        host.critical = False
         return items, pressure
     pressure.cutoff, pressure.reached = host.cutoff, candidate_size(loosened)
     for item in loosened:
@@ -1359,6 +1369,7 @@ def add_arguments(parser):
                         "without asking; owner items are only listed, with their commands")
     action.add_argument("--prune-pins", action="store_true", help="remove the checkouts runs were pinned to that no "
                         "run has used for a week and no process uses, and nothing else")
+    parser.add_argument("--critical", action="store_true", help=argparse.SUPPRESS)
     parser.set_defaults(only=None)
     parser.add_argument("--only", choices=sorted(SCOPED | {"farm-copies"}),
                         help="inventory and check use only for this category")
@@ -1393,10 +1404,11 @@ def execute(args, run=subprocess.run, out=print):
     if args.prune_pins and args.only:
         print("queuekeeper disk: --only cannot be combined with --prune-pins", file=sys.stderr)
         return 2
-    if args.prune_pins: return prune_pins(out)
+    if args.prune_pins: return prune_pins(out, args.critical)
+    if args.critical: parser.error("--critical requires --prune-pins")
     progress = Progress()
     selected = [args.only] if args.only else None
-    def collect(categories=None, measure=True, cutoff=None, target=None):
+    def collect(categories=None, measure=True, cutoff=None, target=None, critical=False):
         idle_hours = 24.0 if args.min_idle_hours is None else args.min_idle_hours
         if args.only or target:
             host = host_class().local(idle_hours * 3600, args.development, run)
@@ -1404,7 +1416,7 @@ def execute(args, run=subprocess.run, out=print):
         else:
             if measure: progress("Listing the account's processes with lsof and ps.", force=True)
             host = host_class().current(idle_hours * 3600, args.development, run)
-        host.cutoff = cutoff
+        host.cutoff, host.critical = cutoff, critical
         sizes = Sizes(run, measure, progress if measure else quiet)
         if measure and not host.scoped: prime_items(host, sizes)
         return host, sizes, inventory(host, sizes, categories)
@@ -1433,10 +1445,12 @@ def execute(args, run=subprocess.run, out=print):
         report(items, volume, sizes.unreadable, args.min_size_mb * 1024 * 1024, out, pressure)
     if args.delete:
         ledger = ledger_path(host.home)
-        cutoff = host.cutoff
-        delete(items, lambda category: collect([category], measure=False, cutoff=cutoff)[2], ledger, out=out, run=run,
-               approval=args.yes, progress=progress,
-               goal=goal, recheck=lambda item: collect([item.category], False, cutoff, item.path)[2])
+
+        def fresh(category, target=None):
+            return collect([category], False, host.cutoff, target, host.critical)[2]
+
+        delete(items, fresh, ledger, out=out, run=run, approval=args.yes, progress=progress,
+               goal=goal, recheck=lambda item: fresh(item.category, item.path))
     return 0
 
 

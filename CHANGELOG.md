@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Under low space, `qk disk` can reclaim primary queue checkouts after one idle day. Below both the low-space trigger and 20 GiB free, it waives idle waits for regenerable items (vocaro/queuekeeper#732).
+
 - When an entry leaves the queue while its isolated lane still waits for a Mac, Activity, the panes and `qk watch` now say "Stopped before a VM started". Before, they said "Cleanup uncertain" and advised `qk doctor`, though there was nothing to clean up (vocaro/queuekeeper#569).
 - The merge queue no longer tests the same failing batch over and over when an isolated lane fails, or when a gate with `--fail-fast` or a group with `failFast` stops at a failure that then passes alone. It gates the batch once more, as documented, and then bisects. Before, it recognized the batch by a commit ID that each round changed, so it could repeat without ever sending an entry back, and nothing behind it landed (vocaro/queuekeeper#569).
 - When another Mac refuses an isolated run, the message now names the Mac and says why, such as a shared Queuekeeper checkout there at another revision. Before, it said only that the remote executor refused the request. An isolated run with uncommitted changes in the project is now refused at once, not after waiting up to 90 minutes for a busy Mac (vocaro/queuekeeper#569).

@@ -6707,7 +6707,7 @@ for two hours that nothing accounts for; it also runs before work goes to anothe
 `qk doctor`. It also releases a reservation whose process is gone, by PID and start, and whose release
 time has passed, once its simulator is shut down, or once simctl lists other devices but not it and its
 CoreSimulator folder is gone. Anything it cannot prove, it leaves held and names with a `qk devices recover`
-command. A member unused for an hour may be deleted, except each kind's lowest-numbered one that can boot, which
+command. At critical space, `qk disk` waives the idle waits below. A member unused for an hour may be deleted, except each kind's lowest-numbered one that can boot, which
 goes only when you ask (`qk apple simulator-pool prune` or `qk disk`) and every member of the kind has been
 unused for 7 days, or for as little as a day when `qk disk` finds the volume
 [short of space](#when-space-is-short) (`prune --kind-idle-hours HOURS`). `qk apple simulator-pool list` shows each member and template and whether it may be pruned.
@@ -8371,13 +8371,13 @@ open file or an argument inside it. The rules for each category:
 | Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is [kept by this Mac's settings](#keeping-a-simulator-runtime), pinned by a plugin or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses or keeps its copy |
 | DerivedData | Idle for `--min-idle-hours` (24 by default), unused, and its `info.plist` names a missing project workspace as described below. A folder without an `info.plist` must also be idle and unused and hold only what a stray `xcodebuild` leaves (`Logs`, `SourcePackages`, `TestResults`, or a `Build` with only `ProfileData` or `Intermediates.noindex` or both). Shared folders such as `ModuleCache.noindex` stay |
 | Xcode device support (`~/Library/Developer/Xcode/iOS DeviceSupport`, and watchOS, tvOS and visionOS) | Idle and unused, and for a beta build (its build number ends in a letter, such as `24B5110a`), or the same platform has a later release build for the same device model. A model's newest release build is an owner item. Xcode copies a folder again when a device on that build connects |
-| Kept app builds under a name no project has (`~/Library/Application Support/queuekeeper/apps/NAME/`) | No project in the development folder gives that name in its checkout, in any worktree of its repository or at any local or remote branch, and every one of them could be read. The store's `source/` is locked by `qk apple app` in one of those repositories, with no changes and no commit that only it holds. No process uses the store, it holds no probe builds, and it has not changed for seven days, also when space is short. The whole store goes, and `source/` through Git, with its ignored files. A project in another folder is not seen. While any project gives the name, its kept builds stay |
+| Kept app builds under a name no project has (`~/Library/Application Support/queuekeeper/apps/NAME/`) | No project in the development folder gives that name in its checkout, in any worktree of its repository or at any local or remote branch, and every one of them could be read. The store's `source/` is locked by `qk apple app` in one of those repositories, with no changes and no commit that only it holds. No process uses the store, it holds no probe builds, and it has not changed for seven days unless space is critical. The whole store goes, and `source/` through Git, with its ignored files. A project in another folder is not seen. While any project gives the name, its kept builds stay |
 | SwiftPM's cache | Unused clones and artifact folders. Individual downloads must also be private, single-link ZIP files with SwiftPM's encoded HTTPS names and idle for `--min-idle-hours` (24 by default) |
 | Private StaticSVG test devices | Verified shutdown, idle for at least an hour, both emulator ports closed, and no process or reservation uses the device |
 | The system Python's bytecode (`~/Library/Caches/com.apple.python`) | Idle and unused, for the folder of each project in `--development` that has a `queuekeeper.json` and of Queuekeeper's own checkout. The rest of that cache, and every other cache in `~/Library/Caches` (such as Homebrew's or VS Code's), is not Queuekeeper's and is not listed |
 | Unity projects' `Library`, `Temp` and `Logs` | Idle, no editor has the project open, and Git ignores the folder and tracks nothing in it. Otherwise kept |
 | Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |
-| A project's own queue worker checkout, and the queue's copy of Queuekeeper | Queue-owned, detached at a commit on fetched origin/main, clean of tracked changes and untracked work, with no process, running worker or waiting queue entry, and at least seven days idle, also when space is short. Ignored build files go with the checkout, which the queue recreates when needed |
+| A project's own queue worker checkout, and the queue's copy of Queuekeeper | Queue-owned, detached at a commit on fetched origin/main, clean of tracked changes and untracked work, with no process, running worker or waiting queue entry, and at least seven days idle (one day under low space, no wait at critical space). Ignored build files go with the checkout, which the queue recreates when needed |
 | The spare queue checkouts beside it (`-beside`, `-docs`, `-isolation-stack`) | The same proofs, with two differences. Idle for `--min-idle-hours` (24 by default, and shorter when space is short), except that one holding files that the record of an entry that failed in the last seven days names, such as its gate's results, stays. And its commits need not be on origin/main when each one that is not came from an entry that has landed, come back or been removed: the queue's journal must name the entries it gated at that HEAD, and each commit must be one of theirs, or a copy with the same author, author date and subject. A commit that cannot be traced so keeps the checkout |
 | Queue worker checkouts of a renamed project (`queuekeeper-workers/OLD-NAME/`) | The same proofs, with the running worker and waiting entries looked for in the queue under the new name, but idle only for `--min-idle-hours` (24 by default), since that queue never uses them again. No main checkout in the development folder has the old name, and the checkout is registered, with the queue's lock, in one that has another. The report names both. The project's own checkout stays while anything beside it does, and the folder goes with it |
 | Copies other Macs sent | Never; they are only listed |
@@ -8421,14 +8421,16 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   stops once that reaches the goal, however much of the plan is left. If every candidate is gone and
   free space is still short, it says so with the measured numbers; free the rest by hand.
 - **Only idle limits shorten.** Nothing that is in use, booted, reserved, named by a device record,
-  pinned, an owner item or kept for any other reason becomes a candidate.
-- **Each limit has a floor.** An unused runtime, a large download to restore, goes after at least a day
+  required by an active run, an owner item or kept for any other reason becomes a candidate.
+- **Below the low-space trigger and 20 GiB free,** idle waits drop to zero for regenerable items, including
+  queue checkouts and unused app stores. The same checks for use, ownership and unique work still apply.
+- **Otherwise each limit has a floor.** An unused runtime, a large download to restore, goes after at least a day
   idle; idle caches, DerivedData, disposable simulators and a pool's whole kind, which can always be
   remade, go after at least an hour. Under pressure a
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
-  and pinned checkouts keep their own rules. App builds under a name no
-  project has keep their seven-day limit, and so do queue worker checkouts, except a renamed project's, which go
-  after at least an hour.
+  keep their own rules. Pinned checkouts and app builds under a name no project has wait seven days
+  unless space is critical. Primary queue checkouts wait one idle day under pressure.
+  Spare and renamed checkouts wait at least an hour.
 - **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger
   and that limits shorten to their floors. It then gives the candidates' allocated size, says the plan
   lists everything up to the floors and that deletion stops when measured free space reaches the goal.
