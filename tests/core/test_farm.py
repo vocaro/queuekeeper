@@ -367,7 +367,10 @@ class CommandTests(FarmCase):
         sent = []
         def ask(host, request, **options):
             sent.append((host, request))
-            return offload_host.answer(request)
+            done = subprocess.run([sys.executable, "-I", offload_host.__file__, json.dumps(request)], capture_output=True,
+                                  text=True, timeout=host_isolation.stretched(30))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
         with patch.object(remote, "ask", side_effect=ask):
             status, output, error = self.qk("keep-runtime", "studio", "24B5110a", "--reason", "Qualified")
             self.assertEqual((status, error), (0, ""))
