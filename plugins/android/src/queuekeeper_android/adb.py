@@ -139,14 +139,15 @@ def start_server(environ=None):
     running when the command ends: a server one lane started was stopped under every other session's adb, and an
     instrumentation another lane was streaming through it ended mid-test. So queuekeeper starts the server before a
     lane's command starts, from its own process (lane.prepare), where no lane's supervision counts it as the lane's.
+    Start in / because the server inherits its working directory and can keep a worktree in use for days.
     Returns whether a server answers."""
     try:
         command = [sdk.tool("adb", environ), "start-server"]
     except sdk.Missing:
         return False
     try:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, env=sdk.environment(environ), start_new_session=True)
+        process = subprocess.Popen(command, cwd="/", start_new_session=True, env=sdk.environment(environ),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return process.wait(30) == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

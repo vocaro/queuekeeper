@@ -63,6 +63,17 @@ def later(minutes=30):
     return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
 
 
+class AdbServer(unittest.TestCase):
+    def test_the_shared_server_starts_outside_the_callers_worktree_in_its_own_session(self):
+        with patch.object(sdk, "tool", return_value="/sdk/platform-tools/adb"), patch.object(sdk, "environment", return_value={}), \
+                patch.object(subprocess, "Popen") as spawn:
+            spawn.return_value.wait.return_value = 0
+            self.assertTrue(adb.start_server())
+        self.assertEqual(spawn.call_args.args[0], ["/sdk/platform-tools/adb", "start-server"])
+        self.assertEqual(spawn.call_args.kwargs["cwd"], "/")
+        self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+
+
 class Names(unittest.TestCase):
     def test_a_serial_says_whether_it_is_a_cable_s_the_network_s_or_an_emulator_s(self):
         listed = adb.listed(LISTING)
