@@ -3758,6 +3758,10 @@ At most three are named, then "and N more". The reasons are:
 | `exclusive`, `wholeHost` | Exclusive or whole-host work queued ahead or running, or a wide lane's guaranteed slots kept for it; a one-slot request that may not backfill says why |
 | `stranded`, `guard` | An entry no running admission vouches for (see [Stuck admission entries](#stuck-admission-entries)) |
 
+**When somebody asks you to keep a Mac free**, submit your work as usual, and do not hold a landing back by
+hand: admission and placement decide where and when it runs. Whoever needs a farm Mac free pauses it with
+`qk farm pause NAME --reason WHY`, which the queue respects.
+
 A VM setup or a guest keeps a record of the slots it reserved in the Mac's `environments.json`. If its
 process dies, the record still counts as held slots, or as the model, though nothing runs in them. A
 request refused for such a record names it, and says whether the process that supervised it still runs:
@@ -4022,6 +4026,12 @@ command:
   started; the run is then left uncertain, holding its slots, and its command may run on
   unsupervised. To end a run early, stop the command's own processes and let Queuekeeper follow
   them to a result.
+- **Do not wrap `qk admit` or `qk land` in a shell `timeout`.** It counts the wait for a slot too, so it can
+  stop the command before its work starts. Bound the wait with `qk admit --timeout SECONDS` or
+  `qk land --wait --limit SECONDS`, and the work of `qk admit --here` with `--time-limit SECONDS`.
+- **On a shared Mac, never pick a process to stop by its name**, as `pkill` and `killall` do: it may be another
+  session's. Stop only a process you started, by its PID. The one exception is a fix in this guide that
+  names the process, such as [a stuck CoreDeviceService](#a-stuck-coredeviceservice).
 - **Start long admitted commands in the background**, so a foreground timeout never cuts them off.
 - **Before ending a session or a subagent**, let its admitted commands finish. Stop only commands
   still waiting for admission, which hold nothing. Archiving or deleting a Claude Code session,
@@ -6213,6 +6223,9 @@ A project's own launcher can do the same from Python with `devices.BoundedRun`.
   test processes remain, and remove only your own app and runner bundles. An interrupted test skips
   its own restoration, so query the settings yourself. If you cannot, record the restoration as
   unverified and leave the entry for recovery.
+- **On an Android device**, never do a factory reset, and put back every setting you changed, such as one you
+  set with `adb shell settings put`. Read its value before you change it. Queuekeeper restores only the
+  Do Not Disturb mode it set itself.
 - **`release` refuses while a run is active.** Record the run's end first.
 - **A run whose process is gone is recovered by itself.** A run whose recorded process has ended, or
   whose PID now names a process with another start, is an orphan. Queuekeeper ends it without being
@@ -6836,6 +6849,10 @@ qk remote run LANE -- KEY=VALUE ...
 qk remote admit --foreground -- COMMAND  # one command, under that Mac's foreground and admission
 qk admit --foreground -- COMMAND         # on that Mac itself
 ```
+
+Keep `osascript`, and any other command that sends Apple events to an app, inside a foreground run. macOS can
+ask on that Mac's screen whether the sender may control the app, and the command waits for an answer that
+nobody may be there to give.
 
 `--exclusive` with `admit --foreground` holds the whole Mac for a timing measurement. `--app NAME` names
 the app under test, as a lane's `"apps"` does.
