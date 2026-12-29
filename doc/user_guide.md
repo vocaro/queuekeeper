@@ -4476,8 +4476,12 @@ attempt to its dispatch, original registration revision, supervisor and disposab
 It retains the resource's charge against the parent until verified disposal, including when
 a connection drops or the supervisor dies. An abandoned attempt cannot publish a passing
 result. If the provider cannot prove ownership, collect evidence or establish disposal, the
-attempt remains quarantined. `qk doctor` reports unresolved attempts, and an explicit
-`qk doctor --isolation --host HOST --profile PROFILE --repair` can recover unused reservations. Keep the registry and its `environment-attempts` indicator
+attempt remains quarantined. An isolated run that finds its Macs busy retires an attempt whose
+supervisor is proved gone, such as that of a killed run, on this Mac or another, says so, and
+then takes the Mac. It tries each once and leaves the base VM alone. `qk doctor` reports
+unresolved attempts, and
+`qk doctor --isolation --host HOST --profile PROFILE --repair` recovers one that no run waits for
+or whose automatic recovery failed. Keep the registry and its `environment-attempts` indicator
 intact. On a host that has journaled attempts, an unreadable registry holds its admission
 slots until the journal is readable again.
 
@@ -4505,6 +4509,9 @@ admission and attempt journal. A probe retires a disposable clone. A provider mu
 network and privacy requirements, and desktop and capture capabilities when required. A probe
 observation expires after 24 hours or when the registration changes generation. A synthetic
 probe is never a passing lane result.
+
+With `--attempt ID`, repair retires that one attempt and skips the check of the base VM, which
+reads the whole disk image. Without it, repair handles every abandoned attempt of the profile.
 
 Repair rechecks the registered generation, supervisor and exact resource ownership on the
 parent Mac. It can retire a proven abandoned resource or release an unused reservation. An

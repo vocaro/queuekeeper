@@ -393,7 +393,10 @@ it. `Attempt.dispose` is shared by both recovery and normal teardown. It persist
 evidence in durable host storage before disposal, verifies absence afterwards, and publishes the result and releases
 the budget together. An abandoned run gives no verdict. If observation, collection or disposal
 is uncertain, the journal remains quarantined and charged. A later independent recovery can
-retry it. `environment_doctor.inspect_lanes` calls `remote.isolated_placement` with diagnostic
+retry it. `isolated_execution.execute` calls `environment_doctor.recover_waiting` whenever its survey
+is busy: it recovers each attempt whose recorded supervisor is proved gone once per wait, on another
+Mac through that Mac's own `doctor --repair --attempt`. It leaves an attempt without a supervisor to
+an explicit repair, since the run that gave it up may still be retiring it. `environment_doctor.inspect_lanes` calls `remote.isolated_placement` with diagnostic
 capacity readings (the CPU sample is never written) and exposes public registry and lease facts.
 `environment_doctor.attempt_findings` shares the recovery command with queue doctor. The default
 doctor reads the isolation state only. Explicit target commands bypass project startup and confirm

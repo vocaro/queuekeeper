@@ -438,6 +438,37 @@ def register():
         self.assertIsNone(ended['result'])
         self.assertTrue((Path(ended['evidence']['directory']) / 'run.log').exists())
 
+    def test_run_retires_a_killed_runs_vm_that_keeps_the_mac_busy_and_then_runs(self):
+        workload = execution.package(self.root, cli.TOOLKIT_ROOT, self.project, 'install',
+                                     isolation.requirement('install', REQUIREMENT), (), None)
+        registry = host.EnvironmentRegistry(adapter=execution.ExecutionAdapter(self.backend, workload))
+        claim = resources.EnvironmentClaim(registry, self.first, parent_id=registry.parent)
+        with resources.Admission('killed run', environment=claim, timeout=0):
+            claim.attempt.prepare(60, workload=workload.identity())
+            claim.attempt.run(120)
+            claim.token = None  # Its supervisor was killed: nothing tears the VM down.
+        dead, alive = claim.attempt.record, host.supervisor_alive
+        busy = remote.EnvironmentPlacement([], [None], ["the physical Mac's VM limit is full"])
+
+        def survey(*args, **options):
+            free = host.EnvironmentRegistry().attempt(dead['id'])['state'] == 'released'
+            return self.place(self.mac) if free else busy
+
+        # Without the recovery the run would wait for its 90 minutes: one survey is all it gets.
+        wait = lambda survey, timeout, **options: survey()
+        with patch.object(remote, 'isolated_placement', side_effect=survey), \
+                patch.object(remote, 'wait_isolated', side_effect=wait), \
+                patch.object(remote.farm, 'read', return_value=[]), \
+                patch.object(remote.farm, 'environment_parent', return_value=self.mac), \
+                patch.object(host, 'supervisor_alive', side_effect=lambda owner: owner != dead['owner'] and alive(owner)), \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as said, \
+                host_isolation.unrecorded():
+            self.assertEqual(cli.main(['--project', str(self.root), 'run', '--here', 'install']), 0, said.getvalue())
+        self.assertIn(f"retired VM attempt {dead['id']}", said.getvalue())
+        results = {item['id']: item['result'] for item in self.registry.read()['attempts'].values()}
+        self.assertIsNone(results.pop(dead['id']))
+        self.assertEqual(list(results.values()), [{'exitCode': 0}])
+
     def test_busy_provider_is_a_busy_result_and_never_allocates(self):
         found = remote.EnvironmentPlacement([], [None], ['full'])
         with patch.object(remote, 'isolated_placement', return_value=found):
