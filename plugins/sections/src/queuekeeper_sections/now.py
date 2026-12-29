@@ -139,7 +139,8 @@ def entry_row(found, repository, several=False):
 PHASES = {"reserved": "Reserved", "preparing": "Preparing", "ready": "Ready", "running": "Testing",
           "collecting": "Collecting results", "disposing": "Verifying disposal", "quarantined": "Cleanup quarantined · No verdict",
           "unknown": "Placement unknown", "released": "Disposal confirmed", "unavailable": "No capable executor",
-          "unconfirmed": "Cleanup uncertain", "blocked": "Earlier cleanup uncertain", "busy": "Admission busy"}
+          "unconfirmed": "Cleanup uncertain", "blocked": "Earlier cleanup uncertain", "busy": "Admission busy",
+          "not-started": "Stopped before a VM started"}
 
 
 def environment(record, *, timings=False):
@@ -148,7 +149,7 @@ def environment(record, *, timings=False):
     state = record["state"]
     if state == "requested": return "Requested " + name
     if state == "waiting": name = "Waiting for " + name
-    elif state in ("unavailable", "unknown", "busy", "blocked"): name = "Requested " + name
+    elif state in ("unavailable", "unknown", "busy", "blocked", "not-started"): name = "Requested " + name
     if host := record.get("physicalHost"): name += " on " + host
     if revision := record.get("profileRevision"): name += f" · generation {revision}"
     parts = [name]

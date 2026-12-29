@@ -74,6 +74,15 @@ class View(unittest.TestCase):
             self.assertIn(words, said)
         self.assertNotIn("secret", said)
 
+    def test_a_lane_stopped_while_it_waited_for_a_mac_asks_for_no_cleanup(self):
+        waited = {"dispatch": "a" * 32, "requested": "clean-vm:reader", "state": "not-started", "lane": "gate",
+                  "status": "withdrawn", "exitStatus": "withdrawn"}
+        recent = entry("y", "removed", "Read", environmentAttempts=[waited])
+        said = " ".join(self.frame({"recent": [recent]}))
+        self.assertIn("Stopped before a VM started", said)
+        self.assertNotIn("uncertain", said)
+        self.assertNotIn("qk doctor", said)
+
     def test_entries_show_their_state_their_age_and_where_they_landed(self):
         lines = self.frame({"waiting": [entry("a", "queued", "Add a")], "ungated": ["z"],
                             "recent": [entry("y", "failed", "Break y", settled=NOW - 7300),

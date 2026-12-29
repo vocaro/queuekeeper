@@ -7104,8 +7104,12 @@ class Worker:
             self.void_cause = f'isolated supervisor interrupted: {error}; inspect the original dispatch before retrying'
         finally: watch.finish()
         try: record = json.loads(receipt_path.read_text())
-        except (OSError, ValueError): record = {'dispatch': dispatch, 'requested': str(request), 'state': 'not-confirmed',
-                                                  'exitStatus': status_}
+        except (OSError, ValueError) as error:
+            # The supervisor writes a receipt before it sends a Mac anything (isolation_receipts.begin), so one stopped
+            # with none was still waiting for a Mac, and no VM can be left.
+            waited = isinstance(error, FileNotFoundError) and status_ in (WITHDRAWN, CANCELED)
+            record = {'dispatch': dispatch, 'requested': str(request),
+                      'state': 'not-started' if waited else 'not-confirmed', 'exitStatus': status_}
         self.last_isolated_attempt = record
         if record.get('physicalHost'):
             self.ran_where = f" on {record['physicalHost']}"
