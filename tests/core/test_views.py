@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 import host_isolation  # noqa: F401
-from queuekeeper import cli, config as configuration, health, plugins, queue_views, readings, resources, views
+from queuekeeper import cli, config as configuration, environment_views, health, plugins, queue_views, readings, resources, views
 from test_support.environment_views import vm_host
 
 OBSERVED = {"devices": [
@@ -255,6 +255,20 @@ class Environments(unittest.TestCase):
             self.assertEqual((found["unread"], found["hosts"][0]["standing"]), (unread, standing))
             # Its guests stay the last known ones, never released by its absence.
             self.assertEqual(found["hosts"][0]["environmentView"]["state"], "stale")
+
+    def test_a_profile_is_judged_by_its_own_verification_and_keychain_policy(self):
+        for policy in ({}, {"systemKeychain": "allow-system-records"}):
+            host = vm_host(states=("released", "released"))
+            profile = host["environmentInventory"]["registrations"][0]
+            profile["contract"].update(gui=False, mode="fresh-provisioning", **policy)
+            profile["provisioningId"] = "a" * 64
+            with self.subTest(policy=policy):
+                found = environment_views.received(host, time.time())["profiles"][0]
+                self.assertEqual((found["state"], found["reason"]), ("ready", None))
+                # A Mac that is only full says so, without repeating the profile's name.
+                host["environmentInventory"]["placement"]["vmInUse"] = 2
+                found = environment_views.received(host, time.time())["profiles"][0]
+                self.assertEqual((found["state"], found["reason"]), ("blocked", "the physical Mac's VM limit is full"))
 
     def test_paused_parent_and_environment_only_reading(self):
         mac = {"name": "worker", "ssh": "worker", "id": "Worker-UUID", "state": "paused"}
