@@ -506,7 +506,7 @@ def lane_test_allowance(command, arguments):
 
 class LaneKey:
     """A key a plugin adds to a lane in queuekeeper.json, and what it does to the lane's run. A plugin puts
-    one in LANE_KEYS under the key's name. The key is still listed in schemas/queuekeeper.schema.json, which an editor
+    one in LANE_KEYS under the key's name. The key is still listed in queuekeeper.schema.json, which an editor
     reads without loading any plugin."""
 
     # Whether a lane that says the key has its Mac's screen read at its start and when it ends unmeasured.
@@ -617,7 +617,7 @@ def reads_screen(lane):
 
 
 # key -> check(value): the top-level keys plugins add to queuekeeper.json. check raises ValueError, naming the key,
-# when the project's value is not one it takes. The key is still listed in schemas/queuekeeper.schema.json.
+# when the project's value is not one it takes. The key is still listed in queuekeeper.schema.json.
 CONFIG_KEYS = {}
 # name -> (help, main(arguments, project)): commands a plugin adds that parse their own arguments.
 COMMANDS = {}

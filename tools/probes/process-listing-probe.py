@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare process listings and sample a slow ps while it is alive (vocaro/queuekeeper#76).
 
-Run through admission: python3 scripts/qk admit -- python3 tools/process-listing-probe.py
+Run through admission: python3 scripts/qk admit -- python3 tools/probes/process-listing-probe.py
 The default is sixty simultaneous pairs, two seconds apart, with and without args=.
 Only timings and row counts are retained, never the listed processes' arguments.
 Samples and diagnostics stay in the output folder on the Mac admission chooses.
@@ -197,7 +197,7 @@ def positive(value):
 
 def main():
     if sys.argv[1:] == ["--native-child"]:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/python"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
         from queuekeeper import processes
         os.environ["LC_ALL"] = "C"
         listed, error, timing = processes.measured_snapshot()

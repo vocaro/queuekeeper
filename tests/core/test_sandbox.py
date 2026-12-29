@@ -14,7 +14,7 @@ from unittest.mock import patch
 import host_isolation  # noqa: F401 (keeps the tests off the real hosts)
 from queuekeeper import cli, config, plugins, lane_results, sandbox
 
-SCHEMA = Path(__file__).resolve().parents[2] / "schemas/queuekeeper.schema.json"
+SCHEMA = Path(__file__).resolve().parents[2] / "src/python/queuekeeper/queuekeeper.schema.json"
 
 
 def parsed(**lane):

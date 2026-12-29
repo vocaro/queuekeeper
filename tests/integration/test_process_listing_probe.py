@@ -11,7 +11,7 @@ from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location("process_listing_probe",
-                                            Path(__file__).resolve().parents[2] / "tools/process-listing-probe.py")
+                                            Path(__file__).resolve().parents[2] / "tools/probes/process-listing-probe.py")
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 

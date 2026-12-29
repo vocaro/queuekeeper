@@ -124,7 +124,7 @@ class SetupExamples(unittest.TestCase):
         # The user guide and the developer guide demonstrate the core; the README demonstrates iOS with the Apple plugin.
         # The json queuekeeper.json tag identifies whole configurations among fragments and --json results
         # that may also give schemaVersion (vocaro/queuekeeper#272).
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         isolation = schema["properties"]["lanes"]["additionalProperties"]["properties"]["isolation"]
         for name in EXAMPLE_PLUGINS:
             with self.subTest(name=name):

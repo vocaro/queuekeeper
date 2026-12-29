@@ -213,7 +213,7 @@ def load(root):
     return parse((Path(root).resolve() / FILE).read_text())
 
 
-# The keys a lane and a lane group take, which parse checks and schemas/queuekeeper.schema.json lists (a test
+# The keys a lane and a lane group take, which parse checks and queuekeeper.schema.json lists (a test
 # compares them, historical issue 248).
 LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foreground", "here", "model", "display",
                        "budgetMinutes", "wholeHost", "width", "apps", "unlockedScreen", "devices", "compileFirst",
@@ -230,7 +230,7 @@ PLUGIN_LANE_KEYS = {"display": "queuekeeper_mac_desktop", "unity": "queuekeeper_
 # where to find it, for a visitor to a project that uses it. Nothing reads its text.
 COMMENT = "$comment"
 # The top-level keys the core itself takes. A plugin's are PLUGIN_CONFIG_KEYS's, and every one of both is listed in
-# schemas/queuekeeper.schema.json (tests/architecture/test_config_keys.py).
+# queuekeeper.schema.json (tests/architecture/test_config_keys.py).
 TOP_LEVEL_KEYS = frozenset({COMMENT, "schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
                             "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels",
                             "vmPolicy", "toolchains"})

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import cli, config, git_state
 
-SCHEMA = config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json"
+SCHEMA = config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json"
 
 
 def project(minimum=None):

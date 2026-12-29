@@ -192,7 +192,7 @@ class FreshCloneTests(Repository):
         for folder in ["", "/abs/hooks", "../hooks", ".", " hooks", 3]:
             with self.subTest(folder=folder), self.assertRaisesRegex(ValueError, "gitHooks must be the folder"):
                 parse(folder)
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(schema["properties"]["gitHooks"]["type"], "string")
 
 

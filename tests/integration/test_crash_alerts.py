@@ -710,7 +710,7 @@ class LaneTests(HostTest):
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
                                                                    "lanes": {"ui": {**command, "apps": ["ExampleLibrary"]}}}))
         self.assertEqual(config.load(self.project)["lanes"]["ui"]["apps"], ["ExampleLibrary"])
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(schema["properties"]["lanes"]["additionalProperties"]["properties"]["apps"]["type"], "array")
 
     def test_admit_takes_the_app_under_test_and_remote_admit_sends_it(self):

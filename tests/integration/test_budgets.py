@@ -238,7 +238,7 @@ class GateBudget(unittest.TestCase):
                                   ({"gate": {**GATE, "budgetMinutes": 2.5}}, "positive integer"),
                                   ({"gate": {**GATE, "budgetMinutes": True}}, "positive integer")]:
                 with self.subTest(lanes=lanes), self.assertRaisesRegex(ValueError, reason): load(lanes)
-        schema = json.loads((configuration.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((configuration.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertIn("budgetMinutes", schema["properties"]["lanes"]["additionalProperties"]["properties"])
 
 

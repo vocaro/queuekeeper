@@ -2201,7 +2201,7 @@ The most useful settings:
 | `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest`, `qk apple xctest` or supported `qk apple simulator-tests` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
 | `disk` | `{"startFreeGB": N}`, the lane's own free-space floor before admission ([Free disk space](#free-disk-space)) |
 
-[`schemas/queuekeeper.schema.json`](../schemas/queuekeeper.schema.json) lists every setting.
+[`src/python/queuekeeper/queuekeeper.schema.json`](../src/python/queuekeeper/queuekeeper.schema.json) lists every setting.
 
 - **Arguments.** `qk run LANE -- ARGUMENTS` appends arguments to the lane's command, to run some
   of its tests. A lane with `"arguments": false` refuses them at once, with exit 2.

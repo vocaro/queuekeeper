@@ -178,7 +178,7 @@ class Declared(Project):
         config.parse(json.dumps({"schemaVersion": 1, "name": "P", "testLanes": {"skip": {"a/": "why"}, "selects": {"x": []}}}))
 
     def test_the_schema_names_the_setting(self):
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(set(schema["properties"]["testLanes"]["properties"]), {"skip", "selects"})
 
 

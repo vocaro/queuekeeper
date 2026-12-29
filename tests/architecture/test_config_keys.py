@@ -2,7 +2,7 @@
 and the schema lists it (vocaro/queuekeeper#616; the developer guide's "Adding a configuration key").
 
 The core declares the owners (config.PLUGIN_CONFIG_KEYS and PLUGIN_LANE_KEYS), each plugin registers a validator
-(plugins.CONFIG_KEYS and LANE_KEYS), and an editor reads schemas/queuekeeper.schema.json without loading either. What
+(plugins.CONFIG_KEYS and LANE_KEYS), and an editor reads src/python/queuekeeper/queuekeeper.schema.json without loading either. What
 each package registers is read in a fresh Python process, apart from what the packages in its REQUIRES register, so
 that nothing this process has already loaded can stand in for a package that stopped registering a key."""
 import json
@@ -21,7 +21,7 @@ from queuekeeper import config
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
 SOURCES = [ROOT / "src/python", *(ROOT / item["source"] for item in COMPONENTS.values())]
-SCHEMA = ROOT / "schemas/queuekeeper.schema.json"
+SCHEMA = ROOT / "src/python/queuekeeper/queuekeeper.schema.json"
 GUIDE = "doc/developer_guide.md#adding-a-configuration-key"
 TABLES = {"top-level": "config.PLUGIN_CONFIG_KEYS", "lane": "config.PLUGIN_LANE_KEYS"}
 

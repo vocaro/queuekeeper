@@ -2432,7 +2432,7 @@ class AddOnlyJson(Fixture):
                          (b'{"one":null,"old":-1.0000000000000000001e-1000,"two":0.10000000000000001}\r\n', None))
 
     def test_setting_paths_and_object_keys_agree_with_the_schema(self):
-        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         setting = schema["properties"]["queue"]["properties"]["addOnlyJson"]
         self.assertEqual(setting["propertyNames"]["pattern"], "^" + configuration.ADD_ONLY_JSON_PATH.pattern + "$")
         self.assertEqual(setting["additionalProperties"]["items"]["type"], "string")

@@ -18,7 +18,7 @@ from host_isolation import stretched
 from queuekeeper import config, copies, git_state, installed, offload_host, packaged
 
 UPDATE = "brew upgrade queuekeeper"
-FORMULA = ROOT / "packaging/homebrew/queuekeeper.rb"
+FORMULA = ROOT / "tools/queuekeeper.rb"
 
 
 def git(where, *words):
@@ -263,14 +263,14 @@ class Formula(unittest.TestCase):
         self.assertIn(f'libexec/"{packaged.MARKER}"', text)
         left = re.search(r"%w\[([^\]]*)\]", text).group(1).split()
         for name in left: self.assertTrue((ROOT / name).exists(), f"{name}, which the formula leaves out, is gone")
-        for needed in ("bin", "src", "plugins", "scripts", "schemas", "doc", "pyproject.toml", "queuekeeper-workspace.json"):
+        for needed in ("bin", "src", "plugins", "scripts", "doc", "pyproject.toml", "queuekeeper-workspace.json"):
             self.assertTrue((ROOT / needed).exists(), needed)
             self.assertNotIn(needed, left)
         # Dir["*"] matches no name that starts with a dot, and without this one a copy's bytecode is a change to it.
         self.assertIn('libexec.install ".gitignore"', text)
 
     def test_no_file_it_installs_reads_one_it_leaves_out(self):
-        named = re.compile(r"""TOOLKIT_ROOT\s*/\s*["'](?:tools|tests|assets|packaging)\b""")
+        named = re.compile(r"""TOOLKIT_ROOT\s*/\s*["'](?:tools|tests|assets)\b""")
         found = [path.relative_to(ROOT).as_posix() for base in ("src/python", "plugins")
                  for path in (ROOT / base).rglob("*.py") if named.search(path.read_text())]
         self.assertEqual(found, [])

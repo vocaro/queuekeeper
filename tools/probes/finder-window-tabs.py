@@ -1,6 +1,6 @@
 """Admitted second-Mac check that tab groups are left alone, without changing tab preferences.
 
-Run with `qk remote admit --foreground -- python3 tools/finder-window-tabs.py`.
+Run with `qk remote admit --foreground -- python3 tools/probes/finder-window-tabs.py`.
 Requires an empty Finder baseline, so every experimental window and tab belongs to this check.
 """
 import os
@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import checkout
 checkout.activate()
 from queuekeeper_mac_desktop import finder_accessibility, finder_windows, reservations

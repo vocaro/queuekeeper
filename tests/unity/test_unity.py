@@ -281,7 +281,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIs(plugins.COMMANDS["unity"][1], commands.main)
 
     def test_the_schema_lists_the_key_s_own_keys(self):
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(set(schema["properties"]["unity"]["properties"]), settings.KEYS)
 
 

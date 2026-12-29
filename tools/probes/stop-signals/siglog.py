@@ -8,7 +8,7 @@ signal, SIGKILL among them, ends a process without a line.
 To probe a stop, start the watcher detached, where the action under test cannot reach it, have the agent or
 tool under test run this probe as its command, and read the report once the action is done:
 
-    K=~/Development/queuekeeper/tools/stop-signals D=/private/tmp/stop-probe/NAME
+    K=~/Development/queuekeeper/tools/probes/stop-signals D=/private/tmp/stop-probe/NAME
     mkdir -p "$D" && python3 -I "$K/detach.py" python3 -I "$K/watch.py" "$D/probe.log" "$D/probe.watch" 1800
     python3 -I "$K/siglog.py" "$D/probe.log" child 300 && true    # run by the command under test
     python3 -I "$K/report.py" "$D"

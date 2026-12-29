@@ -133,7 +133,7 @@ class ConfigurationTests(unittest.TestCase):
                      "properties": (set(entry["properties"]), config.LANE_KEYS | config.GROUP_KEYS)}
             return {f"{where}: {sorted(listed - accepted)} extra, {sorted(accepted - listed)} missing"
                     for where, (listed, accepted) in found.items() if listed != accepted}
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(drift(schema), set())
         entry = schema["properties"]["lanes"]["additionalProperties"]
         self.assertFalse(entry["additionalProperties"])
@@ -229,7 +229,7 @@ class ConfigurationTests(unittest.TestCase):
                     loaded = config.load(root)
                     self.assertTrue(config.whole_host_lane(loaded["lanes"], "gate"))
                     self.assertFalse(config.whole_host_lane(loaded["lanes"], "one"))
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(schema["properties"]["lanes"]["additionalProperties"]["properties"]["wholeHost"]["type"], "boolean")
 
     def test_every_resource_but_self_is_admitted_and_light_means_heavy(self):
@@ -291,7 +291,7 @@ class ConfigurationTests(unittest.TestCase):
                 with self.subTest(lanes):
                     configure(lanes)
                     config.load(root)
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(schema["properties"]["lanes"]["additionalProperties"]["properties"]["display"]["type"], "boolean")
 
     def test_a_group_that_runs_several_model_lanes_runs_them_one_at_a_time(self):
@@ -438,7 +438,7 @@ class ConfigurationTests(unittest.TestCase):
             (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example",
                                                                "release": {"lanes": ["device"]}}))
             self.assertNotIn("maxCommits", config.load(root)["release"])
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         release = schema["properties"]["release"]
         self.assertEqual(set(release["properties"]), {"lanes", "maxCommits", "maxDays", "limits", "dueAtOnce"})
         self.assertNotIn("default", release["properties"]["maxCommits"])

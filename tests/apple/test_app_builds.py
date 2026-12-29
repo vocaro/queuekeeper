@@ -94,7 +94,7 @@ class Validation(unittest.TestCase):
             return isinstance(value, list) and len(value) >= schema.get("minItems", 0) \
                 and all(conforms(item, schema["items"]) for item in value)
 
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         prepare = schema["properties"]["app"]["properties"]["prepare"]
         for value in [["xcodegen", "generate"], [["xcodegen", "generate"]],
                       [["xcodegen", "generate"], ["pod", "install"]], "xcodegen generate", [], [[]],

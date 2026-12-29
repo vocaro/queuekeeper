@@ -708,7 +708,7 @@ class NoVerdict(Fixture):
 
     def test_the_schema_knows_the_setting(self):
         # The schema's queue takes no property it does not list, so a project that set the bound failed it.
-        queue = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())["properties"]["queue"]
+        queue = json.loads((ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())["properties"]["queue"]
         self.assertFalse(queue["additionalProperties"])
         self.assertEqual(queue["properties"]["noVerdictRuns"]["type"], "integer")
         self.assertEqual(queue["properties"]["noVerdictRuns"]["minimum"], 1)

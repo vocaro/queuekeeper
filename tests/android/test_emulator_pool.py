@@ -894,7 +894,7 @@ class Retention(unittest.TestCase):
         for wrong in ({"deleteUnused": "yes"}, {"unusedDays": 0}, {"unusedDays": 1.5}, {"enabled": True}, ["on"]):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 emulator_pool.settings.emulator_retention(wrong)
-        schema = json.loads((Path(__file__).resolve().parents[2] / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((Path(__file__).resolve().parents[2] / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         declared = schema["properties"]["emulatorRetention"]
         self.assertEqual(set(declared["properties"]), emulator_pool.settings.RETENTION_KEYS)
         self.assertFalse(declared["additionalProperties"])

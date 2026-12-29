@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the paused reading of quiet with the stall monitor's own over kept progress records and lane receipts.
 
-    python3 tools/stall-shadow-summary.py FOLDER...
+    python3 tools/probes/stall-shadow-summary.py FOLDER...
 
 Every *.json file under each FOLDER is read, and each run is counted once. It reads only (vocaro/queuekeeper#596).
 """

@@ -261,7 +261,7 @@ class CitationSettingTests(unittest.TestCase):
                                     (True, "docs supports only citations")]:
             with self.subTest(docs=docs_value), self.assertRaisesRegex(ValueError, message):
                 config.parse(json.dumps({"schemaVersion": 1, "name": "Example", "docs": docs_value}))
-        schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
         self.assertEqual(schema["properties"]["docs"]["properties"]["citations"]["type"], "boolean")
         self.assertNotIn("docs", config.load(config.TOOLKIT_ROOT))   # Queuekeeper's own code cites no documents
 
