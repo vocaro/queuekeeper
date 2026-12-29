@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Queuekeeper starts the shared Android `adb` server from `/` so its working directory no longer keeps a session worktree and its build files in use after the session ends.
+
 - Under low space, `qk disk` can reclaim primary queue checkouts after one idle day. Below both the low-space trigger and 20 GiB free, it waives idle waits for regenerable items (vocaro/queuekeeper#732).
 
 - When an entry leaves the queue while its isolated lane still waits for a Mac, Activity, the panes and `qk watch` now say "Stopped before a VM started". Before, they said "Cleanup uncertain" and advised `qk doctor`, though there was nothing to clean up (vocaro/queuekeeper#569).
