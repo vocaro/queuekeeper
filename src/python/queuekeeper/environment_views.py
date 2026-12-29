@@ -44,7 +44,14 @@ def age(inventory, now, *, lost=False, paused=False):
     return inventory
 
 
+def keychain(record):
+    """The System keychain policy of a contract or attempt, as a requirement names it."""
+    policy = record.get("systemKeychain")
+    return {"systemKeychain": policy} if policy == offload_host.SYSTEM_KEYCHAIN_POLICY else {}
+
+
 def observed(host, inventory, now):
+    from . import isolation
     parent = inventory["parentId"]
     if (not isinstance(parent, str) or not offload_host.environment_label(parent)
             or host.get("id") and host["id"] != parent or inventory["version"] != offload_host.ENVIRONMENT_VERSION
@@ -63,14 +70,16 @@ def observed(host, inventory, now):
         if (provider, profile) in keys: raise ValueError("duplicate environment profile")
         keys.add((provider, profile))
         if probe in ("verified", "failed", "stale"): item["probe"] = probe
+        # What a lane made for this very profile asks for, so that only the Mac or its record can refuse it.
+        own = isolation.requirement("isolation", {"kind": "clean-vm", "profile": profile,
+                                                  "mode": offload_host.environment_mode(item["contract"]), **keychain(item["contract"])})
         _, refusal = remote.environment_candidate({"environments": inventory, "environmentPlacement": placement},
-                                                  "Mac", {"kind": "clean-vm", "profile": profile, "mode": offload_host.environment_mode(item["contract"])},
-                                                  parent_id=parent)
+                                                  "Mac", own._asdict(), parent_id=parent)
         state = item["state"]
         if state == "ready" and refusal: state = "incompatible" if isinstance(refusal, remote.Unfit) else "blocked"
         if host.get("paused"): state, refusal = "paused", "The parent Mac is paused"
         profiles.append({**item, "state": state, "registrationState": item["state"],
-                         "reason": str(refusal).removeprefix(f"Mac's clean-vm:{profile}: ") if refusal else None,
+                         "reason": str(refusal).removeprefix(f"Mac's {own}: ") if refusal else None,
                          "parentId": parent, "next": "qk doctor --check-only" if item["uncertain"] else "qk farm vm list --json" if refusal else None})
     attempts, ids = [], set()
     raw_attempts = inventory.get("attempts")
@@ -90,8 +99,7 @@ def observed(host, inventory, now):
         attempts.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
                             **{key: item[key] for key in ("admission", "request", "dispatch") if offload_host.attempt_id(item.get(key))},
                             **({"mode": offload_host.FRESH_MODE} if item.get("mode") == offload_host.FRESH_MODE else {}),
-                            **({"systemKeychain": offload_host.SYSTEM_KEYCHAIN_POLICY}
-                               if item.get("systemKeychain") == offload_host.SYSTEM_KEYCHAIN_POLICY else {}),
+                            **keychain(item),
                             "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
                             "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
     count, used = placement.get("vmCount"), placement.get("vmInUse")
@@ -157,7 +165,7 @@ def gate(hosts, found, repository, round_, peers=()):
     if len(matches) == 1 and (exact or not other_active):
         host, attempt, fresh = matches[0]
         request = request or requirement({"kind": "clean-vm", "profile": attempt["profile"],
-                                          "mode": attempt.get("mode", offload_host.STRICT_MODE)})
+                                          "mode": attempt.get("mode", offload_host.STRICT_MODE), **keychain(attempt)})
         state = attempt["state"]
         return {**request._asdict(), "host": host.get("role"), "attempt": attempt["id"], "state": state,
                 "physicalHost": selector(host) or attempt["parentId"], "fresh": fresh,
