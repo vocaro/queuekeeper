@@ -13,6 +13,7 @@ from . import config as configuration, environment_attempts, farm, isolation, of
 PROBE_TIMEOUT = 60
 TART_SCOPED_PROBE_TIMEOUT = 300
 ADMISSION_TIMEOUT = 60
+RECOVER_TIMEOUT = 300  # As long as a run gives its own teardown.
 
 
 def command(mac, provider, profile, action):
@@ -236,6 +237,52 @@ def repair_baseline(registry, item, *, timeout):
     return True, "verified replacement activated; previous baseline retained", []
 
 
+def recover_dead(registry, identifier, *, timeout=RECOVER_TIMEOUT):
+    """Retire one attempt whose supervisor is proved gone, as a waiting isolated run does by itself. It touches no
+    baseline, and refuses an attempt that has no supervisor on record, since its own run may still be retiring it."""
+    attempt = registry.attempt(identifier)
+    if attempt is None: raise ValueError("no such environment attempt")
+    if attempt["state"] == "released": return attempt
+    if attempt["owner"] is None: raise ValueError("the attempt was given up without confirmed disposal; repair it explicitly")
+    if registry.adapter is None:
+        from .isolated_execution import provider_for
+        registry.adapter = provider_for(attempt["provider"])
+    return environment_attempts.recover(registry, identifier, timeout=timeout)
+
+
+def recover_waiting(hosts, tried, *, tell):
+    """Free the Macs that an isolated run waits for, by ssh name with None for this Mac, from VM attempts whose
+    supervisor was killed: nothing else ends them, and each holds its Mac's VM limit and slots. `tried` keeps the
+    attempts already handled, each once for a wait. Returns whether any was retired. A Mac that cannot be read is left
+    to the next survey, and a failed recovery is told with the command for its owner."""
+    freed = False
+    for parent in [mac for mac in (*farm.read(), farm.environment_parent("here")) if mac["ssh"] in hosts]:
+        try:
+            reading = (remote.capacity_there(parent["ssh"], diagnostic=True) if parent["ssh"]
+                       else host.environment_diagnostics())
+        except (OSError, ValueError, remote.Unavailable, subprocess.SubprocessError): continue
+        for item in reading.get("environmentDoctor") or []:
+            for attempt in item["attempts"]:
+                identifier = attempt["id"]
+                if attempt["ownerState"] != "abandoned" or attempt["ownerPid"] is None or identifier in tried: continue
+                tried.add(identifier)
+                try:
+                    if parent["ssh"]:
+                        ok = remote.toolkit_qk(parent["ssh"], [
+                            "doctor", "--isolation", "--host", "here", "--provider", item["provider"], "--profile",
+                            item["profile"], "--parent-id", parent["id"], "--report-host", parent["name"],
+                            "--repair", "--attempt", identifier], timeout=RECOVER_TIMEOUT * 2) == 0
+                    else:
+                        ok = recover_dead(host.EnvironmentRegistry(parent["id"]), identifier)["state"] == "released"
+                except (OSError, ValueError, processes.Unconfirmed, remote.Unavailable, subprocess.SubprocessError):
+                    ok = False
+                freed = freed or ok
+                tell(f"retired VM attempt {identifier} on {parent['name']}, whose run was killed" if ok else
+                     f"could not retire VM attempt {identifier} on {parent['name']}, whose run was killed; run "
+                     f"`{command(parent['name'], item['provider'], item['profile'], 'repair')}`")
+    return freed
+
+
 def repair(registry, item, *, timeout=PROBE_TIMEOUT):
     """Recover only the selected registration's abandoned journaled attempts using their exact snapshots."""
     host.environment_operator()
@@ -280,7 +327,7 @@ def select(registry, profile, provider):
     return found[0]
 
 
-def target(mac, profile, provider, action, *, registry=None):
+def target(mac, profile, provider, action, *, registry=None, attempt=None):
     if action == "probe" and mac["state"] != farm.ACTIVE:
         raise ValueError("the parent Mac is paused; resume it explicitly before probing")
     if action != "check": host.environment_operator()
@@ -299,6 +346,12 @@ def target(mac, profile, provider, action, *, registry=None):
         timeout = TART_SCOPED_PROBE_TIMEOUT if item["contract"].get("systemKeychain") else PROBE_TIMEOUT
         ok, reason, identifier = probe(registry, item, timeout=timeout)
         ids = [identifier]
+    elif action == "repair" and attempt:
+        found = registry.attempt(attempt)
+        if not found or (found["provider"], found["profile"]) != (item["provider"], profile):
+            raise ValueError("this profile has no such environment attempt")
+        recover_dead(registry, attempt)
+        ok, reason, ids = True, "abandoned attempt retired; baseline not checked", [attempt]
     elif action == "repair": ok, reason, ids = repair(registry, item)
     else: ok, reason, ids = True, "registration and journal read without changing them", []
     data = registry.read()
@@ -334,8 +387,11 @@ def main(argv):
     actions.add_argument("--check-only", action="store_true")
     actions.add_argument("--probe", action="store_true")
     actions.add_argument("--repair", action="store_true")
+    parser.add_argument("--attempt", metavar="ID", help="with --repair, retire only this attempt, whose supervisor "
+                        "must be gone, and leave the baseline unchecked")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.attempt and not args.repair: parser.error("--attempt needs --repair")
     action = "probe" if args.probe else "repair" if args.repair else "check"
     status = 1
     try:
@@ -349,13 +405,14 @@ def main(argv):
             if action == "probe": print("The remote probe uses a disposable VM.", file=sys.stderr, flush=True)
             return remote.toolkit_qk(mac["ssh"], ["doctor", "--isolation", "--host", "here", "--profile", args.profile,
                     "--parent-id", mac["id"], "--report-host", mac["name"], *(["--provider", args.provider] if args.provider else []),
-                    f"--{'check-only' if action == 'check' else action}", *(["--json"] if args.json else [])], timeout=1200 if action == "probe" else 600)
-        found, status = target(dict(mac, name=args.report_host or mac["name"]), args.profile, args.provider, action)
+                    f"--{'check-only' if action == 'check' else action}", *(["--attempt", args.attempt] if args.attempt else []), *(["--json"] if args.json else [])], timeout=1200 if action == "probe" else 600)
+        found, status = target(dict(mac, name=args.report_host or mac["name"]), args.profile, args.provider, action,
+                               attempt=args.attempt)
     except subprocess.TimeoutExpired:
         found = {"host": args.host, "profile": args.profile, "provider": args.provider, "state": "unknown",
                  "reason": "the remote operation did not answer; inspect the registration and attempt journal before retrying",
                  "nextCommand": shlex.join(["qk", "doctor", "--isolation", "--host", args.host, "--profile", args.profile, "--check-only"])}
-    except (ValueError, OSError, TimeoutError, remote.Unavailable) as error:
+    except (ValueError, OSError, TimeoutError, processes.Unconfirmed, remote.Unavailable) as error:
         found = {"host": args.report_host or args.host, "provider": args.provider, "profile": args.profile, "state": "refused", "reason": str(error),
                  "nextCommand": shlex.join(["qk", "farm", "list", "--environments"])}
     if args.json: print(json.dumps(found, indent=2))

@@ -569,11 +569,22 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
         return placements(lanes, name, provider, placement, screen=getattr(args, 'unlocked_screen', False))
 
     immediate = getattr(args, 'if_free', False) or getattr(args, 'offload_only', False)
-    try:
+    from . import environment_doctor
+    tried = set()
+
+    def free():
+        """The survey, made again once a killed run's VM that kept a Mac busy is gone."""
         observed, found = survey()
+        if found.status == resources.BUSY and environment_doctor.recover_waiting(
+                found.waiting, tried, tell=lambda words: print(f'queuekeeper: {words}', file=sys.stderr, flush=True)):
+            observed, found = survey()
+        return observed, found
+
+    try:
+        observed, found = free()
         if found.status == resources.BUSY and not immediate:
             with processes.forwarding_signals():
-                found = remote.wait_isolated(lambda: survey()[1], 5400, tell=lambda words: print(
+                found = remote.wait_isolated(lambda: free()[1], 5400, tell=lambda words: print(
                     f'queuekeeper: {name} waits up to 90 minutes for a Mac that can start its VM. {words}', file=sys.stderr))
     except (OSError, ValueError, remote.Unavailable) as error:
         raise isolation.Unavailable(f'{name} requires isolation {request}. {error}. Nothing ran') from error

@@ -126,6 +126,81 @@ class Doctor(AdmissionMac):
         with patch.object(host, "supervisor_alive", return_value=False):
             self.assertTrue(doctor.repair(self.registry, self.item())[0])
 
+    def killed(self):
+        """An attempt left ready, as by a run killed before its teardown."""
+        claim = resources.EnvironmentClaim(self.registry, self.first, parent_id=self.registry.parent)
+        with resources.Admission("killed", environment=claim, timeout=0):
+            claim.attempt.prepare(10)
+            claim.token = None
+        return claim.attempt.record["id"]
+
+    def waiting(self, tried, hosts=(None,)):
+        """What a waiting run's recovery on this Mac returns and says, with the provider the registry fixture holds."""
+        said = []
+        with patch("queuekeeper.isolated_execution.provider_for", return_value=self.provider):
+            return doctor.recover_waiting(hosts, tried, tell=said.append), said
+
+    def test_waiting_run_retires_a_killed_runs_attempt_and_no_other(self):
+        identifier = self.killed()
+        for liveness in (True, None):
+            with self.subTest(liveness=liveness), patch.object(host, "supervisor_alive", return_value=liveness):
+                self.assertEqual(self.waiting(set()), (False, []))
+        with patch.object(host, "supervisor_alive", return_value=False):
+            self.assertEqual(self.waiting(set(), hosts=("elsewhere",)), (False, []))
+            self.assertNotIn("dispose", self.provider.events)
+            freed, said = self.waiting(set())
+        self.assertTrue(freed)
+        self.assertIn(f"retired VM attempt {identifier} on here", said[0])
+        ended = self.registry.attempt(identifier)
+        self.assertEqual((ended["state"], ended["result"], ended["absenceConfirmed"]), ("released", None, True))
+        self.assertEqual(self.item()["leases"], {})
+
+    def test_waiting_run_tries_once_and_leaves_an_unconfirmed_attempt_to_the_owner(self):
+        identifier, tried = self.killed(), set()
+        self.provider.quiescent = False
+        with patch.object(host, "supervisor_alive", return_value=False):
+            freed, said = self.waiting(tried)
+            self.assertFalse(freed)
+            self.assertIn("--repair`", said[0])
+            self.assertEqual(self.registry.attempt(identifier)["state"], "quarantined")
+            self.provider.quiescent = True
+            self.assertEqual(self.waiting(tried), (False, []))
+            # Another run leaves it too: whoever gave it up may still be at work on it.
+            self.assertEqual(self.waiting(set()), (False, []))
+            with self.assertRaisesRegex(ValueError, "repair it explicitly"):
+                doctor.recover_dead(self.registry, identifier)
+            self.assertTrue(doctor.repair(self.registry, self.item())[0])
+
+    def test_waiting_run_asks_the_other_mac_to_retire_that_attempt_alone(self):
+        dead = {"id": "a" * 32, "ownerState": "abandoned", "ownerPid": 7}
+        live = {"id": "b" * 32, "ownerState": "active", "ownerPid": 8}
+        there = {"environmentDoctor": [{"provider": VM[0], "profile": VM[1], "attempts": [dead, live]}]}
+        said = []
+        with patch.object(remote, "capacity_there", return_value=there), \
+                patch.object(remote, "toolkit_qk", return_value=0) as asked:
+            self.assertTrue(doctor.recover_waiting([PEER["ssh"]], set(), tell=said.append))
+        asked.assert_called_once()
+        self.assertEqual(asked.call_args.args[0], PEER["ssh"])
+        words = asked.call_args.args[1]
+        self.assertEqual(words[-3:], ["--repair", "--attempt", dead["id"]])
+        self.assertEqual(words[words.index("--parent-id") + 1], PEER["id"])
+        with patch.object(remote, "capacity_there", side_effect=remote.Unavailable("no answer")):
+            self.assertFalse(doctor.recover_waiting([PEER["ssh"]], set(), tell=said.append))
+        self.assertEqual(len(said), 1)
+
+    def test_repair_of_one_attempt_leaves_the_baseline_unchecked(self):
+        identifier = self.killed()
+        words = ["doctor", "--isolation", "--host", "here", "--profile", VM[1], "--repair", "--attempt"]
+        with patch.object(host, "supervisor_alive", return_value=False), \
+                patch("queuekeeper.isolated_execution.provider_for", return_value=self.provider), \
+                patch.object(doctor, "repair_baseline", side_effect=AssertionError("baseline")), \
+                patch.object(self.provider, "inspect", side_effect=AssertionError("baseline")), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main([*words, "c" * 32]), 1)
+            self.assertIn("no such environment attempt", output.getvalue())
+            self.assertEqual(cli.main([*words, identifier]), 0)
+        self.assertEqual(self.registry.attempt(identifier)["state"], "released")
+
     def test_repair_refuses_live_or_unknown_then_recovers_without_verdict(self):
         claim = resources.EnvironmentClaim(self.registry, self.first, parent_id=self.registry.parent)
         with resources.Admission("abandoned", environment=claim, timeout=0):
