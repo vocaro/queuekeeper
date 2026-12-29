@@ -19,7 +19,11 @@ def headline(state, now):
         detail = "Its round is starting."
         if gates:
             first = gates[0]
-            detail = f"The {first.get('lane')} lane is running on {first.get('mac') or 'a Mac not yet chosen'}."
+            guest = first.get("isolation") or {}
+            mac = first.get("mac") or guest.get("physicalHost")
+            doing = "is waiting for a VM" if not mac and guest.get("state") == "waiting" else \
+                f"is running on {mac or 'a Mac not yet chosen'}"
+            detail = f"The {first.get('lane')} lane {doing}."
         if waiting > testing: detail += f" {waiting - testing} more waiting."
         return "active", f"Testing {testing} {'entry' if testing == 1 else 'entries'}", detail
     if state.get("worker"): return "active", "Worker running", f"{waiting} waiting."

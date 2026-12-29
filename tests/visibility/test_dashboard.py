@@ -292,6 +292,13 @@ class Panels(Fixture):
                  ("danger", "Held for an agent", "for a session, not the owner: a cause")),
                 ({"worker": True, "round": {"round": "r", "entries": ["a"], "gates": gates}, "waiting": waiting, "testing": ["a"]},
                  ("active", "Testing 1 entry", "The gate lane is running on this Mac. 2 more waiting.")),
+                ({"worker": True, "round": {"round": "r", "entries": ["a"], "gates": {"batch": {
+                    "lane": "guest", "isolation": {"state": "waiting"}}}}, "waiting": waiting[:1], "testing": ["a"]},
+                 ("active", "Testing 1 entry", "The guest lane is waiting for a VM.")),
+                ({"worker": True, "round": {"round": "r", "entries": ["a"], "gates": {"batch": {
+                    "lane": "guest", "isolation": {"state": "preparing", "physicalHost": "studio"}}}},
+                  "waiting": waiting[:1], "testing": ["a"]},
+                 ("active", "Testing 1 entry", "The guest lane is running on studio.")),
                 ({"worker": True, "round": {"round": "r", "entries": ["a", "b"]}, "waiting": waiting[:2], "testing": ["a", "b"]},
                  ("active", "Testing 2 entries", "Its round is starting.")),
                 ({"worker": True, "waiting": waiting}, ("active", "Worker running", "3 waiting.")),

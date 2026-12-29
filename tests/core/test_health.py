@@ -95,6 +95,12 @@ class Verdict(unittest.TestCase):
         self.assertNotIn("gate gate", found["sentence"])
         self.assertIn("What could not be checked: no Mac's reading was made", found["sentence"])
 
+    def test_a_silent_vm_gate_names_the_mac_that_runs_the_vm(self):
+        found = assess(state({"began": NOW - 3600, "lane": "guest", "mac": None,
+                              "isolation": {"state": "preparing", "physicalHost": "studio"}}),
+                       log_changed=NOW - health.SILENT - 60)
+        self.assertIn("The guest gate on studio has written nothing", found["sentence"])
+
     def test_a_gate_whose_log_is_unchanged_while_its_run_moves_is_not_stuck(self):
         # `qk unittest` says its progress in its own folder, and the gate's log stays as it was until it ends.
         silent = NOW - health.SILENT - 60

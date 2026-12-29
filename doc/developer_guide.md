@@ -2611,7 +2611,8 @@ does not combine their disposable instances.
 
 Actual RPC-only daemon behavior across supported macOS releases, complete
 operator-supervised preparation, and the scope of the native observations need
-the approved disposable pilot in #569. Measure baseline full-disk fingerprint
+an approved disposable pilot; what earlier ones measured is in the
+[qualification record](isolation_qualification.md). Measure baseline full-disk fingerprint
 reads before and after local Tart clone creation separately from clone operation,
 boot, workload and disposal. Compare logical image size, physical disk growth
 and admission reservations. No live result is implied by synthetic fixtures.
@@ -2936,8 +2937,8 @@ interaction. These tests use no GUI or deployed service.
 
 Use `mac_desktop.test_guest_desktop`, `mac_desktop.test_tart_baseline` and
 `mac_desktop.test_tart_attempt` for the synthetic protocol and failure cases. Real
-session guards, capture and speech require separate live qualification in
-[#569](https://github.com/vocaro/queuekeeper/issues/569).
+session guards, capture and speech require separate live qualification; see the
+[qualification record](isolation_qualification.md).
 
 ### Checking reads on a farm with several Macs
 

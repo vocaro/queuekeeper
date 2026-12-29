@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The dashboard and the panes now say that an isolated lane is waiting for a VM, or name the Mac that runs it. Before, their one-line summary said "running on a Mac not yet chosen" throughout (vocaro/queuekeeper#569).
 - Queuekeeper starts the shared Android `adb` server from `/` so its working directory no longer keeps a session worktree and its build files in use after the session ends.
 
 - Under low space, `qk disk` can reclaim primary queue checkouts after one idle day. Below both the low-space trigger and 20 GiB free, it waives idle waits for regenerable items (vocaro/queuekeeper#732).

@@ -107,7 +107,8 @@ def progress(state, journal, usual, now, modified):
             found.append((WARNING, f"the round began {span(now - began)} ago and no gate has started"))
         else: found.append((OK, "the round is starting"))
     for role, gate in gates:
-        lane, mac = gate.get("lane") or "lane", gate.get("mac") or "a Mac not yet chosen"
+        lane = gate.get("lane") or "lane"
+        mac = gate.get("mac") or (gate.get("isolation") or {}).get("physicalHost") or "a Mac not yet chosen"
         # A lane named gate is the gate once: not "the gate gate".
         the = "the gate" if lane == "gate" else f"the {lane} gate"
         if gate.get("stuck"):
