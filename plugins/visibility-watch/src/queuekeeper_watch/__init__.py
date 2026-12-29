@@ -54,7 +54,8 @@ def headline(state):
 def environment_lines(record, width):
     status = {"running": "Testing", "disposing": "Verifying disposal", "released": "Disposal confirmed",
               "quarantined": "Cleanup quarantined, no verdict", "unconfirmed": "Cleanup uncertain",
-              "blocked": "Earlier cleanup uncertain", "unavailable": "No capable executor"}.get(
+              "blocked": "Earlier cleanup uncertain", "unavailable": "No capable executor",
+              "not-started": "Stopped before a VM started"}.get(
                   record["state"], record["state"].capitalize())
     parts = [f"VM {record.get('profile', '')}"]
     if record.get("physicalHost"): parts.append("on " + record["physicalHost"])

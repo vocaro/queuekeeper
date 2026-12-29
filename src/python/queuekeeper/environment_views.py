@@ -235,7 +235,8 @@ def receipt(record, lane, status):
         result["state"] = "blocked"
         if offload_host.attempt_id(record.get("blockedBy")): result["dispatch"] = record["blockedBy"]
         if offload_host.environment_label(record.get("blockedPhysicalHost")): result["physicalHost"] = record["blockedPhysicalHost"]
-    if result["outcome"] == "no-verdict" and result["state"] != "busy":
+    elif record.get("state") == "not-started": result["state"] = "not-started"
+    if result["outcome"] == "no-verdict" and result["state"] not in ("busy", "not-started"):
         result["next"] = diagnostic(request, record.get("blockedHostSelector") or record.get("hostSelector"))
     if record.get("stage") in ("collection", "setup", "delivery", "execution", "cleanup", "receipt", "test-count", "receiver", "project-vm-limit"):
         result["stage"] = record["stage"]

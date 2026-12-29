@@ -6,7 +6,7 @@ import os
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
-from queuekeeper import cli, isolation, isolation_receipts, merge_queue as mq, plugins
+from queuekeeper import cli, environment_views, isolation, isolation_receipts, merge_queue as mq, plugins
 from test_support.queue import Fixture, run
 
 VM = {"kind": "clean-vm", "profile": "cli-v1"}
@@ -348,3 +348,44 @@ class FailingGuest(Fixture):
             self.assertFalse(each.gated_before([b, c]))
         mq.remove(queue, first[0], quiet=True)
         self.assertNotIn("regated", worker.progress())
+
+
+class Withdrawn(Fixture):
+    """An entry that leaves the queue while its VM lane runs, with and without the receipt that the supervisor writes
+    before it sends any Mac work."""
+
+    def state_after(self, receipt):
+        self.enterContext(patch.object(isolation.offload_host, "admission_directory", return_value=self.base))
+        data = self.config()
+        data["lanes"]["gate"]["isolation"] = VM
+        self.publish(data)
+        self.commit("a", "a")
+        with patch.object(mq.isolated_execution, "check_queue"), patch.object(mq, "login_warning", return_value=None):
+            [identifier] = self.add("a")
+            worker = mq.Worker(mq.Queue(self.repo))
+            worker.prepare()
+            worker.protected, worker.gating = data, [identifier]
+            worker.reset(run(self.repo, "git", "rev-parse", "origin/main"))
+
+            def supervisor(command, *, cwd, cancel, **options):
+                if receipt: isolation_receipts.write(isolation_receipts.path_of(cwd, command[-2]), {
+                    "dispatch": command[-2], "requested": command[-3], "state": "pending", "stage": "delivery"})
+                mq.remove(worker.queue, identifier, quiet=True)
+                self.assertTrue(cancel.look())
+                raise mq.processes.Canceled("the entry left the queue")
+
+            with patch.object(mq, "GateWatch"), patch.object(mq.processes, "run", side_effect=supervisor):
+                status, _ = worker.gate(["gate"], "synthetic", where=("--here",))
+        self.assertEqual(status, mq.WITHDRAWN)
+        [attempt] = environment_views.history(self.state(identifier))
+        return attempt
+
+    def test_a_lane_that_still_waited_for_a_mac_started_no_vm(self):
+        attempt = self.state_after(receipt=False)
+        self.assertEqual((attempt["state"], attempt["outcome"]), ("not-started", "no-verdict"))
+        self.assertNotIn("next", attempt)
+
+    def test_a_lane_already_sent_to_a_mac_stays_uncertain(self):
+        attempt = self.state_after(receipt=True)
+        self.assertEqual(attempt["state"], "unconfirmed")
+        self.assertIn("qk doctor", attempt["next"])

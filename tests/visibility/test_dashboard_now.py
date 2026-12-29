@@ -79,6 +79,11 @@ def nested(value):
 
 
 class Sections(unittest.TestCase):
+    def test_a_vm_lane_stopped_while_it_waited_for_a_mac_asks_for_no_cleanup(self):
+        said = now.environment({"kind": "clean-vm", "profile": "reader", "state": "not-started", "outcome": "no-verdict",
+                                "dispatch": "a" * 32})
+        self.assertEqual(said, "Requested VM reader · Stopped before a VM started · dispatch aaaaaaaa · No verdict")
+
     def test_guest_links_and_completed_receipts_are_scoped_to_the_entry(self):
         from test_support.environment_views import receipt
         guest = {"kind": "clean-vm", "state": "disposing", "profile": "a" * 63, "attempt": "b" * 32,
