@@ -1,4 +1,5 @@
 {
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
   "schemaVersion": 1,
   "name": "queuekeeper",
   "integration": "direct-main",
