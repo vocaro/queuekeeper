@@ -298,8 +298,7 @@ so the sender can reattach after a dropped connection.
 
 ### Lane isolation
 
-The [operator qualification matrix](isolation_qualification.md) records synthetic coverage
-and outstanding live measurements. The [dedicated Mac pilot](isolation_operator_guide.md#qualifying-isolated-gates-on-dedicated-macs)
+The user guide says [which setups have been tested](user_guide.md#tested-isolation-setups) on real Macs. The [dedicated Mac pilot](#qualifying-isolated-gates-on-dedicated-macs)
 uses the same registration, admission, execution and recovery interfaces as the routine gate.
 
 [Requiring a clean VM](user_guide.md#requiring-a-clean-vm) describes the contract.
@@ -2611,8 +2610,8 @@ does not combine their disposable instances.
 
 Actual RPC-only daemon behavior across supported macOS releases, complete
 operator-supervised preparation, and the scope of the native observations need
-an approved disposable pilot; what earlier ones measured is in the
-[qualification record](isolation_qualification.md). Measure baseline full-disk fingerprint
+an approved disposable pilot; the user guide lists the
+[setups tested so far](user_guide.md#tested-isolation-setups). Measure baseline full-disk fingerprint
 reads before and after local Tart clone creation separately from clone operation,
 boot, workload and disposal. Compare logical image size, physical disk growth
 and admission reservations. No live result is implied by synthetic fixtures.
@@ -2677,7 +2676,7 @@ Fresh-provisioning observations have their own schema in `tart_runner`.
 ### Guest desktop runner
 
 The optional `desktop` recipe is private to the receiving Mac and covered by its recipe
-digest. See [operator qualification](isolation_operator_guide.md#qualifying-a-guest-desktop).
+digest. See [operator qualification](user_guide.md#qualifying-a-guest-desktop).
 `tart_baseline` runs the same guarded scenario as an attempt before publishing a
 `desktopProtocol` label. A GUI declaration alone does not qualify. The sender filters
 offers before packaging. The receiver checks the committed lane, registration revision,
@@ -2725,7 +2724,7 @@ It refuses to claim quiescence after losing ownership of a live process tree.
 The parent still owns clone disposal. `tart_desktop_service` builds and pins the
 offline payload and installer, using the same native artifact as the scoped
 CLI probe. The attended installation/removal tool is intentionally separate
-from routine gated execution. See the [operator guide](isolation_operator_guide.md#prepare-the-protected-desktop-service) for approved
+from routine gated execution. See the [user guide](user_guide.md#prepare-the-protected-desktop-service) for approved
 installation and recovery. This service uses no host foreground hook.
 
 The native helper's authorized UI path independently queries the frontmost
@@ -2926,7 +2925,7 @@ reservation still refuses before launching the fixture. A narrower claim about
 an isolated synthetic book or a first broker-controlled panel interaction would
 need a separately approved profile and lane assurance, a new valid qualification
 and independent runtime observations. Neither profile is enabled by the
-checkpoint. The [operator guide's experiment](isolation_operator_guide.md#investigate-the-blocked-application-starting-conditions) is needed to find out which of those
+checkpoint. The [experiment below](#investigate-the-blocked-application-starting-conditions) is needed to find out which of those
 observations the target OS exposes safely.
 
 Use `mac_desktop.test_tart_picker`, `mac_desktop.test_desktop_native`,
@@ -2938,7 +2937,280 @@ interaction. These tests use no GUI or deployed service.
 Use `mac_desktop.test_guest_desktop`, `mac_desktop.test_tart_baseline` and
 `mac_desktop.test_tart_attempt` for the synthetic protocol and failure cases. Real
 session guards, capture and speech require separate live qualification; see the
-[qualification record](isolation_qualification.md).
+[setups tested so far](user_guide.md#tested-isolation-setups).
+
+#### Investigate the blocked application starting conditions
+
+This optional experiment needs separate approval from the Mac's owner. Do not run it on
+this Mac or on a baseline containing an existing account or user library. It
+is an investigation of evidence required by the current contract; it does not
+qualify either profile.
+
+Prepare two independent stopped candidates per scenario using the same approved
+image, offline materials and dedicated fresh standard login. For the clean arm,
+create the login inside the disposable guest with an independently witnessed,
+recorded account creation and first-login boundary, with no sign-in, migration,
+restored user files or other application use. Do not reuse a template that
+already contains that login. Keep a separate administrator, and record the
+approved artifact and account incarnation in the private experiment record.
+For the comparison arm, use equally synthetic inputs but intentionally perform
+a prior local Books import or prior picker launch, respectively, before the
+attended boot ends. For a copied-state comparison, prepare an independent
+synthetic login and deliberately copy only synthetic prior state using approved
+system mechanisms. Do not change privacy grants or probe protected Documents
+content.
+
+For each arm, stop and fingerprint the candidate, and run the normal reviewed
+`--prepare-runner` procedure. Its structured result includes
+`desktopStartingConditions` for the current protected payload. Check
+`brokerLease`, `loginContinuity` and the scenario-specific unknown facts. Both
+arms can have valid fresh-provisioning evidence and report a matching login and
+no broker lease. A changed home or account identity is refused. Replay a status
+only in synthetic tests; a new challenge is required for every real observation.
+An interrupted preparation or a changed stopped-generation digest cannot qualify.
+
+For Books, first assess whether the OS exposes the complete signed-out, empty
+library and separate sync settings independently, without opening unrelated data.
+Record the Books Account-menu indicator, System Settings iCloud Books option,
+Books General sync settings, and what the visible Library view covers. Apple
+[documents separate synchronization settings](https://support.apple.com/guide/icloud/mm3941ae3362/icloud)
+and [hidden purchases](https://support.apple.com/guide/books/ibksa4e88313/mac).
+The runner cannot certify completeness from these views today. If an independent
+supported observer becomes available, compare a new unique synthetic EPUB with
+the known prior import, and establish the visible book, actual new VoiceOver
+publication and restored state. Without that observer, an offline isolated
+synthetic book experiment could describe a specific book interaction only; it
+could not certify the original whole-library contract. Do not import under the
+current protected Books profile while its starting state remains unknown.
+
+For the picker, independently establish the first launch of a previously unused
+pinned app identity in the synthetic login and record whether the responsible
+process and panel can be observed without permissions. Apple's
+[privacy rules](https://support.apple.com/guide/security/secddd1d86a6/web) and
+[Open panel documentation](https://developer.apple.com/documentation/appkit/nsopenpanel)
+describe distinct consent and user-selected-file access. The panel can report
+its own cancel and selection completions, even when the OS consent value is
+unknown. Examine whether a supported observer can establish untouched Documents
+consent and notification suppression without granting Accessibility, and confirm
+actual panel ownership. Never use TCC database changes or a direct protected
+file-access probe. A first broker-controlled panel test alone would say only what
+happened during that interaction. It cannot qualify the original pre-consent
+scenario. Until all independent facts are available, leave the protected picker
+disabled; the existing one-shot synthetic harness can be considered for a distinct
+attended comparison only within the separately approved experiment.
+
+Record the measured and unknown facts separately, with sanitized evidence and
+confirmed clone disposal after each independent test. Bring the results back to
+#586 before proposing any alternate assurance or qualification behavior.
+
+#### Compare a guest desktop with a physical Mac
+
+This comparison is optional. It needs none of the experiment above and does not share its approval: ask the
+owner for the test Mac and a time window.
+
+Use disposable test equipment and a dedicated standard login with a synthetic home.
+First qualify a disconnected command lane. Then repeat the following checks on a
+dedicated physical test Mac and in a fresh disposable clone with the same OS build,
+app, runner and display geometry. Keep raw captures on test equipment, and put only sanitized
+results on the issue the comparison is for.
+
+1. Prove the console login is active and unlocked. Verify advancing frames at the
+   requested dimensions with the parent window hidden. For authorized runs exercise
+   Automation and Accessibility against the exact process and compare visible window
+   captures from the pinned runner. Check that an intervening notification, focus
+   change, sleep or lost lease stops input. Confirm the parent keeps its own focus.
+2. In Books check the account and library in the app. Require signed out, sync off
+   and zero items before importing the unique synthetic EPUB. Compare the visible page
+   and VoiceOver's published phrase “The silver moon rises over the quiet lake” on both
+   systems. Interrupt a repeat. Verify VoiceOver, notifications and focus return to
+   their original states, only the fixture is removed and the clone disappears.
+   Deleting a book cannot undo sync. Refuse an unknown account or library.
+3. Use a different, untouched pre-consent baseline for the instrumented picker app.
+   Check the responsible app and launch context. Cancel synthetic Documents with zero
+   imports and select only the single verified scratch EPUB in the positive case.
+   Leave Documents, Accessibility, Automation and screen recording unapproved.
+4. Keep hardware timing, physical audio output, display hardware and device checks
+   native. Never infer these capabilities from speech text or a virtual display.
+   Leave any unsupported combination disabled.
+
+#### Build the instrumented picker app
+
+The optional instrumented picker app can be built for review without installing
+or invoking it. From the toolkit checkout, create a private artifact directory and
+run:
+
+```sh
+settings="$HOME/Library/Application Support/queuekeeper"
+mkdir -m 700 "$settings/tart-picker"
+qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
+  python3 -m queuekeeper_mac_desktop.tart_picker "$settings/tart-picker/qk-picker.app"
+```
+
+The build prints the signed bundle's digest manifest. Keep the reviewed artifact
+and manifest in the operator's private settings. In the separate private picker
+baseline recipe, set `desktop.bundle` to `org.queuekeeper.guest-picker` and add
+`pickerArtifact` containing the absolute app `path` and the complete printed
+`manifest` object. The existing `--prepare-runner` plan checks this signed artifact
+and requires explicit apply for delivery into the managed, disconnected candidate
+at `/Users/qk-test/.qk-picker/qk-picker.app`. The receiver rechecks the installed
+manifest, code signature and dependencies during qualification and every attempt.
+An interrupted incomplete bundle refuses a repeat; prepare a new owned candidate.
+For the protected service, the payload also delivers a root-owned, reviewed
+copy of the qk-picker-2 app. The broker's pipe binds each interactive command
+to the attempt, lease, fixture and challenge. The app observes its actual
+panel completion and rechecks the synthetic file. A remote panel that refuses
+app-local selection gives a bounded refusal. The previous one-shot harness
+remains available for attended comparison. The native guard must independently
+establish untouched Documents consent and notification suppression before the
+broker starts the picker. These observations are currently unavailable without
+the forbidden privacy changes or grants, so the packaged native picker refuses
+reservation. Record the unsupported result in the physical comparison rather
+than installing a permissive helper.
+
+### Qualifying isolated gates on dedicated Macs
+
+The following pilot is optional. Existing native-only projects need no migration or tools.
+Select the boundary according to what the test must establish.
+
+| Environment | Starting state | Suitable for | Limits |
+| --- | --- | --- | --- |
+| Native | Operator's existing login and OS | Reviewed builds, physical hardware checks | Existing user and system state |
+| Dedicated reusable login | Separate, persistent login on the Mac | Routine reviewed work with separate preferences | Prior runs can leave state, OS and system keychain are shared |
+| `clean-vm` | Independent writable clone of an approved stopped baseline | OS and user state, disconnected guest command work | Virtual hardware, pinned guest components, disk and memory costs |
+
+Queuekeeper protects the declared top-level lane from setup through disposal. Commands
+issued independently, unrelated native lanes and host preflight run outside that boundary.
+Never put personal accounts, signing keys, production credentials or real Documents in a
+pilot. Guests have
+[no network](user_guide.md#isolated-lanes-have-no-network).
+
+**Before starting:** obtain explicit owner approval for each disposable installation, the
+permitted changes, time window and resource budget. A reachable farm Mac is not permission.
+Record macOS and CPU architecture, virtualization support, installed memory, free disk,
+applicable guest licensing limits and the limit on concurrent native work. Start with one
+secondary Mac and a single VM reservation. Set the [parent budget](user_guide.md#resource-budgets-for-isolated-lanes)
+with a measured disk margin and memory allowance. A profile consumes existing admission slots.
+
+Use a small committed synthetic project. The following is a mixed gate configuration for
+when the profile has been qualified. Initially select only `gate` and keep
+experimental lanes outside the queue until their pilot succeeds.
+
+```json queuekeeper.json
+{
+  "$comment": "Settings for Queuekeeper, a local merge queue for AI agents: https://github.com/vocaro/queuekeeper",
+  "schemaVersion": 1,
+  "name": "isolation-pilot",
+  "plugins": [],
+  "lanes": {
+    "gate": {"command": ["scripts/unit"], "timeout": 120},
+    "guest": {"command": ["scripts/check-vm"], "timeout": 120,
+              "isolation": {"kind": "clean-vm", "profile": "cli-vm-v1"}}
+  },
+  "queue": {"lanes": ["gate", "guest"]}
+}
+```
+
+The profile name is an identifier. The `cli-vm-v1` contract has no GUI grants. Use a
+distinct name for a later desktop contract.
+
+For `scripts/check-vm`, use this executable
+Python script on the approved synthetic project. Substitute a unique comparison ID for
+`pilot-001` before committing. Use `scripts/unit` for a separate native-only unittest
+that does not create any state. Do not run the marker script directly on a personal Mac.
+
+```python
+#!/usr/bin/env python3
+from pathlib import Path
+import unittest
+
+class StartingState(unittest.TestCase):
+    def test_fresh_home(self):
+        marker = Path.home() / ".qk-isolation-pilot-001"
+        self.assertFalse(marker.exists(), "state from an earlier attempt")
+        with marker.open("x") as stream:
+            stream.write("synthetic fixture\n")
+        self.assertFalse(Path("fail-pilot").exists(), "deliberate pilot failure")
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+Commit the script and set its executable bit. Commit an empty `fail-pilot` file to
+exercise the first attempt's failure after writing the marker. Remove that file in the
+next commit and rerun. Both attempts should report one test, the first failing and the
+next passing. The latter would fail if the home marker were reused. For the system-scoped
+VM fixture, arrange a separate approved guest-only write and check of a unique synthetic
+file through the pilot harness, with no escalation by Queuekeeper. Record whether the
+system fixture check was supported; the home marker alone verifies user state.
+
+1. On the secondary Mac, follow [Tart discovery](user_guide.md#setting-up-tart-on-a-vm-host). Record
+   the version of a manually installed Tart. Separately, if approved on equipment without
+   Tart, exercise the direct archive plan and apply; record download, verification and
+   activation times. Retain the external copy unchanged. Follow [baseline setup](user_guide.md#preparing-and-qualifying-a-tart-baseline)
+   using `cli-vm-v1` and a prepared stopped command-line base with `network: none`.
+   Try an earlier compatible macOS; try assisted restore setup on macOS 27 only if the
+   discovered host, guest and Tart support it. Record the actual combinations and whether
+   first-boot support was detected. Password entry remains attended.
+2. Inspect the profile, probe, and run the committed lane from the trusted launcher.
+
+   ```sh
+   qk farm list --environments --json
+   qk doctor --check-only --json
+   qk doctor --isolation --host worker --provider tart --profile cli-vm-v1 --probe --json
+   qk remote run --host worker guest
+   ```
+
+   Repeat a failed and then successful attempt. In the first, create a unique marker in
+   the guest home and a harmless system-scoped fixture in the disposable guest only,
+   where separately authorized. The next clone must see neither. Record the exact test
+   counts, distinct attempt identifiers, starting-state observations, and parent-confirmed
+   absence of each clone. Check that the original stopped template has the same fingerprint.
+   Compare the per-attempt `vmPerformance` phases, sampled disk observations,
+   and admission and delivery durations described in
+   [Running a command-line lane](user_guide.md#running-a-command-line-lane-in-a-disposable-vm). Record baseline, sampled
+   clone and post-disposal disk usage, distinguishing shared allocation from available space. Compare admission with a concurrent native lane.
+3. On an approved disposable sender, register the same VM contract with `--host here`
+   using its own stopped template, recipe and budget. Repeat qualification and use
+   `qk run --here guest`, then `qk run --offload-only guest` and `qk run guest`. Compare the
+   planner and doctor, selected parent, receipt contract and slot totals. With both profiles
+   paused the guest must exit 78 before the script starts. Restore only approved profiles.
+4. Run the native-only gate with both registrations disabled. Then enable the qualified
+   profiles and submit a mixed gate through the merge queue. During a separate disposable
+   attempt interrupt the sender, reconnect, inspect the original parent and repeat the
+   explicit doctor probe and repair of provably abandoned work. Use `qk queue doctor` and
+   `qk queue result ID --json` for the queue entry. A failed assertion with confirmed
+   cleanup is a judged failure; exit 3 is unmeasured, exit 75 is busy, and exit 78 is an
+   unavailable executor. Do not retry while a prior dispatch is unresolved. A retry or
+   bisect must allocate a new identity and preserve its own receipt. A zero workload
+   exit alone cannot establish a pass.
+5. During that VM gate compare `qk queue placement`, `qk view macs`, Farm, Now,
+   `qk dashboard now`, the Codex and Claude panes and the terminal watch view. Check
+   parent, profile, attempt, progress and charged slots. Follow the matching Farm link.
+   After confirmed disposal the live clone should disappear, the reusable registration
+   should remain, and Activity and Logs should still identify the attempt and retry.
+   Compare the disabled view with the native-only display. Record unavailable surfaces.
+6. Separately follow [guest desktop qualification](user_guide.md#qualifying-a-guest-desktop) with the
+   pinned console runner, dedicated physical reference Mac, synthetic book and distinct
+   pre-consent picker profile. Keep unsupported or untested capabilities unavailable.
+7. Pause and drain each profile, then inspect the original parent. Repair only proven
+   abandoned resources using the [doctor procedure](user_guide.md#diagnosing-environments). Repeat
+   inspection before removal. For the VM example:
+
+   ```sh
+   qk farm vm pause cli-vm-v1 --host worker
+   qk doctor --isolation --host worker --provider tart --profile cli-vm-v1 --check-only
+   qk farm vm remove cli-vm-v1 --host worker
+   ```
+
+   Repeat for the local registration. Unregistering preserves externally managed tools
+   and templates. Remove only explicitly approved QK-owned tool generations using the Tart
+   removal procedure. Verify the disposable installation's original state outside the
+   approved changes. Keep journals and evidence until reconciliation is complete.
+
+Put sanitized results on the issue the pilot is for, never in this repository. When a pilot changes which setups are
+known to work, update the user guide's [list](user_guide.md#tested-isolation-setups).
+A synthetic test pass establishes the Queuekeeper protocol, not the real platform's
+starting state, timings, privacy grants or disposal. Keep live qualification results separate.
 
 ### Checking reads on a farm with several Macs
 
@@ -5402,8 +5674,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 - **Docs check.** `python3 scripts/qk docs check` checks links, anchors and the `qk` commands a
   document tells a reader to type. See [Docs check](#docs-check), below.
 - **The setup examples and agent rules.** `tests/core/test_setup_examples.py` parses each complete
-  `queuekeeper.json` example in the [user guide](user_guide.md), the
-  [isolation operator guide](isolation_operator_guide.md) and the [README](../README.md), indented
+  `queuekeeper.json` example in the [user guide](user_guide.md), this guide and the [README](../README.md), indented
   ones too, and compares the four agent rules under [Tell your agents](user_guide.md#tell-your-agents)
   with `agent_setup.RULES`, and the text a plugin adds, tagged with its key, with what it adds. The two guides' examples use the core alone, and the README's iOS example
   uses the Apple plugin. Tag a whole configuration `json queuekeeper.json` so the test reads it and
