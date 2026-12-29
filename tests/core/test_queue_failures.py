@@ -214,16 +214,18 @@ class Attempts(unittest.TestCase):
                     "queuekeeper unittest: 3 tests (0 skipped) in 1 processes, 1 at a time, 0.1s: UNMEASURED: x\n"):
             with self.subTest(log=log[:40]): self.assertEqual(self.attempt(log), ("bisect", None))
 
-    def test_a_changed_tree_bisects_and_an_isolated_lane_regates_once_for_its_commit(self):
+    def test_a_changed_tree_bisects_and_an_isolated_lane_regates_once_for_its_entries(self):
         self.assertEqual(self.attempt(failed_log(ONE), altered="changed"), ("bisect", None))
         self.isolated = True
-        self.assertEqual([self.attempt("x\n", head=head)[0] for head in ("h1", "h1", "h2", "h2")],
-                         ["regate", "bisect", "regate", "bisect"])
+        # Each round gives the same entries another commit, and a half of them is a batch of its own.
+        self.assertEqual([self.attempt("x\n", entries, head=head)[0]
+                          for entries, head in ((2, "h1"), (2, "h2"), (3, "h3"), (1, "h4"), (1, "h5"))],
+                         ["regate", "bisect", "bisect", "regate", "bisect"])
 
     def test_a_gate_cut_short_by_fail_fast_regates_once_and_then_bisects(self):
         log = failed_log(ONE, stopped=True)
-        self.assertEqual([self.attempt(log, head="h1")[0] for _ in range(2)], ["regate", "bisect"])
-        self.assertEqual(self.attempt(failed_log(ONE), head="h2", cut=["other"])[0], "regate")
+        self.assertEqual([self.attempt(log, 2, head=head)[0] for head in ("h1", "h2")], ["regate", "bisect"])
+        self.assertEqual(self.attempt(failed_log(ONE), 1, head="h3", cut=["other"])[0], "regate")
 
     def test_reruns_stop_when_an_entry_leaves_or_the_mac_does_not_settle(self):
         self.busy = "the Mac stayed busy"

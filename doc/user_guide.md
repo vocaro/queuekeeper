@@ -1259,11 +1259,11 @@ A `qk unittest` gate run with `--fail-fast` stops once a failed test fails again
 the recently failed test classes first, so a failing batch usually reaches these steps well before
 the end of the suite ([Running tests side by side](#running-tests-side-by-side)). Its
 failed tests are rerun and blamed as any run's. If they then all pass alone, the batch does not
-land, because the rest of its suite never ran: it gates again, once for that commit, and bisects
+land, because the rest of its suite never ran: it gates again, once for those entries, and bisects
 if the gate stops that way again.
 
 A gate group with `failFast` that stopped at its first failed member is treated the same way: when
-that member's failed tests all pass alone, the batch gates again, once for that commit, and bisects
+that member's failed tests all pass alone, the batch gates again, once for those entries, and bisects
 if the group stops that way again, since its other members never finished
 ([Lane groups](#lane-groups)).
 
@@ -2534,7 +2534,8 @@ boundary. A mixed gate can select native and isolated top-level lanes independen
 supports qualified `network: none` profiles. [Guest desktop lanes](isolation_operator_guide.md#qualifying-a-guest-desktop)
 require separate operator qualification.
 
-Each queued isolated lane runs whole, including failure-focused reruns and bisection. `queue.reuseGate`
+Each queued isolated lane runs whole, including failure-focused reruns and bisection. When one fails, the batch
+gates once more in a fresh environment, and bisects if it fails again. `queue.reuseGate`
 input probes and passing receipts are disabled for that lane. Queuekeeper retains the physical Mac,
 profile revision, dispatch and attempt, test counts, and verified cleanup in `qk queue result ID --json`.
 A provider or collection failure gives no verdict (exit 3). If a dispatch may still be live, inspect

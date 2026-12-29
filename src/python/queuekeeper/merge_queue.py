@@ -5599,10 +5599,10 @@ class Worker:
         self.only_host_faults = True  # every no-verdict attempt in this retry series has host fault evidence
         self.retrying = tuple(progress.get("retrying", ())) if progress else ()  # the batch that gave no verdict
         self.local_retry_lane = progress.get("local_retry_lane") if progress else None
-        # The commits gated again once (rerun): an isolated lane's, or one whose gate was cut short and whose failed
-        # tests all passed alone. Durable across rounds, as bisect_failures is; what one look at a failed gate found
+        # The batches, as sets of entry ids, gated again once (gated_before): one whose isolated lane failed, or whose
+        # gate was cut short and whose failed tests all passed alone. Durable across rounds, as bisect_failures is; what one look at a failed gate found
         # is its failure_evidence.Evidence alone, which no attribute of the worker keeps.
-        self.regated = set()
+        self.regated = {frozenset(batch) for batch in progress.get("regated", ())} if progress else set()
         # The tests by which this bisect's measured gates failed, which a sleep-voided half repeats (slept_split).
         self.bisect_failures = set(progress.get("bisect_failures", ())) if progress else set()
         if progress:  # what the worker this one replaces had reached (progress)
@@ -5698,7 +5698,19 @@ class Worker:
         if self.retrying: progress["retrying"] = list(self.retrying)
         if self.local_retry_lane is not None: progress["local_retry_lane"] = self.local_retry_lane
         if self.suspects and self.bisect_failures: progress["bisect_failures"] = sorted(self.bisect_failures)
+        # A batch one of whose entries has settled can never be gated whole again.
+        waiting = {entry["id"] for entry in self.queue.waiting()} if self.regated else set()
+        regated = sorted(sorted(batch) for batch in self.regated if batch <= waiting)
+        if regated: progress["regated"] = regated
         return progress
+
+    def gated_before(self, applied):
+        """Whether every entry of some batch that was gated again (regated) is in applied. A round picks its commits
+        anew, so the same batch has another commit id each time and only its entries say that it is the same; and one
+        that newer entries joined meanwhile still holds what failed. A half of it is another batch, with a second
+        gate of its own."""
+        entries = {entry["id"] for entry in applied}
+        return any(batch <= entries for batch in self.regated)
 
     def look(self, host, said, here="the host"):
         """(pressure, one-minute load, where it was read) of a Mac: host, another Mac, by
@@ -8220,9 +8232,12 @@ class Worker:
         """rerun's verdict."""
         lane = self.failed_lane
         if lane and self.isolation_for(isolation.working_tree(self.checkout), [lane]):
-            found = Evidence(failure_evidence.once(head in self.regated))
-            self.regated.add(head)
-            self.say(f"{lane}: isolated failures are investigated by running the whole lane in a fresh environment")
+            found = Evidence(failure_evidence.once(self.gated_before(applied)))
+            self.regated.add(frozenset(entry["id"] for entry in applied))
+            self.say(f"{lane}: an isolated lane's failed tests are not rerun alone: "
+                     + ("gating the batch again, in a fresh environment"
+                        if found.outcome == failure_evidence.REGATE else
+                        "the batch failed again in a fresh environment"))
             return found
         if self.altered_files:
             self.say(f"{lane} changed the tree it tested, which the same tree does again: no rerun")
@@ -8314,7 +8329,7 @@ class Worker:
         # its first failed lane ended under failFast, so failures that all pass alone here cannot land the batch: it
         # gates again, once for its commit, and then bisects.
         short = cut_short(said) or bool(self.group_cut)
-        again = short and head not in self.regated
+        again = short and not self.gated_before(applied)
         # Old tests that passed alone beside a test the batch adds, or one whose body one entry changes, are flakes,
         # recorded as any; but no one entry explains every failed test, so none is blamed and the batch bisects (owner's
         # decision of 2026-11-07, which vocaro/queuekeeper#88 relaxed only beside a confirmed real failure).
@@ -8325,7 +8340,7 @@ class Worker:
             reached = sorted(paths & set(files)) if files is not None else None
             if reached is None: touching[flake["test"]] = "whose module the worker cannot find"
             elif reached: touching[flake["test"]] = f"which changes {', '.join(reached[:5])}, which it imports"
-        outcome = failure_evidence.after_passing_alone(bool(touching), short, head in self.regated)
+        outcome = failure_evidence.after_passing_alone(bool(touching), short, self.gated_before(applied))
         # Only flakes the batch lands by may wait for the round to say otherwise (hold_flakes).
         (self.hold_flakes if outcome == failure_evidence.LAND else self.keep_flakes)(flakes, applied, touching,
                          "The batch was bisected, as it also adds a failed test that passed alone, which is no flake."
@@ -8344,7 +8359,7 @@ class Worker:
             self.say(f"every failed test passed alone, but the batch reaches {'; '.join(f'{test}, {why}' for test, why in touching.items())}: bisecting")
             return Evidence(**seen)
         if short:
-            return Evidence(self.cut_short_again(lane, head), **seen)
+            return Evidence(self.cut_short_again(lane, applied), **seen)
         self.say(f"every failed test passed alone {RERUNS} times and no commit of the batch changes its module or a file "
                  f"it imports: {self.landing_said()}")
         return Evidence(failure_evidence.LAND, flakes=flakes, **seen)
@@ -8368,18 +8383,18 @@ class Worker:
         """What a gate cut short left unfinished, as rerun's verdict names it: its group's lanes, or its suite."""
         return f"its group, {', '.join(self.group_cut)}," if self.group_cut else "the suite"
 
-    def cut_short_again(self, lane, head):
-        """Gate again a batch whose gate was cut short, once for head, its commit, or else bisect it: its failed tests
+    def cut_short_again(self, lane, applied):
+        """Gate again applied, a batch whose gate was cut short, once (gated_before), or else bisect it: its failed tests
         all passed alone, but what the gate left unfinished never ran (rerun, rerun_declared). Returns the outcome,
         REGATE or BISECT."""
-        outcome = failure_evidence.once(head in self.regated)
+        outcome = failure_evidence.once(self.gated_before(applied))
         again = outcome == failure_evidence.REGATE
-        self.regated.add(head)
+        self.regated.add(frozenset(entry["id"] for entry in applied))
         stopped = (f"{lane} stopped at its first failed lane, {', '.join(self.group_failed)}, before "
                    f"{', '.join(self.group_cut)} finished" if self.group_cut else
                    f"{lane} stopped at the first that failed again alone there, before the rest of the suite ran")
         self.say(f"every failed test passed alone {RERUNS} times, but {stopped}: "
-                 + ("gating the batch again" if again else "it did so before on this commit, so bisecting"))
+                 + ("gating the batch again" if again else "it did so before with these entries, so bisecting"))
         return outcome
 
     def gate_flaky_again(self, applied, flakes, mixed, where="on this commit", then="bisect"):
@@ -8592,8 +8607,8 @@ class Worker:
                f"{lane}'s failedTests list no paths its tests depend on, so any change may reach them" if not paths else
                f"the batch changes {', '.join(reached[:5])}, which {lane}'s tests depend on")
         # A group its first failed lane ended under failFast never finished its other lanes (vocaro/queuekeeper#256).
-        again = bool(self.group_cut) and head not in self.regated
-        outcome = failure_evidence.after_passing_alone(bool(why), bool(self.group_cut), head in self.regated)
+        again = bool(self.group_cut) and not self.gated_before(applied)
+        outcome = failure_evidence.after_passing_alone(bool(why), bool(self.group_cut), self.gated_before(applied))
         (self.hold_flakes if outcome == failure_evidence.LAND else self.keep_flakes)(
                          flakes, applied, {flake["test"]: why for flake in flakes} if why else {},
                          f"The batch was bisected, as {why}." if why else
@@ -8607,7 +8622,7 @@ class Worker:
             self.say(f"every failed test passed alone, but {why}: bisecting")
             return Evidence(**seen)
         if self.group_cut:
-            return Evidence(self.cut_short_again(self.failed_lane, head), **seen)
+            return Evidence(self.cut_short_again(self.failed_lane, applied), **seen)
         self.say(f"every failed test passed alone {RERUNS} times and no commit of the batch changes a path {lane}'s tests "
                  f"depend on: {self.landing_said()}")
         return Evidence(failure_evidence.LAND, flakes=flakes, **seen)
@@ -11612,7 +11627,7 @@ class Beside(Worker):
         self.protected = worker.protected
         self.required_isolation = dict(worker.required_isolation)
         self.unlocked = worker.unlocked  # the worker's own, which a lock either half meets adds to (screen_locked)
-        self.regated = worker.regated  # the worker's own, so that each commit gates again at most once (rerun)
+        self.regated = worker.regated  # the worker's own, so that each batch gates again at most once (gated_before)
         self.unreachable = []  # the newer entries that apply to origin/main only after the older half (left_out)
         self.kept_for = []  # the entries whose resolutions it recorded (noted)
         self.newer, self.tip = [], None  # the newer half on top of origin/main, and its commit (Worker.beside)

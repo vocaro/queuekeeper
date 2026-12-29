@@ -2,6 +2,7 @@
 import contextlib
 from io import StringIO
 import json
+import os
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
@@ -267,3 +268,83 @@ class Landing(Fixture):
             self.assertEqual(status, 0)
             self.assertEqual([call.args[0] for call in quick.call_args_list], ['check'])
             self.assertEqual(execute.call_args.args[0], 'gate')
+
+
+class FailingGuest(Fixture):
+    """Whole rounds whose one lane needs a VM, which a stand-in for the supervisor runs: it fails on a commit that
+    holds the file bad. Git's clock moves on between gates, as it does over the minutes a real VM takes, so each round
+    gives the same commits new ids."""
+    MOST = 12  # gates, by when a queue that never settles is stopped
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(mq, "login_warning", return_value=None))
+        self.enterContext(patch.object(isolation.offload_host, "admission_directory", return_value=self.base))
+        self.enterContext(patch.object(mq.isolated_execution, "check_queue"))
+        self.enterContext(patch.dict(os.environ, {"GIT_COMMITTER_DATE": "1790000000 +0000"}))
+        data = self.config()
+        data["lanes"]["gate"]["isolation"] = VM
+        self.publish(data)
+        self.heads, self.batches, self.flakes = [], [], 0
+        real = mq.processes.run
+
+        def supervisor(command, *, cwd, log_path=None, **options):
+            if not any("isolated_execution" in str(word) for word in command):
+                return real(command, cwd=cwd, log_path=log_path, **options)
+            if len(self.heads) == self.MOST: raise AssertionError(f"still gating after {self.MOST} gates")
+            name, request, dispatch, placement = command[-4:]
+            head = run(cwd, "git", "rev-parse", "HEAD")
+            self.heads.append(head)
+            self.batches.append(json.loads(placement)["entries"])
+            os.environ["GIT_COMMITTER_DATE"] = f"{1790000000 + 60 * len(self.heads)} +0000"
+            status = int("bad" in run(cwd, "git", "ls-files").split() or len(self.heads) <= self.flakes)
+            log_path.write_text("synthetic isolated command output")
+            isolation_receipts.write(isolation_receipts.path_of(cwd, dispatch), {
+                "version": 1, "dispatch": dispatch, "attempt": dispatch, "parentId": "synthetic-parent",
+                "provider": "tart", "profile": "cli-v1", "profileRevision": 1, "requested": request, "actual": request,
+                "state": "released", "cleanup": "confirmed", "physicalHost": "synthetic",
+                "outcome": "failed" if status else "passed", "exitStatus": status,
+                "workload": {"lane": name, "project": head, "toolkit": "a" * 40}})
+            return status
+        self.enterContext(patch.object(mq.processes, "run", side_effect=supervisor))
+
+    def worked(self):
+        with contextlib.redirect_stdout(StringIO()) as said: self.assertEqual(self.work(), 0)
+        return said.getvalue()
+
+    def test_a_failing_guest_lane_is_gated_once_more_and_then_bisected_to_its_entry(self):
+        for name in ("a", "bad", "c"): self.commit(name, name)
+        ids = self.add("a", "bad", "c")
+        log = self.worked()
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "failed", "landed"], log)
+        self.assertEqual(self.batches[:2], [ids, ids])
+        self.assertNotEqual(self.heads[0], self.heads[1])
+        self.assertNotEqual(self.batches[2], ids, log)
+        self.assertLessEqual({"a", "c"}, self.main_files())
+        self.assertNotIn("bad", self.main_files())
+
+    def test_a_guest_lane_that_fails_once_lands_its_batch_after_one_more_gate(self):
+        self.flakes = 1
+        self.commit("a", "a"); self.commit("b", "b")
+        ids = self.add("a", "b")
+        log = self.worked()
+        self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"], log)
+        self.assertEqual(self.batches, [ids, ids])
+
+    def test_entries_that_join_a_failed_batch_and_a_new_worker_do_not_gate_it_whole_for_ever(self):
+        for name in ("a", "b", "c"): self.commit(name, name)
+        first = self.add("a", "b")
+        queue = mq.Queue(self.repo)
+        worker = mq.Worker(queue)
+        a, b = (queue.read(identifier) for identifier in first)
+        self.assertFalse(worker.gated_before([a, b]))
+        worker.regated.add(frozenset(first))
+        [c] = [queue.read(identifier) for identifier in self.add("c")]
+        next_worker = mq.Worker(queue, progress=json.loads(json.dumps(worker.progress())))
+        for each in (worker, next_worker):
+            self.assertTrue(each.gated_before([a, b]))
+            self.assertTrue(each.gated_before([a, b, c]))
+            self.assertFalse(each.gated_before([a]))
+            self.assertFalse(each.gated_before([b, c]))
+        mq.remove(queue, first[0], quiet=True)
+        self.assertNotIn("regated", worker.progress())
