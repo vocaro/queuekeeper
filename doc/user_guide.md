@@ -3506,8 +3506,9 @@ process listings may have contributed to the slowdown. The 93 s and 98.4 s measu
 whole runs. The test switched to a stretched subprocess timeout.
 See [#92](https://github.com/vocaro/queuekeeper/issues/92) for the measurements.
 
-`qk doctor` flags fixed waits in tracked Python tests and their fixture source, including a
-literal `timeout` default of 20 seconds or more passed directly to a recognized wait.
+`qk doctor` flags fixed waits in Python tests and their fixture source, in every file that Git
+tracks or would add (a new file it does not ignore), including a literal `timeout` default of
+20 seconds or more passed directly to a recognized wait.
 Its advice names both `waiting.stretched` and the standard-library factor above.
 Use `# wall-clock: REASON` on a bound that measures the behavior under test or specifies a
 cleanup grace period.
@@ -3519,7 +3520,7 @@ named on-demand lane whose runbook or issue says when to run it. Give any test w
 a lane or remove it. Label a retained qualification or measurement as a record and leave it
 out of the project's test coverage.
 
-`qk doctor` reports `testLanes`: whether every Python test module in the tracked source, and with
+`qk doctor` reports `testLanes`: whether every Python test module that Git tracks or would add, and with
 the Apple plugin every XCTest class and Swift Testing suite, is selected by some lane. It reads
 `qk unittest` and `python3 -m unittest discover` commands and their filters, and the Apple plugin
 reads `swift test`, `qk apple xctest`, `xcodebuild test` and `qk apple simulator-tests`. Without that plugin,

@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - The isolation operator guide is part of the [user guide](doc/user_guide.md#setting-up-tart-on-a-vm-host) again, which also lists the [isolation setups tested on real Macs](doc/user_guide.md#tested-isolation-setups). The optional pilots and experiments are in the developer guide. `doc/isolation_operator_guide.md` and `doc/isolation_qualification.md` are gone.
+- `qk doctor`'s fixed-wait warning and `testLanes`, the citation check of `qk docs check`, and the placement of a `qk unittest` run by hand now read new files that are not in Git yet, except ignored ones. Before, they passed over them without saying so (vocaro/queuekeeper#737).
 
 ## 3.0.0 - 2026-12-29
 

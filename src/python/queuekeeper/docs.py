@@ -378,8 +378,12 @@ def check(root, paths=None, citations=False, commands=(), groups={}):
                         break
                     probe = probe / part
     if not citations: return failures
-    reading = files if paths is not None else [root / name for name in sorted(tracked_names)]
-    return failures + cited(root, reading)
+    if paths is not None: return failures + cited(root, files)
+    # A file just written is read before its first `git add` too (vocaro/queuekeeper#737).
+    new = subprocess.run(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"],
+                         capture_output=True, timeout=30)
+    names = tracked_names | {os.fsdecode(p) for p in new.stdout.split(b"\0") if p}
+    return failures + cited(root, [root / name for name in sorted(names)])
 
 
 def citing(root, path):
