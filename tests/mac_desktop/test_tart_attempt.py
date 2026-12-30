@@ -687,6 +687,48 @@ class Clones(AdmissionMac):
         recovered = environment_attempts.recover(self.registry, record['id'], timeout=12)
         self.assertEqual(recovered['state'], 'released')
 
+    def test_a_start_reads_the_original_once_and_again_only_if_its_files_changed(self):
+        """vocaro/queuekeeper#736."""
+        disk, run, digest = self.template / 'disk.img', self.backend.base.cli, tart_baseline.tart.digest
+        reads = []
+
+        def counted(path, **options):
+            if path == disk: reads.append(path)
+            return digest(path, **options)
+
+        def around_clone(before=None, after=None):
+            def cli(install, *words, **options):
+                if words[0] == 'clone' and before: before()
+                result = run(install, *words, **options)
+                if words[0] == 'clone' and after: after()
+                return result
+            return patch.object(self.backend.base, 'cli', side_effect=cli)
+
+        def rewrite(text):
+            def write():
+                times = disk.stat()
+                disk.write_text(text)
+                os.utime(disk, ns=(times.st_atime_ns, times.st_mtime_ns))
+            return write
+
+        with patch.object(tart_baseline.tart, 'digest', side_effect=counted):
+            self.assertEqual(self.attempt('ok')['result'], {'exitCode': 0})
+            self.assertEqual(len(reads), 1)
+            # Written with the same bytes and its old modification time, it is read again and still the original.
+            with around_clone(after=rewrite('baseline disk.img')):
+                self.assertEqual(self.attempt('ok')['result'], {'exitCode': 0})
+            self.assertEqual(len(reads), 3)
+            for moment in ('before', 'after'):
+                with self.subTest(moment), around_clone(**{moment: rewrite('baseline disk.imG')}):
+                    claim = self.claim(self.registration)
+                    with resources.Admission('vm fixture', environment=claim, timeout=10):
+                        with self.assertRaisesRegex(ValueError, 'baseline changed during cloning'):
+                            claim.attempt.prepare(12, workload=self.workload.identity())
+                        rewrite('baseline disk.img')()
+                        claim.attempt.record = environment_attempts.recover(
+                            self.registry, claim.attempt.record['id'], timeout=12)
+                        claim.confirm_end()
+
     def test_altered_baseline_never_clones(self):
         (self.template / 'disk.img').write_text('changed')
         with self.assertRaises(ValueError), resources.Admission('vm fixture', environment=self.claim(self.registration), timeout=10):

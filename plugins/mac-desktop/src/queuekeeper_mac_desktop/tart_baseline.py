@@ -23,6 +23,8 @@ from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tar
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
+# What a suspended VM or one with a second disk layer has beside them.
+SAVED_STATE = ("state.vzvmsave", "overlay.asif")
 # How long an attended runner stage waits for the operator to sign in to the guest, in seconds.
 PICKER_QUESTION_WAIT = 10  # for macOS to record that it asked
 DESKTOP_LOGIN_WAIT = 900
@@ -205,11 +207,22 @@ def vm_files(path, *, deadline=None):
                 after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise ValueError("baseline changed during inspection")
         facts.append([name, before.st_dev, before.st_ino, before.st_size, digest])
-    if any((path / name).exists() for name in ("state.vzvmsave", "overlay.asif")):
+    if any((path / name).exists() for name in SAVED_STATE):
         raise ValueError("baseline must be stopped and use a standalone disk")
     if len({fact[1] for fact in facts} | {path.stat().st_dev}) != 1:
         raise ValueError("baseline files must share one volume")
     return facts
+
+
+def file_stamps(path):
+    """What a write to a VM's files cannot leave as it was: each one's device, inode, size and times of change, by which
+    vm_files tells that a file held still while it read it. None for a VM that vm_files would refuse unread. The
+    directory's own times are left out, since Tart sets them whenever it opens the VM."""
+    if path.is_symlink() or any((path / name).exists() for name in SAVED_STATE): return None
+    try: found = [(path / name).lstat() for name in FILES]
+    except OSError: return None
+    if not all(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 for info in found): return None
+    return [(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) for info in found]
 
 
 def fingerprint(facts, disk):
@@ -299,6 +312,8 @@ class Baselines:
         self.vms = self.storage / "vms"
         if self.vms.is_symlink(): raise ValueError("Tart VM storage must not be a symlink")
         self.volumes = {}
+        # Each VM whose files this process read in full: their stamps then (file_stamps) and what vm_files found.
+        self.read = {}
 
     def volume(self, path):
         """The UUID of the APFS volume holding `path`, or None when it cannot be established. A device number
@@ -350,10 +365,21 @@ class Baselines:
             raise ValueError("source must be a stopped macOS VM")
         return value
 
-    def inspect(self, installation, name, *, timeout=300):
+    def inspect(self, installation, name, *, timeout=300, reuse=False):
+        """The stopped VM's identity, from its files read in full, which takes over half a minute for a macOS VM. With
+        reuse, files this process already read, and whose stamps are the same since, are not read again."""
         deadline = time.monotonic() + timeout
         self.info(installation, name, timeout=min(60, timeout))
-        identity = self.identify(name, vm_files(self.vm(name), deadline=deadline))
+        path = self.vm(name)
+        stamps = file_stamps(path)
+        kept = self.read.get(name) if reuse else None
+        if stamps is not None and kept is not None and kept[0] == stamps:
+            facts = kept[1]
+        else:
+            self.read.pop(name, None)
+            facts = vm_files(path, deadline=deadline)
+            if stamps is not None and file_stamps(path) == stamps: self.read[name] = stamps, facts
+        identity = self.identify(name, facts)
         remaining = deadline - time.monotonic()
         if remaining <= 0: raise TimeoutError("Tart baseline inspection timed out")
         self.info(installation, name, timeout=min(60, remaining))
