@@ -678,110 +678,149 @@ For other agents, add the rule to the instructions they read yourself, adapting 
 A project that lands through the merge queue gets:
 
 ```markdown direct-main
-Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
-background command from your own session's folder, even when the branch is checked out in
-another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
-with a reason, and 75 means the queue is held or the wait reached its limit. Your branch is in the queue
-only once the output says `queued ID` or `ID already holds`: it then stays queued if the wait ends at 75 or
-is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again, which
-follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
-waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
-never report the branch as queued. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
-A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each
-lane that then runs fewer tests, or the queue sends the branch back; a gate that runs those lanes needs none of its own.
-When a landing comes back with a conflict, settle it by rebasing your own commits onto
-`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
-bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
-status already hold the result, and a permission rule that allows `qk land` matches only the bare
-command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
+## Using Queuekeeper
+
+**Landing**
+
+- Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a background command and follow it
+  to its result. Run it from your own session's folder, even when the branch is checked out in another worktree such as
+  a subagent's.
+- Unlike other long runs, run `qk land --wait BRANCH` bare, with no `cd`, redirect or wrapper around it. The background
+  command's output file and exit status already hold the result, and a permission rule that allows `qk land` matches
+  only the bare command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
+- Exit 0 means landed, 1 means it came back with a reason, and 75 means the queue is held or the wait reached its limit.
+- Your branch is in the queue only once the output says `queued ID` or `ID already holds`. It then stays queued if the
+  wait ends at 75 or is interrupted: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
+  which follows the entry already queued.
+- While the output says that your commit `is not queued`, as it does while it waits for conflicting entries ahead,
+  nothing lands it. If the wait ends there, run the same command again, and never report the branch as queued.
+- When a landing comes back with a conflict, settle it by rebasing your own commits onto `origin/main`, not by merging
+  main into the branch.
+- A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each lane that
+  then runs fewer tests, or the queue sends the branch back. A gate that runs those lanes needs none of its own.
+
+**Tests and builds**
+
+- Run tests and builds with `qk run LANE` or `qk admit -- COMMAND`, never bare, so that they wait their turn on the
+  shared Macs. Run unittest suites with `qk unittest`, never `python3 -m unittest`.
+- Add `--here` only when this session uses the products on this Mac afterwards or the command works on large local
+  files, since it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+  https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says.
+- Send a long run's output to a file, never through `tail` or `head`, and trim when reading it. `qk progress` says how
+  far a run has got.
+- Never poll for a run in a `sleep` loop: a background command reports when it ends.
+- Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on this
+  Mac then ends unmeasured (exit 3). Commit first, or hold the commit until the run reports.
 ```
 
 A project with `"integration": "pull-request"` gets:
 
 ```markdown pull-request
-Never push to main or merge a pull request. Commit on your own branch, push it and open a
-pull request; a person reviews and merges it. Then run `qk pr check` as a background command,
-which tests the pull request on the shared Macs and posts the result on it, and follow it to its
-result: exit 0 means every lane passed, 1 that one failed, and 75 that one gave no verdict and
-needs another check. Check again after each push. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+## Using Queuekeeper
+
+**Pull requests**
+
+- Never push to main or merge a pull request. Commit on your own branch, push it and open a pull request; a person
+  reviews and merges it.
+- Then run `qk pr check` as a background command, which tests the pull request on the shared Macs and posts the result
+  on it, and follow it to its result. Exit 0 means every lane passed, 1 that one failed, and 75 that one gave no
+  verdict and needs another check.
+- Check again after each push.
+
+**Tests and builds**
+
+- Run tests and builds with `qk run LANE` or `qk admit -- COMMAND`, never bare, so that they wait their turn on the
+  shared Macs. Run unittest suites with `qk unittest`, never `python3 -m unittest`.
+- Add `--here` only when this session uses the products on this Mac afterwards or the command works on large local
+  files, since it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+  https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says.
+- Send a long run's output to a file, never through `tail` or `head`, and trim when reading it. `qk progress` says how
+  far a run has got.
+- Never poll for a run in a `sleep` loop: a background command reports when it ends.
+- Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on this
+  Mac then ends unmeasured (exit 3). Commit first, or hold the commit until the run reports.
 ```
 
 A project with `"integration": "pull-request-queue"` and `local` validation, the default, gets:
 
 ```markdown pull-request-queue
-Never push to main or merge a pull request. Commit on your own branch, push it and open a
-pull request; a person reviews it and labels it for the merge queue, which tests it with the
-pull requests ahead of it and merges it. The label approves only what was pushed before it, so say
-when you push again: a person must review that, take the label off and add it again. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+## Using Queuekeeper
+
+**Pull requests**
+
+- Never push to main or merge a pull request. Commit on your own branch, push it and open a pull request.
+- A person reviews it and labels it for the merge queue, which tests it with the pull requests ahead of it and merges
+  it.
+- The label approves only what was pushed before it, so say when you push again: a person must review that, take the
+  label off and add it again.
+
+**Tests and builds**
+
+- Run tests and builds with `qk run LANE` or `qk admit -- COMMAND`, never bare, so that they wait their turn on the
+  shared Macs. Run unittest suites with `qk unittest`, never `python3 -m unittest`.
+- Add `--here` only when this session uses the products on this Mac afterwards or the command works on large local
+  files, since it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+  https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says.
+- Send a long run's output to a file, never through `tail` or `head`, and trim when reading it. `qk progress` says how
+  far a run has got.
+- Never poll for a run in a `sleep` loop: a background command reports when it ends.
+- Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on this
+  Mac then ends unmeasured (exit 3). Commit first, or hold the commit until the run reports.
 ```
 
 With `hosted` or `combined` [validation](#validation-modes), it gets:
 
 ```markdown hosted-pull-request-queue
-Never push to main or merge a pull request. Commit on your own branch, push it and open a
-pull request and add the project's queue label. Queuekeeper waits for the configured checks
-and validates the combined candidate before merging it automatically. The label covers only what was
-pushed before it: after pushing again, take it off and add it again. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+## Using Queuekeeper
+
+**Pull requests**
+
+- Never push to main or merge a pull request. Commit on your own branch, push it, open a pull request and add the
+  project's queue label.
+- Queuekeeper waits for the configured checks and validates the combined candidate before merging it automatically.
+- The label covers only what was pushed before it: after pushing again, take it off and add it again.
+
+**Tests and builds**
+
+- Run tests and builds with `qk run LANE` or `qk admit -- COMMAND`, never bare, so that they wait their turn on the
+  shared Macs. Run unittest suites with `qk unittest`, never `python3 -m unittest`.
+- Add `--here` only when this session uses the products on this Mac afterwards or the command works on large local
+  files, since it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+  https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says.
+- Send a long run's output to a file, never through `tail` or `head`, and trim when reading it. `qk progress` says how
+  far a run has got.
+- Never poll for a run in a `sleep` loop: a background command reports when it ends.
+- Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on this
+  Mac then ends unmeasured (exit 3). Commit first, or hold the commit until the run reports.
 ```
 
-A project that sets [`simulatorPool`](#the-simulator-pool) gets this at the end of its rule, whichever that is:
+A project that sets [`simulatorPool`](#the-simulator-pool) gets this group at the end of its rule, whichever that is:
 
 ```markdown simulatorPool
-Take every simulator from this project's pool, also for a quick check by hand:
-`qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
-`qk apple simulator-pool release UDID` gives it back when you are done; `qk apple simulator-tests` takes its
-own. Never create or clone a simulator yourself, and never use one of another project, another session or
-Xcode's defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP
-server included, before it attaches to a device or picks one itself; never a name or `booted`.
+**Simulators**
+
+- Take every simulator from this project's pool, also for a quick check by hand:
+  `qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+  `qk apple simulator-pool release UDID` gives it back when you are done. `qk apple simulator-tests` takes its own.
+- Never create or clone a simulator yourself, and never use one of another project, another session or Xcode's defaults.
+- Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server included, before it
+  attaches to a device or picks one itself; never a name or `booted`.
 ```
 
 A project that sets [`emulatorPool`](../plugins/android/src/queuekeeper_android/README.md#emulator-pool) gets this there,
 before the simulators' part if it sets both:
 
 ```markdown emulatorPool
-Take every emulator from this project's pool, also for a quick check by hand:
-`qk admit --here -- qk android emulator-pool take --purpose "WHY"` prints its AVD and adb serial as JSON
-(`--help` has the options for its device and image), and
-`qk android emulator-pool release --serial SERIAL --outcome "RESULT"` stops it and gives it back when you are
-done; `qk android emulator-tests` and `qk android cargo` take their own. Never create an AVD or start an emulator
-yourself, and never use one of another project or another session. Name that serial in every `adb` command, as
-`adb -s SERIAL`, and give it to every other tool that drives an emulator; never rely on the only one running.
+**Emulators**
+
+- Take every emulator from this project's pool, also for a quick check by hand:
+  `qk admit --here -- qk android emulator-pool take --purpose "WHY"` prints its AVD and adb serial as JSON (`--help` has
+  the options for its device and image), and
+  `qk android emulator-pool release --serial SERIAL --outcome "RESULT"` stops it and gives it back when you are done.
+  `qk android emulator-tests` and `qk android cargo` take their own.
+- Never create an AVD or start an emulator yourself, and never use one of another project or another session.
+- Name that serial in every `adb` command, as `adb -s SERIAL`, and give it to every other tool that drives an emulator;
+  never rely on the only one running.
 ```
 
 [For agents](#for-agents) has the exit codes and output they can rely on.
