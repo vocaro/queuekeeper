@@ -3901,9 +3901,9 @@ later doesn't start first ([#736](https://github.com/vocaro/queuekeeper/issues/7
 The holder's file is sent with each place, so the VM's Mac may run an older Queuekeeper.
 
 The run itself needs the sender's exact revision there. A command keeps the landed copy it started from,
-while the shared checkouts follow `origin/main`, so after a wait the two can differ. The receiver then
-hands the request to its own copy of the sender's commit (`isolated_transport.landed_copy`), but only if
-its `origin/main` holds that commit. It refuses any other, and fetches nothing
+while each Mac's shared checkout follows `origin/main` in its own time, so either can be ahead. The receiver
+then hands the request to its own copy of the sender's commit (`isolated_transport.landed_copy`), but only if
+its `origin/main` holds that commit, after one fetch if need be. It refuses any other
 ([#752](https://github.com/vocaro/queuekeeper/issues/752)).
 
 ### Nested admission

@@ -655,6 +655,24 @@ def main(base):
         for commit, reason in ((never, 'knows no landed commit'), ('0' * 40, 'knows no landed commit'),
                                ('--all', 'names no commit'), ('origin/main', 'names no commit')):
             with self.subTest(commit): self.assertRegex(str(isolated_transport.landed_copy(commit)), f'None, .*{reason}')
+        self.assertIn('its origin could not be read', isolated_transport.landed_copy(never)[1])
+        # A commit that landed since this Mac last looked is fetched. One that its origin holds elsewhere is not run.
+        origin = self.base / 'origin'
+        self.git(self.base, 'clone', '-q', '--no-local', str(kit), str(origin))
+        self.git(origin, 'checkout', '-q', '-B', 'main')
+        (origin / 'word').write_text('newer')
+        self.commit(origin)
+        newer = self.git(origin, 'rev-parse', 'HEAD')
+        self.git(origin, 'checkout', '-q', '-b', 'proposed')
+        (origin / 'word').write_text('proposed')
+        self.commit(origin)
+        self.git(kit, 'remote', 'add', 'origin', str(origin))
+        copy_of_newer, why = isolated_transport.landed_copy(newer)
+        self.assertIsNone(why)
+        self.assertEqual((copy_of_newer / 'word').read_text(), 'newer')
+        self.assertEqual((kit / 'word').read_text(), 'later', 'the fetch moved the shared checkout')
+        self.assertRegex(isolated_transport.landed_copy(self.git(origin, 'rev-parse', 'proposed'))[1],
+                         '^this Mac knows no landed commit [0-9a-f]{12}$')
         # A copy never hands over to another, so a run cannot go round.
         with patch.object(execution.config, 'TOOLKIT_ROOT', copy):
             self.assertIsNone(isolated_transport.landed_copy(landed)[0])
