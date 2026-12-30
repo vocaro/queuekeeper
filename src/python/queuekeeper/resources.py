@@ -1601,7 +1601,8 @@ class Admission:
         self.queued_as = place.identity if place is not None else self.identity
         # A receiver passes the sender's place. Keep its identity for observation too, even
         # when this Mac has enough slots to admit the same gate as a wide lane.
-        self.kin = os.environ.get(PLACE) or None
+        # A VM lane's receiver starts no command of its own to carry it, so it has the place from its caller's block.
+        self.kin = os.environ.get(PLACE) or (request_place() if environment is not None else None)
         self.gate_id = (self.kin or self.queued_as) if self.whole_host or self.wide else None
         # The id `qk admissions withdraw` names: its place's, the first wait's, kept across the place's waits and the
         # offers between them, or its own.

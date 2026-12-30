@@ -8,8 +8,9 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 
-from . import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, remote
+from . import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, remote, resources
 
 VERSION = 1
 REASON_LIMIT = 500
@@ -29,7 +30,9 @@ def send(root, mac, registration, workload, dispatch, *, if_free=False):
     name = remote.checkout_name(root)
     if not host.environment_label(name): raise isolation.Unavailable('unmapped remote project directory')
     request = {'version': VERSION, 'parentId': mac['id'], 'registration': registration,
-               'project': name, 'workload': wire.encode(workload), 'dispatch': dispatch, 'ifFree': if_free}
+               'project': name, 'workload': wire.encode(workload), 'dispatch': dispatch, 'ifFree': if_free,
+               # The run's arrival, as an age since the Macs' clocks may differ, and the place it holds there.
+               'requestAge': max(0.0, time.time() - resources.request_started()), 'place': resources.request_place()}
     script = ('base="${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}"; '
               'case "$base" in /*) ;; *) exit 78 ;; esac; '
               'exec python3 -I -c ' + shlex.quote(RECEIVER) + ' "$base/queuekeeper" "$base"')
@@ -91,7 +94,12 @@ def main(base):
             raise isolation.Unavailable('its shared Queuekeeper checkout is at another revision than the one that sent the run, or has '
                                         'uncommitted changes')
         mac = {'id': parent, 'name': 'here', 'ssh': None}
-        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+        age, place = request.get('requestAge', 0), request.get('place')
+        if (type(age) not in (int, float) or not 0 <= age < float('inf')
+                or place is not None and not host.attempt_id(place)):
+            raise isolation.Unavailable('the remote isolated request has no valid arrival or place')
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors), \
+                resources.request_order(time.time() - age, place):
             attempt, evidence = execution.receive(root, mac, request['registration'], workload,
                                                   dispatch, if_free=request['ifFree'])
         answer.update(attempt=attempt, evidence=evidence, stdout=output.getvalue(), stderr=errors.getvalue())

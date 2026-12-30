@@ -7,6 +7,7 @@ from pathlib import Path
 import pickle
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 import host_isolation
@@ -497,6 +498,120 @@ def register():
         results = {item['id']: item['result'] for item in self.registry.read()['attempts'].values()}
         self.assertIsNone(results.pop(dead['id']))
         self.assertEqual(list(results.values()), [{'exitCode': 0}])
+
+    def queued(self):
+        """The queued requests of this test's own Mac."""
+        try: return json.loads((self.here / resources.QUEUE).read_text())["waiters"]
+        except FileNotFoundError: return []
+
+    def await_queue(self, condition):
+        deadline = time.monotonic() + host_isolation.stretched(30)
+        while not condition(self.queued()):
+            self.assertLess(time.monotonic(), deadline, self.queued())
+            time.sleep(0.02)
+
+    def waiting_run(self, surveys, *words):
+        """(exit status, what it said) of a run whose surveys, one after another, are those given."""
+        found = iter(surveys)
+        def survey(*_arguments, **_options):
+            made = next(found)
+            return made() if callable(made) else made
+        wait = remote.wait_isolated
+        with self.real_processes(), patch.object(remote, 'isolated_placement', side_effect=survey), \
+                patch.object(remote, 'wait_isolated', side_effect=lambda *a, **k: wait(*a, **{**k, 'poll': 0.01})), \
+                patch.object(remote.farm, 'read', return_value=[]), \
+                patch.object(remote.farm, 'environment_parent', return_value=self.mac), \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as said, \
+                host_isolation.unrecorded():
+            return cli.main(['--project', str(self.root), 'run', '--here', *words, 'install']), said.getvalue()
+
+    def test_a_waiting_run_holds_its_place_before_later_whole_mac_work_until_it_is_admitted(self):
+        """vocaro/queuekeeper#736."""
+        busy = remote.EnvironmentPlacement([], [None], ['a whole-host lane runs'], places={None: {'width': 2}})
+        later = []
+
+        def held():
+            self.await_queue(lambda waiters: len(waiters) == 1)
+            [place] = self.queued()
+            self.assertEqual((place['wholeHost'], place['width'], place['heldFor']), (True, 2, host.mac_name()))
+            # Later work that needs the whole Mac waits behind it, and one-slot work still starts beside it.
+            # This runs inside the waiting run, so they state an arrival of their own.
+            with resources.request_order(time.time(), None):
+                with self.assertRaisesRegex(TimeoutError, 'behind a whole-host lane queued ahead of it: install'):
+                    with resources.Admission('later gate', whole_host=True, timeout=0): self.fail('admitted')
+                with resources.Admission('small', timeout=0): later.append('beside')
+            return busy
+
+        def ready():
+            later.append(self.queued()[0]['identity'])
+            return self.place(self.mac)
+
+        created = self.backend.create
+        def create(attempt, **options):
+            later.append([waiter['identity'] for waiter in self.queued()])
+            return created(attempt, **options)
+        with patch.object(self.backend, 'create', side_effect=create):
+            status, said = self.waiting_run([busy, busy, held, ready])
+        self.assertEqual(status, 0, said)
+        self.assertIn("install holds a place in this Mac's queue while it waits", said)
+        self.assertEqual(later[0], 'beside')
+        self.assertRegex(later[1], '^[0-9a-f]{32}$')
+        self.assertEqual(later[2], [], 'the place outlived the admission it was held for')
+        self.assertEqual(self.queued(), [])
+
+    def test_a_waiting_run_gives_up_its_place_when_the_vm_is_full_and_however_it_ends(self):
+        busy = remote.EnvironmentPlacement([], [None], ['a whole-host lane runs'], places={None: {'ordinary': True}})
+        full = remote.EnvironmentPlacement([], [None], ["the physical Mac's VM limit is full"])
+        def held():
+            self.await_queue(lambda waiters: [waiter.get('ordinary') for waiter in waiters] == [True])
+            return full
+        def given_up():
+            self.await_queue(lambda waiters: not waiters)
+            return busy
+        def failed():
+            self.await_queue(bool)
+            raise OSError('the farm file cannot be read')
+        status, said = self.waiting_run([busy, busy, held, given_up, busy, failed])
+        self.assertEqual(status, 78, said)
+        self.assertIn('the farm file cannot be read', said)
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.backend.events, [])
+
+    def test_a_run_inside_another_admission_is_refused_before_it_waits_for_its_callers_slots(self):
+        busy = remote.EnvironmentPlacement([], [None], ['full'], places={None: {'width': 2}})
+        with resources.Admission('the caller', timeout=0):
+            status, said = self.waiting_run([busy])
+        self.assertEqual(status, 78)
+        self.assertIn('cannot cover the requested run options or nesting', said)
+        self.assertEqual(self.queued(), [])
+
+    def test_a_dispatch_carries_the_runs_arrival_and_place_to_the_receiver(self):
+        mac, place, seen = {'name': 'worker', 'ssh': 'synthetic', 'id': self.registry.parent}, 'd' * 32, {}
+        receiving = self.base / 'receiving'
+        receiving.mkdir()
+
+        def receive(root, *_arguments, **_options):
+            seen.update(age=time.time() - resources.request_started(), place=resources.request_place())
+            raise isolation.Unavailable('seen')
+
+        def fake_ssh(command, **options):
+            request = json.loads(options['data'])
+            request.update(changes)
+            with patch.object(isolated_wire, 'read_input', return_value=request), \
+                    patch.object(isolated_transport, 'watch_sender'), patch.object(execution, 'receive', side_effect=receive), \
+                    contextlib.redirect_stdout(StringIO()) as output, resources.request_order(time.time(), None):
+                isolated_transport.main(str(receiving))
+            return subprocess.CompletedProcess(command, 0, output.getvalue().encode(), b'')
+
+        workload = execution.package(self.root, cli.TOOLKIT_ROOT, self.project, 'install',
+                                     isolation.requirement('install', REQUIREMENT), (), None)
+        for changes, reason in (({}, 'seen'), ({'place': 'other'}, 'no valid arrival or place'),
+                                ({'requestAge': -1}, 'no valid arrival or place')):
+            with self.subTest(changes), patch.object(isolated_wire, 'call', side_effect=fake_ssh), \
+                    resources.request_order(time.time() - 600, place), self.assertRaisesRegex(isolation.Unavailable, reason):
+                isolated_transport.send(self.root, mac, self.first, workload, 'e' * 32)
+        self.assertEqual(seen['place'], place)
+        self.assertAlmostEqual(seen['age'], 600, delta=60)
 
     def test_busy_provider_is_a_busy_result_and_never_allocates(self):
         found = remote.EnvironmentPlacement([], [None], ['full'])
