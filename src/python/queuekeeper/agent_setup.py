@@ -34,73 +34,76 @@ from .agent_hooks import (DIRECT_MAIN, PULL_REQUEST, PULL_REQUEST_QUEUE, agent_p
                           project_settings)
 
 # The rules, word for word the blocks under "Tell your agents" in the user guide (a test keeps them equal): RULE for
-# a project that lands through the merge queue, PULL_REQUEST_RULE for one that integrates through pull requests.
-RULE = """\
-Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
-background command from your own session's folder, even when the branch is checked out in
-another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
-with a reason, and 75 means the queue is held or the wait reached its limit. Your branch is in the queue
-only once the output says `queued ID` or `ID already holds`: it then stays queued if the wait ends at 75 or
-is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again, which
-follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
-waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
-never report the branch as queued. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
-A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each
-lane that then runs fewer tests, or the queue sends the branch back; a gate that runs those lanes needs none of its own.
-When a landing comes back with a conflict, settle it by rebasing your own commits onto
-`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
-bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
-status already hold the result, and a permission rule that allows `qk land` matches only the bare
-command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
+# a project that lands through the merge queue, PULL_REQUEST_RULE for one that integrates through pull requests, and one
+# for each way of validating labeled pull requests. Each is HEADING, the mode's own group and TESTS_AND_BUILDS. The
+# heading is a section of its own, so that the block does not read as part of the project's section before it.
+HEADING = """\
+## Using Queuekeeper
+
 """
-PULL_REQUEST_RULE = """\
-Never push to main or merge a pull request. Commit on your own branch, push it and open a
-pull request; a person reviews and merges it. Then run `qk pr check` as a background command,
-which tests the pull request on the shared Macs and posts the result on it, and follow it to its
-result: exit 0 means every lane passed, 1 that one failed, and 75 that one gave no verdict and
-needs another check. Check again after each push. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+TESTS_AND_BUILDS = """\
+
+**Tests and builds**
+
+- Run tests and builds with `qk run LANE` or `qk admit -- COMMAND`, never bare, so that they wait their turn on the
+  shared Macs. Run unittest suites with `qk unittest`, never `python3 -m unittest`.
+- Add `--here` only when this session uses the products on this Mac afterwards or the command works on large local
+  files, since it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+  https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says.
+- Send a long run's output to a file, never through `tail` or `head`, and trim when reading it. `qk progress` says how
+  far a run has got.
+- Never poll for a run in a `sleep` loop: a background command reports when it ends.
+- Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on this
+  Mac then ends unmeasured (exit 3). Commit first, or hold the commit until the run reports.
 """
-PULL_REQUEST_QUEUE_RULE = """\
-Never push to main or merge a pull request. Commit on your own branch, push it and open a
-pull request; a person reviews it and labels it for the merge queue, which tests it with the
-pull requests ahead of it and merges it. The label approves only what was pushed before it, so say
-when you push again: a person must review that, take the label off and add it again. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
-"""
+RULE = HEADING + """\
+**Landing**
+
+- Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a background command and follow it
+  to its result. Run it from your own session's folder, even when the branch is checked out in another worktree such as
+  a subagent's.
+- Unlike other long runs, run `qk land --wait BRANCH` bare, with no `cd`, redirect or wrapper around it. The background
+  command's output file and exit status already hold the result, and a permission rule that allows `qk land` matches
+  only the bare command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
+- Exit 0 means landed, 1 means it came back with a reason, and 75 means the queue is held or the wait reached its limit.
+- Your branch is in the queue only once the output says `queued ID` or `ID already holds`. It then stays queued if the
+  wait ends at 75 or is interrupted: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
+  which follows the entry already queued.
+- While the output says that your commit `is not queued`, as it does while it waits for conflicting entries ahead,
+  nothing lands it. If the wait ends there, run the same command again, and never report the branch as queued.
+- When a landing comes back with a conflict, settle it by rebasing your own commits onto `origin/main`, not by merging
+  main into the branch.
+- A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each lane that
+  then runs fewer tests, or the queue sends the branch back. A gate that runs those lanes needs none of its own.
+""" + TESTS_AND_BUILDS
+PULL_REQUEST_RULE = HEADING + """\
+**Pull requests**
+
+- Never push to main or merge a pull request. Commit on your own branch, push it and open a pull request; a person
+  reviews and merges it.
+- Then run `qk pr check` as a background command, which tests the pull request on the shared Macs and posts the result
+  on it, and follow it to its result. Exit 0 means every lane passed, 1 that one failed, and 75 that one gave no
+  verdict and needs another check.
+- Check again after each push.
+""" + TESTS_AND_BUILDS
+PULL_REQUEST_QUEUE_RULE = HEADING + """\
+**Pull requests**
+
+- Never push to main or merge a pull request. Commit on your own branch, push it and open a pull request.
+- A person reviews it and labels it for the merge queue, which tests it with the pull requests ahead of it and merges
+  it.
+- The label approves only what was pushed before it, so say when you push again: a person must review that, take the
+  label off and add it again.
+""" + TESTS_AND_BUILDS
 HOSTED_QUEUE_MODE = "hosted-pull-request-queue"
-HOSTED_QUEUE_RULE = PULL_REQUEST_QUEUE_RULE.replace(
-    "pull request; a person reviews it and labels it for the merge queue, which tests it with the\n"
-    "pull requests ahead of it and merges it. The label approves only what was pushed before it, so say\n"
-    "when you push again: a person must review that, take the label off and add it again.",
-    "pull request and add the project's queue label. Queuekeeper waits for the configured checks\n"
-    "and validates the combined candidate before merging it automatically. The label covers only what was\n"
-    "pushed before it: after pushing again, take it off and add it again.")
+HOSTED_QUEUE_RULE = HEADING + """\
+**Pull requests**
+
+- Never push to main or merge a pull request. Commit on your own branch, push it, open a pull request and add the
+  project's queue label.
+- Queuekeeper waits for the configured checks and validates the combined candidate before merging it automatically.
+- The label covers only what was pushed before it: after pushing again, take it off and add it again.
+""" + TESTS_AND_BUILDS
 RULES = {DIRECT_MAIN: RULE, PULL_REQUEST: PULL_REQUEST_RULE, PULL_REQUEST_QUEUE: PULL_REQUEST_QUEUE_RULE,
          HOSTED_QUEUE_MODE: HOSTED_QUEUE_RULE}
 # What each integration is called where setup and check name it.
@@ -123,11 +126,11 @@ TIMEOUT = 15
 
 def rule_for(root):
     """(mode, rule) for the project at root: its integration's key in RULES, and that rule with what the plugins of its
-    settings add to the end, sorted, so that the rule is the same whichever plugin loaded first. Raises whatever a plugin
-    that does not load raises."""
+    settings add to the end, each a group of its own after a blank line. They are sorted, so that the rule is the same
+    whichever plugin loaded first. Raises whatever a plugin that does not load raises."""
     mode, settings = HOSTED_QUEUE_MODE if hosted_queue(root) else integration(root), project_settings(root)
     added = [text for part in plugins.AGENT_RULES if (text := part(settings))] if agent_parts(settings) else []
-    return mode, "".join([RULES[mode], *sorted(added)])
+    return mode, "\n".join([RULES[mode], *sorted(added)])
 
 
 def digest(body):

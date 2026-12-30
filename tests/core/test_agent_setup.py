@@ -95,6 +95,25 @@ class Agents(unittest.TestCase):
         self.assertEqual(self.qk("setup")[0], 0)
         self.assertEqual(path.read_text(), "Intro.\n\n" + agent_setup.block() + "\nOutro.\n")
 
+    def test_each_form_of_the_rule_is_a_section_of_labeled_bullets_with_its_own_way_to_main(self):
+        # vocaro/queuekeeper#749: the hosted form was once made by replacing text of another form, which can stop matching.
+        own = {}
+        for mode, rule in agent_setup.RULES.items():
+            with self.subTest(mode=mode):
+                self.assertTrue(rule.startswith(agent_setup.HEADING))
+                self.assertTrue(rule.endswith(agent_setup.TESTS_AND_BUILDS))
+                own[mode] = rule[len(agent_setup.HEADING):-len(agent_setup.TESTS_AND_BUILDS)]
+                self.assertIn("- Never push to main", own[mode])
+                self.assertNotIn("\n\n\n", rule)
+                for line in rule.splitlines()[1:]:
+                    self.assertRegex(line, r"^(?:|\*\*[^*]+\*\*|- .+|  \S.*)$")
+        self.assertEqual(len(set(own.values())), len(agent_setup.RULES))
+        hosted = own[agent_setup.HOSTED_QUEUE_MODE]
+        self.assertIn("project's queue label", hosted)
+        self.assertIn("validates the combined candidate", hosted)
+        self.assertNotIn("person", hosted)
+        self.assertIn("A person reviews it and labels it", own[agent_setup.PULL_REQUEST_QUEUE])
+
     def test_a_project_with_a_simulator_pool_is_told_to_take_from_it(self):
         # vocaro/queuekeeper#676
         path = self.root / "AGENTS.md"
@@ -108,7 +127,7 @@ class Agents(unittest.TestCase):
         self.assertEqual(status, 0, said)
         self.assertNotIn("which was the rule for", said)
         text = path.read_text()
-        self.assertIn(agent_setup.RULE + "Take every simulator from this project's pool", text)
+        self.assertIn(agent_setup.RULE + "\n**Simulators**\n\n- Take every simulator from this project's pool", text)
         for part in ("qk apple simulator-pool take", "qk apple simulator-pool release UDID", "Never create or clone", "one from an MCP"):
             self.assertIn(part, text)
         self.assertIn("the Queuekeeper rule, current", self.qk("check")[1])
@@ -126,14 +145,15 @@ class Agents(unittest.TestCase):
         settings.write_text(json.dumps({"emulatorPool": "Example"}))
         status, said = self.qk("setup")
         self.assertEqual(status, 0, said)
-        self.assertIn(agent_setup.RULE + "Take every emulator from this project's pool", path.read_text())
+        self.assertIn(agent_setup.RULE + "\n**Emulators**\n\n- Take every emulator from this project's pool", path.read_text())
         self.assertNotIn("simulator-pool", path.read_text())
         # With both pools the block holds both rules, in one order whichever plugin a process loaded first.
         settings.write_text(json.dumps({"emulatorPool": "Example", "simulatorPool": "Example"}))
         self.assertIn("another version", self.qk("check")[1])
         self.assertEqual(self.qk("setup")[0], 0)
         text = path.read_text()
-        self.assertLess(text.index("Take every emulator from"), text.index("Take every simulator from"))
+        self.assertLess(text.index("\n\n**Emulators**\n\n- Take every emulator from"),
+                        text.index("\n\n**Simulators**\n\n- Take every simulator from"))
         with patch.object(agent_setup.plugins, "AGENT_RULES", agent_setup.plugins.AGENT_RULES[::-1]):
             self.assertIn("the Queuekeeper rule, current", self.qk("check")[1])
         self.assertIn("the Queuekeeper rule is current", self.qk("setup")[1])
@@ -355,7 +375,6 @@ class Agents(unittest.TestCase):
         path.write_text(json.dumps(config))
         self.assertEqual(self.qk("setup")[0], 0)
         self.assertIn(agent_setup.HOSTED_QUEUE_RULE, (self.root / "AGENTS.md").read_text())
-        self.assertIn("add the project's queue label", agent_setup.HOSTED_QUEUE_RULE)
         self.assertEqual(self.qk("check")[0], 0)
 
     def test_pull_request_queue_settings_are_checked(self):

@@ -7,12 +7,14 @@ from pathlib import Path
 
 # Word for word the block tagged simulatorPool under "Tell your agents" in the user guide (a test keeps them equal).
 RULE = """\
-Take every simulator from this project's pool, also for a quick check by hand:
-`qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
-`qk apple simulator-pool release UDID` gives it back when you are done; `qk apple simulator-tests` takes its
-own. Never create or clone a simulator yourself, and never use one of another project, another session or
-Xcode's defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP
-server included, before it attaches to a device or picks one itself; never a name or `booted`.
+**Simulators**
+
+- Take every simulator from this project's pool, also for a quick check by hand:
+  `qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+  `qk apple simulator-pool release UDID` gives it back when you are done. `qk apple simulator-tests` takes its own.
+- Never create or clone a simulator yourself, and never use one of another project, another session or Xcode's defaults.
+- Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server included, before it
+  attaches to a device or picks one itself; never a name or `booted`.
 """
 # The options of xcrun and of simctl, before the tool and the action, that take the next word as their value.
 VALUED = {"-sdk", "--sdk", "-toolchain", "--toolchain", "--set", "--profiles"}

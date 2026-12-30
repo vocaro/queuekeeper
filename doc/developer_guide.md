@@ -660,6 +660,8 @@ A plugin adds text to the end of the rule `qk agents setup` writes through `plug
 agent's Bash command through `plugins.AGENT_GUARDS`, which is asked about each simple command's words. The Apple
 plugin uses both for a project with a `simulatorPool` (`queuekeeper_apple/agents.py`). The Android plugin adds only a
 rule, for a project with an `emulatorPool` (`queuekeeper_android/agents.py`).
+Give the text the form of the rule's own groups: a bold label, a blank line and bullets, ending in a newline.
+`agent_setup.rule_for` puts a blank line before each.
 
 The hooks and `qk agents` run before the project's plugins load, and the guard runs before every Bash command an
 agent gives. So the core declares, in `config.PLUGIN_AGENT_KEYS`, each top-level key whose plugin adds to either,

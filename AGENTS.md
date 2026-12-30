@@ -151,36 +151,47 @@ are evidence, not caches.
 
 See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operation and [spelling](doc/developer_guide.md#spelling) for spelling.
 
-<!-- queuekeeper:agents begin sha256=9e292da89518033a -- written by `qk agents setup`; `qk agents remove` takes it out -->
-Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
-background command from your own session's folder, even when the branch is checked out in
-another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
-with a reason, and 75 means the queue is held or the wait reached its limit. Your branch is in the queue
-only once the output says `queued ID` or `ID already holds`: it then stays queued if the wait ends at 75 or
-is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again, which
-follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
-waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
-never report the branch as queued. Run tests and builds with `qk run LANE` or
-`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Add `--here`
-only when this session uses the products on this Mac afterwards or the command works on large local files, since
-it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
-https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says. Run unittest
-suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
-through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
-Never poll for a run in a `sleep` loop: a background command reports when it ends.
-Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
-this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
-A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each
-lane that then runs fewer tests, or the queue sends the branch back; a gate that runs those lanes needs none of its own.
-When a landing comes back with a conflict, settle it by rebasing your own commits onto
-`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
-bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
-status already hold the result, and a permission rule that allows `qk land` matches only the bare
-command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
-Take every simulator from this project's pool, also for a quick check by hand:
-`qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
-`qk apple simulator-pool release UDID` gives it back when you are done; `qk apple simulator-tests` takes its
-own. Never create or clone a simulator yourself, and never use one of another project, another session or
-Xcode's defaults. Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP
-server included, before it attaches to a device or picks one itself; never a name or `booted`.
+<!-- queuekeeper:agents begin sha256=d25a44fc835c8f05 -- written by `qk agents setup`; `qk agents remove` takes it out -->
+## Using Queuekeeper
+
+**Landing**
+
+- Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a background command and follow it
+  to its result. Run it from your own session's folder, even when the branch is checked out in another worktree such as
+  a subagent's.
+- Unlike other long runs, run `qk land --wait BRANCH` bare, with no `cd`, redirect or wrapper around it. The background
+  command's output file and exit status already hold the result, and a permission rule that allows `qk land` matches
+  only the bare command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
+- Exit 0 means landed, 1 means it came back with a reason, and 75 means the queue is held or the wait reached its limit.
+- Your branch is in the queue only once the output says `queued ID` or `ID already holds`. It then stays queued if the
+  wait ends at 75 or is interrupted: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
+  which follows the entry already queued.
+- While the output says that your commit `is not queued`, as it does while it waits for conflicting entries ahead,
+  nothing lands it. If the wait ends there, run the same command again, and never report the branch as queued.
+- When a landing comes back with a conflict, settle it by rebasing your own commits onto `origin/main`, not by merging
+  main into the branch.
+- A commit that removes tests carries a trailer `Tests-Removed: LANE`, beside its other trailers, for each lane that
+  then runs fewer tests, or the queue sends the branch back. A gate that runs those lanes needs none of its own.
+
+**Tests and builds**
+
+- Run tests and builds with `qk run LANE` or `qk admit -- COMMAND`, never bare, so that they wait their turn on the
+  shared Macs. Run unittest suites with `qk unittest`, never `python3 -m unittest`.
+- Add `--here` only when this session uses the products on this Mac afterwards or the command works on large local
+  files, since it waits for this Mac alone and delays all other work here. For any other reason to stay, do what
+  https://github.com/vocaro/queuekeeper/blob/main/doc/user_guide.md#keeping-work-on-this-mac says.
+- Send a long run's output to a file, never through `tail` or `head`, and trim when reading it. `qk progress` says how
+  far a run has got.
+- Never poll for a run in a `sleep` loop: a background command reports when it ends.
+- Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on this
+  Mac then ends unmeasured (exit 3). Commit first, or hold the commit until the run reports.
+
+**Simulators**
+
+- Take every simulator from this project's pool, also for a quick check by hand:
+  `qk admit --here -- qk apple simulator-pool take --device TYPE --runtime RUNTIME` prints its UDID, and
+  `qk apple simulator-pool release UDID` gives it back when you are done. `qk apple simulator-tests` takes its own.
+- Never create or clone a simulator yourself, and never use one of another project, another session or Xcode's defaults.
+- Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server included, before it
+  attaches to a device or picks one itself; never a name or `booted`.
 <!-- queuekeeper:agents end -->
