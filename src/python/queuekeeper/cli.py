@@ -897,7 +897,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
     identity of the lane whose own work can be compared with earlier passes on this Mac. slot_source, what asked for
     the whole Mac, and takes_foreground, whether the work asked for its foreground, are only recorded (slot_sources)."""
     refused, said = [], []
-    place = resources.Place()
+    place = resources.Place(getattr(offered, "wait", None))
     place.screen = screen
     if offered is not None: place.started = getattr(offered, "started", place.started)
     # Its own place is no request queued ahead of it when queuekeeper reads this Mac's capacity for it (#186); its

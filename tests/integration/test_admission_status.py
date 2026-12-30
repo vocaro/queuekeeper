@@ -821,7 +821,7 @@ class WaiterTests(Namespace):
     def test_farm_only_wait_can_be_withdrawn_between_offers_without_holding_local_work(self):
         from queuekeeper import remote
         from unittest.mock import Mock
-        offered = Mock(started=time.time(), whole_host=False)
+        offered = Mock(wait=None, started=time.time(), whole_host=False)
         offered.attempt.side_effect = remote.Busy("remote slots busy")
         offered.declined.return_value = "remote slots busy"
         offered.unreached.return_value = set()
@@ -841,8 +841,8 @@ class WaiterTests(Namespace):
                 patch.object(remote, "lane_offer", return_value=offered), \
                 patch.object(remote.time, "sleep", side_effect=withdraw_between_offers):
             for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
-            with self.assertRaises(resources.Withdrawn):
-                remote.wait_on_farm(Path.cwd(), {}, "gate", [], None, ["fake"], "farm gate")
+            self.assertEqual(remote.wait_on_farm(Path.cwd(), {}, "gate", [], None, ["fake"], "farm gate"),
+                             resources.BUSY)
         offered.attempt.assert_called_once()
         entries, _unread = resources.read_log()
         withdrawn, = [entry for entry in entries if entry.get("outcome") == "withdrawn"]
@@ -852,11 +852,13 @@ class WaiterTests(Namespace):
     def test_farm_only_offer_without_an_active_dispatch_refuses_and_removes_its_sender_record_on_exit(self):
         from queuekeeper import remote
         from unittest.mock import Mock
-        offered = Mock(started=time.time())
+        offered = Mock(wait=None, started=time.time())
         def attempt(**_kwargs):
             waiter, = self.read()["waiters"]
             self.assertTrue(waiter["offered"])
             self.assertFalse(waiter["holdsBack"])
+            # Sent, by a dispatch that takes no withdrawal.
+            offered.place.bind_offer(None)
             self.assertEqual(resources.withdraw(waiter["request"], out=lambda _: None), 1)
             return 0
         offered.attempt.side_effect = attempt
@@ -1186,7 +1188,7 @@ class WaiterTests(Namespace):
 
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)
-        offered = Mock(busy="the build Mac was busy", told=None, away=None, started=time.time())
+        offered = Mock(busy="the build Mac was busy", told=None, away=None, wait=None, started=time.time())
         offered.soon.return_value = None
         offered.again.return_value = 0
         observe = resources.Admission._observe
@@ -1280,6 +1282,10 @@ class WaiterTests(Namespace):
             said = []
             with place.kept(lambda: True, every=0):
                 waiter, = self.read()["waiters"]
+                # Until the offer is sent, this Mac can still take the request back.
+                self.assertTrue(waiter["offered"] and waiter["withdrawable"])
+                place.bind_offer(None)
+                waiter, = self.read()["waiters"]
                 self.assertTrue(waiter["offered"])
                 self.assertNotIn("withdrawable", waiter)
                 reading = {"hosts": [{**self.read(), "name": "this Mac"}]}
@@ -1306,13 +1312,14 @@ class WaiterTests(Namespace):
 
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)
-        offered = Mock(busy="the build Mac was busy", told=None, away=None, started=time.time())
+        offered = Mock(busy="the build Mac was busy", told=None, away=None, wait=None, started=time.time())
         offered.soon.return_value = None
         offered.unreached.return_value = set()
         said_by_withdraw = []
 
         def declined(skip_busy=False):
             # The first offer is in flight while the session withdraws: refused. The second never starts.
+            offered.place.bind_offer(None)
             request = self.read()["waiters"][0]["request"]
             said_by_withdraw.append(resources.withdraw(request, out=lambda _message: None))
             return None

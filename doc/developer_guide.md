@@ -3605,6 +3605,15 @@ work another Mac sent run none. A second run of a lane from the same checkout ke
   `withdrawnWhile`. From the first command on, admission decides under its own lock, for the request the
   command waits with, or the run itself where it waits for the screen. Between two commands the question
   waits. A run whose journal lock is free has ended, and the asker looks for that at each turn of its wait.
+- **A withdrawal between two dispatches.** The dispatches of one request share an identity, `wait` in their
+  records, which is also the identity of its place in this Mac's queue. A dispatch that ends with nothing run
+  moves its record to `dispatchers/settled/` (`remote.settle_dispatch`), and its ID then leads to the request
+  through `wait` and the dispatcher's process (`remote.withdraw_settled`). The sender's coordination lock orders
+  a withdrawal and the next offer. While an offer is prepared, its queue entry says `offerPreparing`, and a
+  withdrawal is accepted on this Mac. `resources.Place.bind_offer` checks for one just before the dispatch is sent
+  and clears the mark, so afterwards only the other Mac can accept one. `offer_settled` sets the mark again once
+  that Mac has declined. An older Queuekeeper ignores the mark, and a newer one treats an entry without it
+  as an offer that may already have been sent.
 - **Nobody attending**: past the lane's timeouts plus 95 minutes for a checkout and admission, the
   other Mac stops what is left of a detached run. It SIGKILLs a run five minutes after any stop that
   came once its connection had ended. A run that

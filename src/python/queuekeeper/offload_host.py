@@ -4390,7 +4390,7 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
     bound = isinstance(dispatch, str) and re.fullmatch(DISPATCH_ID, dispatch) is not None
     withdrawable = (process == "running" and bool(record.get("withdrawOwner") or waiter.get("withdrawOwner"))
                     and waiter.get("request") == request and waiter.get("withdrawRequested") is not True
-                    and (not offered or bound))
+                    and (not offered or bound or waiter.get("offerPreparing") is True))
     environment = record.get("environment")
     try: provider, profile = environment_key(environment["provider"], environment["profile"])
     except (KeyError, TypeError, ValueError): environment = None
