@@ -1418,7 +1418,7 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(set(json.loads(done.stdout.splitlines()[-1])),
                          {"slots", "slotsMax", "busy", "load", "cpuBusy", "busyLimit", "wholeHost", "wide", "exclusive", "kept", "keptAll",
-                          "queuedExclusive", "sinceAdmission", "settle", "memory", "screen", "limitsFrom", "limitsFile",
+                          "queuedExclusive", "sources", "sinceAdmission", "settle", "memory", "screen", "limitsFrom", "limitsFile",
                           "takes", "takesSet", "labels", "excludes", "settingsFile", "settingsIgnored"})
 
     def test_a_busy_cpu_memory_pressure_or_an_unsettled_admission_withholds_extra_slots(self):
@@ -3493,7 +3493,7 @@ class ResourceTests(unittest.TestCase):
             entry = json.loads(written)["owners"][held.identity]
             # The entry admission writes, which each case changes.
             self.assertEqual(set(entry) - {"asleep"}, {"pid", "start", "born", "label", "exclusive", "model", "admitted",
-                                                     "origin", "directory"})
+                                                     "origin", "directory", "foreground"})
             # The positive controls, first, so that no case before them can hold a slot: the guard as admission
             # wrote it, beside an older toolkit's entry, which has no model or admission time, or with a field a
             # newer toolkit may add, admits work beside it and nested work.
@@ -3936,10 +3936,11 @@ class HeldPlaceTests(unittest.TestCase):
         os.environ.pop(resources.TOKEN, None)
         self.identity = uuid.uuid4().hex
 
-    def holder(self, identity=..., age=60.0, label="Example gate (waiting, sent by studio)", needs_screen=False, **variables):
+    def holder(self, identity=..., age=60.0, label="Example gate (waiting, sent by studio)", needs_screen=False,
+               source=None, **variables):
         """A holder of the place, and what it first said."""
         request = {"identity": self.identity if identity is ... else identity, "label": label, "age": age, "from": "studio",
-                   **({"unlockedScreen": True} if needs_screen else {})}
+                   **({"unlockedScreen": True} if needs_screen else {}), **(source or {})}
         holder = subprocess.Popen([sys.executable, "-I", self.HOLD, json.dumps(request)], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                   preexec_fn=host_isolation.default_signals, env={**os.environ, **variables})
@@ -3967,6 +3968,12 @@ class HeldPlaceTests(unittest.TestCase):
         while not condition():
             self.assertLess(time.monotonic(), deadline, what)
             time.sleep(0.02)
+
+    def test_a_place_says_why_the_lane_takes_the_whole_mac_as_its_sender_does(self):
+        self.holder(source={"slotSource": "laneWidth", "askedWidth": 8, "foreground": False})
+        with contextlib.redirect_stderr(StringIO()), self.assertRaisesRegex(
+                TimeoutError, re.escape("sent by studio) (its configured width of 8 reaches the Mac's slot limit); ")):
+            with resources.Admission("later", timeout=0): self.fail("admitted")
 
     def test_the_holders_file_stands_alone_and_names_the_queue_as_admission_does(self):
         # It is sent to another Mac by itself, so it imports nothing of the toolkit; and it stays out of
@@ -5072,7 +5079,7 @@ class AdmissionLogTests(unittest.TestCase):
             conditions["busy"], conditions["level"] = sequence[len(attempts)]
             attempts.append(admission.label)
             return real(admission)
-        base = {"time", "event", "identity", "pid", "kind", "label", "slots", "waited", "origin"}
+        base = {"time", "event", "identity", "pid", "kind", "label", "slots", "waited", "origin", "foreground"}
         origin = {"requester": "session", "session": "journal-control"}
         with patch.object(resources, "work_origin", return_value=origin), \
                 patch.object(resources.os, "getloadavg", return_value=(2.0, 2.0, 2.0)), \
@@ -6717,7 +6724,8 @@ class LaneLabelTests(unittest.TestCase):
         status, error = self.run_lane(beta, "--if-free", "gate")
         self.assertEqual(status, resources.BUSY, error)
         self.assertRegex(error, r"heavy: waiting \(\d+s\): "
-                         + re.escape("it waits behind exclusive work queued ahead of it: Alpha gate\n"))
+                         + re.escape("it waits behind exclusive work queued ahead of it: Alpha gate (its lane is configured as "
+                                     "exclusive)\n"))
         self.assertNotIn("queued ahead of it: gate", error)
         gate.terminate()
         gate.wait(timeout=stretched(30))

@@ -89,7 +89,7 @@ import threading
 import time
 import uuid
 
-from . import backfill, lane_timing, lane_wait
+from . import backfill, lane_timing, lane_wait, slot_sources
 from .config import qk_said
 
 TOKEN = "QUEUEKEEPER_RESOURCE_TOKEN"
@@ -1456,7 +1456,7 @@ class EnvironmentClaim:
 class Admission:
     def __init__(self, label, exclusive=False, timeout=5400, model=False, whole_host=False, place=None, placement=None,
                  supervised=False, *, wait_lane=None, limit=None, timing_lane=None, width=1, environment=None,
-                 eligibility=None, waiting_assertion=None):
+                 eligibility=None, waiting_assertion=None, slot_source=None, foreground=False):
         self.eligibility, self.waiting_assertion = eligibility, waiting_assertion
         self.near_front = False
         self.label, self.exclusive, self.timeout = label, exclusive, timeout
@@ -1486,8 +1486,14 @@ class Admission:
         # A lane that declares a width counts as that many guaranteed slots (vocaro/queuekeeper#494); see _widen.
         if type(width) is not int or width < 1: raise ValueError(f"Invalid admission width {width!r}")
         self.environment = environment
+        lane_width = width
         if environment is not None: width = max(width, environment.width)
         self.asked_width, self.wide = width, 0
+        # What asked for the whole Mac, when its caller says (slot_sources), or the width that _widen finds to; and
+        # whether the request asked for the Mac's foreground, which takes no slot. Both are only recorded and said:
+        # they decide nothing (vocaro/queuekeeper#735).
+        self.slot_source = slot_source if self.exclusive or self.whole_host else None
+        self.foreground = bool(foreground)
         self.kind = "exclusive" if exclusive else "model" if model else "heavy"
         # Where the work comes from, which its guard entry and wait record carry for `qk admissions now`.
         self.origin = work_origin()
@@ -1501,6 +1507,8 @@ class Admission:
         if environment is not None and environment.width > self.maximum:
             raise ValueError("environment CPU width exceeds the physical Mac's maximum admission slots")
         self._widen()
+        if self.slot_source == slot_sources.LANE_WIDTH and width > lane_width:
+            self.slot_source = slot_sources.ENVIRONMENT_WIDTH
         self.busy_limit = float(found["busyLimit"][0])
         # Each limit as a refusal quotes it: whose it is and where it comes from (vocaro/queuekeeper#29). The Mac is
         # named, not "this Mac": another Mac's refusal is relayed to the Mac that offered it the work.
@@ -1577,7 +1585,7 @@ class Admission:
             place.profile = {"kind": self.kind, "label": self.label[:LABEL_LIMIT], "wholeHost": self.whole_host,
                              **({"gateId": self.gate_id} if self.gate_id else {}),
                              **({"origin": self.origin} if self.origin else {}),
-                             **({"width": self.wide} if self.wide else {})}
+                             **({"width": self.wide} if self.wide else {}), **self.recorded_source}
         self.request = place.request if place is not None else self.identity
         # What supervision in this process sees of each command, for the entry's recovery, and
         # whether a line failed to reach it, which ends recording. Lane groups supervise in threads.
@@ -1611,8 +1619,15 @@ class Admission:
         is whole-host on a small Mac and wide on a larger one. A whole-host lane takes the guaranteed slots and holds the
         rest of the Mac closed. Exclusive work holds every slot already, and a width of 1 is ordinary work."""
         if self.exclusive or self.whole_host or self.asked_width < 2: return
-        if self.asked_width >= self.maximum: self.whole_host = True
+        if self.asked_width >= self.maximum: self.whole_host, self.slot_source = True, slot_sources.LANE_WIDTH
         else: self.wide = self.asked_width
+
+    @property
+    def recorded_source(self):
+        """What every record of this request says of its slots' source and of the foreground (slot_sources)."""
+        by_width = self.slot_source in (slot_sources.LANE_WIDTH, slot_sources.ENVIRONMENT_WIDTH)
+        return {**({"slotSource": self.slot_source} if self.slot_source else {}),
+                **({"askedWidth": self.asked_width} if by_width else {}), "foreground": self.foreground}
 
     @property
     def ordinary(self):
@@ -1645,6 +1660,7 @@ class Admission:
                       "pid": os.getpid(), "start": self.owner_start, **born_field(os.getpid()),
                       "label": self.label[:LABEL_LIMIT],
                       "queueKind": self.queue_kind, **({"width": self.wide} if self.wide else {}),
+                      **self.recorded_source,
                       "model": self.model, "queuedAt": self.ordered, "startedAt": time.time() - waited,
                       "sampledAt": time.time(), "waited": round(waited, 3), "refusal": self.refusal,
                       "reason": self.waiting, **({"origin": self.origin} if self.origin else {})}
@@ -1925,7 +1941,7 @@ class Admission:
         """What the request saw, for its admitted or withdrawn line (#49): the holders and the one-minute load
         when it asked, and, once an attempt was refused, why it waited."""
         fields = {"holders": self.holders, "load": self.loads[0] if self.loads else None,
-                  "busy": self.busies[0] if self.busies else None,
+                  "busy": self.busies[0] if self.busies else None, **self.recorded_source,
                   **({"placement": self.placement} if self.placement else {})}
         if self.counted:
             # The stranded entries recovery left, which the latest attempt counted as the slots they held (#89).
@@ -2096,7 +2112,7 @@ class Admission:
         if free is not None:
             self.blocker = "wholeHostAhead"
             self.refusal, self.waiting = "wholeHost", (f"a guaranteed slot is free but kept for a whole-host lane queued "
-                                                       f"ahead of it: {kept['label']}; and {reason}")
+                                                       f"ahead of it: {kept['label']}{slot_sources.beside(kept)}; and {reason}")
         else:
             self.refusal, self.waiting = kind, f"all {self.slots} guaranteed slots are busy and {reason}"
         return None
@@ -2125,11 +2141,13 @@ class Admission:
         if holder is not None:
             self.blocker = "exclusiveHolding"
             self.refusal, self.waiting = "exclusive", ("it waits behind exclusive work holding the host: "
-                                                       f"{str(holder.get('label') or 'an unnamed owner')[:LABEL_LIMIT]}")
+                                                       f"{str(holder.get('label') or 'an unnamed owner')[:LABEL_LIMIT]}"
+                                                       f"{slot_sources.beside(holder)}")
         elif lane is not None and self.ordinary:
             self.blocker = "wholeHostHolding"
             self.refusal, self.waiting = "wholeHost", ("it waits behind a whole-host lane holding the host: "
-                                                       f"{str(lane.get('label') or 'an unnamed owner')[:LABEL_LIMIT]}")
+                                                       f"{str(lane.get('label') or 'an unnamed owner')[:LABEL_LIMIT]}"
+                                                       f"{slot_sources.beside(lane)}")
         else:
             if lane is not None:
                 self.blocker = "wholeHostHolding"
@@ -2395,7 +2413,7 @@ class Admission:
             return None
         self.blocker = "wholeHostAhead"
         self.refusal, self.waiting = "wholeHost", (f"every slot is kept for a whole-host lane queued ahead of it: "
-                                                   f"{label}; it may not backfill, since {why}")
+                                                   f"{label}{slot_sources.beside(kept)}; it may not backfill, since {why}")
         return None
 
     def _attempt(self):
@@ -2433,7 +2451,7 @@ class Admission:
                         # says neither as exclusive, holds the guaranteed slots back from later work as it does for a
                         # whole-host lane: the safe reading of a width it does not know.
                         **({"wholeHost": True} if self.whole_host or self.wide else {}),
-                        **({"width": self.wide} if self.wide else {}),
+                        **({"width": self.wide} if self.wide else {}), **self.recorded_source,
                         **({"ordinary": True} if self.ordinary else {})}
                 # Insert before a later dated arrival; undated legacy records retain their existing order.
                 index = next((index for index, waiter in enumerate(waiters)
@@ -2489,11 +2507,12 @@ class Admission:
                     self.refusal, self.waiting = "slots", f"it waits behind ordinary work queued ahead of it: {ahead['label']}"
                 elif ahead.get("wholeHost"):
                     self.blocker = "wholeHostAhead"
-                    self.refusal, self.waiting = "wholeHost", f"it waits behind a whole-host lane queued ahead of it: {ahead['label']}"
+                    self.refusal, self.waiting = "wholeHost", (f"it waits behind a whole-host lane queued ahead of it: "
+                                                               f"{ahead['label']}{slot_sources.beside(ahead)}")
                 else:
                     self.blocker = "exclusiveAhead"
                     self.refusal, self.waiting = "exclusive", (f"it waits behind exclusive work queued ahead of it: {ahead['label']}"
-                                                               f"{self._waited_for(state)}")
+                                                               f"{slot_sources.beside(ahead)}{self._waited_for(state)}")
                 return False
             # The model first, so that a request it refuses names the model's holder.
             if self.model:
@@ -2511,6 +2530,8 @@ class Admission:
             # A whole-host lane queued ahead keeps every slot, those beyond the guaranteed ones too, since it waits
             # for them to drain as well (#536); a wide lane's record keeps the guaranteed ones only, as before.
             keeps_all = kept is not None and not kept.get("width")
+            # Why it needs the whole Mac, and that the foreground is asked for beside it, for a refusal to say.
+            source = "".join(f"; {said}" for said in slot_sources.known(self.recorded_source))
             for _ in range(wanted):
                 taken = None if kept is not None else take_slot(self.directory, self.maximum if self.exclusive else self.slots,
                                                                 skip=reserved)
@@ -2527,14 +2548,12 @@ class Admission:
                     if self.exclusive:
                         self.refusal, self.waiting = "slots", (f"exclusive work needs every slot up to "
                                                                f"{self.said['slotsMax']} free, and {busy} "
-                                                               f"{'is' if busy == 1 else 'are'} busy")
+                                                               f"{'is' if busy == 1 else 'are'} busy{source}")
                     elif self.whole_host:
                         self.blocker = "guaranteedSlots"
-                        asked = (f"; its width of {self.asked_width} reaches every guaranteed slot"
-                                 if self.asked_width > 1 else "")
                         self.refusal, self.waiting = "slots", (f"a whole-host lane needs every guaranteed slot "
                                                                f"(HEAVY_SLOTS={self.slots}) free, and {busy} "
-                                                               f"{'is' if busy == 1 else 'are'} busy{asked}")
+                                                               f"{'is' if busy == 1 else 'are'} busy{source}")
                     elif self.wide > self.slots and len(self.descriptors) >= self.slots:
                         # The guaranteed slots are its own: say what keeps the rest of its width from a slot beyond them.
                         self.waiting = self.waiting.replace(
@@ -2561,7 +2580,7 @@ class Admission:
                 self.blocker = "extraSlots"
                 self.refusal, self.waiting = "slots", (
                     f"a whole-host lane runs alone, so it needs every slot beyond the guaranteed ones up to "
-                    f"{self.said['slotsMax']} free too, and {len(beyond)} {'is' if len(beyond) == 1 else 'are'} busy")
+                    f"{self.said['slotsMax']} free too, and {len(beyond)} {'is' if len(beyond) == 1 else 'are'} busy{source}")
                 return self._held_back(state, "slots")
             # The CPU limit bounds a guaranteed slot too, unless this is the Mac's first admission. A slot beyond them
             # was judged as it was taken (_extra_refusal), and exclusive work is admitted only with nothing running.
@@ -2597,6 +2616,7 @@ class Admission:
                                                    **({"timingLane": self.timing_lane} if self.timing_lane else {}),
                                                    **({"wholeHost": True} if self.whole_host or self.wide else {}),
                                                    **({"width": self.wide} if self.wide else {}),
+                                                   **self.recorded_source,
                                                    **({"origin": self.origin} if self.origin else {}),
                                                    **work_place(), **unmoved_bound()}
                 publish_guard(self.guard, state)
@@ -3275,6 +3295,16 @@ def admission_kind(found):
     return "exclusive" if found.get("exclusive") else "wholeHost" if found.get("wholeHost") else None
 
 
+def kind_words(kind, found, model):
+    """How a holder or waiter takes its Mac, for `qk admissions now`: kind, with why it takes the whole Mac when it
+    does (`source unknown` when its record does not say), the model when model says to name it, and the foreground."""
+    whole = kind in ("exclusive", "whole-host")
+    beside = [name for name, taken in (("model", model),
+                                       ("foreground", found.get("foreground") is True)) if taken]
+    return kind + (f" ({slot_sources.words(found) or slot_sources.UNKNOWN})" if whole else "") \
+        + (f" with the {' and the '.join(beside)}" if beside else "")
+
+
 def activity_words(activity):
     """When the files a holder's work writes last changed (offload_host.holder_activity), in words, or None."""
     if not isinstance(activity, dict) or type(activity.get("quietSeconds")) not in (int, float): return None
@@ -3318,8 +3348,8 @@ def reclaimed_lines(reclaimed):
     if not reclaimed: return []
     lines = ["  reclaimed:"]
     for item in reclaimed:
-        kind = ("exclusive" if item.get("kind") == "exclusive" else "whole-host" if item.get("wholeHost") else "heavy") \
-            + (" with the model" if item.get("model") and item.get("kind") != "exclusive" else "")
+        kind = kind_words("exclusive" if item.get("kind") == "exclusive" else "whole-host" if item.get("wholeHost")
+                          else "heavy", item, item.get("model") and item.get("kind") != "exclusive")
         where = "every slot" if item.get("kind") == "exclusive" else \
             ", ".join(f"slot {slot}" for slot in item.get("slots") or []) or "no slot its files named"
         moment = item.get("reclaimedAt")
@@ -3383,9 +3413,9 @@ def now_lines(reading, at=None):
         else:
             lines.append("  holders:")
             for holder in holders:
-                kind = ("exclusive" if holder["exclusive"] else "whole-host" if holder["wholeHost"]
-                        else f"wide ({holder['width']} slots)" if holder.get("width") else "heavy") \
-                    + (" with the model" if holder["model"] and not holder["exclusive"] else "")
+                kind = kind_words("exclusive" if holder["exclusive"] else "whole-host" if holder["wholeHost"]
+                                  else f"wide ({holder['width']} slots)" if holder.get("width") else "heavy", holder,
+                                  holder["model"] and not holder["exclusive"])
                 if holder["exclusive"]: where = "every slot"
                 elif holder["slots"] is None: where = "a slot no file names"
                 else:
@@ -3423,7 +3453,7 @@ def now_lines(reading, at=None):
             for waiter in waiters:
                 kind = {"exclusive": "exclusive", "wholeHost": "whole-host", "ordinary": "heavy"}.get(waiter["kind"], waiter["kind"])
                 if waiter.get("width"): kind = f"wide ({waiter['width']} slots)"
-                if waiter.get("model"): kind += " with the model"
+                kind = kind_words(kind, waiter, waiter.get("model"))
                 if waiter.get("position") is not None: kind += f", priority place {waiter['position']}"
                 waited = f"waited {duration(waiter['waitedSeconds'])}" if waiter.get("waitedSeconds") is not None \
                     else "waited for an unknown time"
@@ -3716,6 +3746,13 @@ def free_locks(directory, maximum, identity):
     return named, replaced
 
 
+def logged_source(entry):
+    """What a guard entry records of its slots' source and of the foreground, for a log line of it: nothing for a field
+    it does not record."""
+    from . import offload_host
+    return {key: value for key, value in offload_host.source_of(entry).items() if value is not None}
+
+
 def free_holder(guard, directory, maximum, state, identity, condition, why, by=None, stop=True):
     """Free a guard entry whose owner admission cannot confirm running, its state ended or unknown (liveness), at
     once: stop what is left of it (stop_holder), remove the entry, and the guard with its last one, and its process
@@ -3739,7 +3776,8 @@ def free_holder(guard, directory, maximum, state, identity, condition, why, by=N
     line = {"event": "reclaimed", "identity": identity, "pid": entry["pid"],
             "kind": "exclusive" if entry.get("exclusive") else "model" if entry.get("model") else "heavy",
             "label": str(entry.get("label"))[:LABEL_LIMIT], "uncertain": bool(entry.get("uncertain")),
-            **({"wholeHost": True} if entry.get("wholeHost") else {}), "process": condition, "why": why,
+            **({"wholeHost": True} if entry.get("wholeHost") else {}), **logged_source(entry),
+            "process": condition, "why": why,
             "slots": [int(name[4:]) for name in named if name.startswith("slot")],
             "model": bool(entry.get("model") or entry.get("exclusive")), "replaced": replaced, **stopped,
             **({"by": by} if by else {})}
@@ -4019,7 +4057,7 @@ def reclaim(guard, state, identity, automatic=False):
     with contextlib.suppress(OSError): path.unlink(missing_ok=True)
     append_log({"event": "recovered", "identity": identity, "pid": entry["pid"],
                 "kind": "exclusive" if entry.get("exclusive") else "model" if entry.get("model") else "heavy",
-                "label": entry["label"][:LABEL_LIMIT], "uncertain": bool(entry.get("uncertain")),
+                "label": entry["label"][:LABEL_LIMIT], "uncertain": bool(entry.get("uncertain")), **logged_source(entry),
                 "commands": commands, "processes": processes, "spaces": spaces,
                 **({"automatic": True} if automatic else {})})
     return True, (f"Recovered {name}: " + (f"nothing of its {commands} unsettled command(s) still runs, among {processes} "
@@ -4119,7 +4157,7 @@ def remove(owner, why, out=print):
             with contextlib.suppress(OSError): path.unlink(missing_ok=True)
         append_log({"event": "recovered", "identity": identity, "pid": entry["pid"],
                     "kind": "exclusive" if entry.get("exclusive") else "model" if entry.get("model") else "heavy",
-                    "label": entry["label"][:LABEL_LIMIT], "uncertain": bool(entry.get("uncertain")),
+                    "label": entry["label"][:LABEL_LIMIT], "uncertain": bool(entry.get("uncertain")), **logged_source(entry),
                     "commands": 0, "processes": 0, "spaces": 0, "byHand": True, "unproven": unproven,
                     "why": why.strip()[:LABEL_LIMIT]})
         out(f"Removed {name} by hand: {unproven}, and nothing its owner may have started was found running. Its entry "
@@ -4366,7 +4404,9 @@ def main(argv=None):
     from queuekeeper.processes import forwarding_signals, supervise
     try:
         with forwarding_signals(), Admission(" ".join(command), args.exclusive, args.timeout, args.model,
-                                             args.whole_host, supervised=True, width=args.width) as admission:
+                                             args.whole_host, supervised=True, width=args.width,
+                                             slot_source=slot_sources.EXCLUSIVE_OPTION if args.exclusive else
+                                             slot_sources.WHOLE_HOST_OPTION if args.whole_host else None) as admission:
             environment = dict(os.environ)
             return supervise(command, cwd=Path.cwd(), env=environment, on_stop=admission.interrupted)
     except (AdmissionRecordError, Withdrawn) as error:

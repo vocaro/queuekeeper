@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "src/python/queuekeeper"
 REPORTING = "admission_reporting"
 ROOTS = ("Admission", "heavy_slot")
-# The standard modules a calculation needs, and the one core module it reads, which needs no other.
-ALLOWED = {"collections", "datetime", "re", ".backfill"}
-ALLOWED_BEHIND = {"backfill": {"collections"}}
+# The standard modules a calculation needs, and the core modules it reads, which need no other.
+ALLOWED = {"collections", "datetime", "re", ".backfill", ".slot_sources"}
+ALLOWED_BEHIND = {"backfill": {"collections"}, "slot_sources": set()}
 # Built-ins that would get around the list of imports.
 REACHES = {"__import__", "eval", "exec", "compile", "open", "globals", "vars"}
 # What no import of the reporting module may bring with it.

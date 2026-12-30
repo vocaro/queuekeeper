@@ -532,7 +532,7 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
             with resources.Admission(workload.lane, environment=claim, timeout=0 if if_free else 5400,
                                      exclusive=config.resource_of(workload.lane, lane) == 'exclusive',
                                      model=bool(lane.get('model')), whole_host=bool(lane.get('wholeHost')),
-                                     width=config.lane_width(lane) or 1):
+                                     width=config.lane_width(lane) or 1, slot_source=config.slot_source(lane)):
                 admission_seconds = time.monotonic() - admission_started
                 attempt = claim.attempt
                 try:

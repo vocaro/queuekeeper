@@ -143,6 +143,8 @@ def hold_place(request, control=0, say=print):
     arrived = time.time() - (max(0.0, float(age)) if isinstance(age, (int, float)) and not isinstance(age, bool) else 0.0)
     record = {"identity": identity, "pid": os.getpid(), "start": born, "label": str(request.get("label") or "a lane")[:160],
               "queuedAt": arrived, "wholeHost": True, "heldFor": str(request.get("from") or "another Mac")[:160]}
+    # Why the lane takes the whole Mac, for this Mac's reports (slot_sources).
+    record.update({key: request[key] for key in ("slotSource", "askedWidth", "foreground") if key in request})
     if isinstance(request.get("checkoutPool"), dict): record["checkoutPool"] = request["checkoutPool"]
     stopped = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import plugins as hooks, isolation, lane_timing, pins, sandbox, function_map, toolchains
+from . import plugins as hooks, isolation, lane_timing, pins, sandbox, function_map, slot_sources, toolchains
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[3]
 # The plugins a project gets when its queuekeeper.json names none, and that a command with no project loads.
@@ -1579,6 +1579,13 @@ def lane_width(lane):
     if value == "jobs":
         return lane.get("jobs", len(lane["parallel"])) if "parallel" in lane else unittest_jobs(lane.get("command"))
     return value if type(value) is int else None
+
+
+def slot_source(lane):
+    """What in a lane's or group's configuration takes the whole Mac, as its admission records it (slot_sources), or
+    None. A declared width does so only on a Mac whose slots it reaches, which that Mac's admission tells."""
+    if lane.get("resource") == "exclusive": return slot_sources.EXCLUSIVE_LANE
+    return slot_sources.WHOLE_HOST_LANE if lane.get("wholeHost") else None
 
 
 def width(name, lane):

@@ -94,6 +94,7 @@
     "queuekeeper.run_progress",
     "queuekeeper.sandbox",
     "queuekeeper.shims",
+    "queuekeeper.slot_sources",
     "queuekeeper.stall_shadow",
     "queuekeeper.stopped_lane",
     "queuekeeper.toolchain_install",

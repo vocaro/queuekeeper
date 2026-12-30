@@ -51,7 +51,8 @@ def admission(reading, role, identifier, names=None):
     fields = ("identity", "request", "label", "pid", "start", "origin", "process", "kind", "model", "slots",
               "wholeHost", "exclusive", "admittedAt", "heldSeconds", "waitedSeconds", "position", "queued",
               "refusal", "reason", "sampledSeconds", "stale", "away", "lastAskedSeconds", "holdsBack",
-              "stranded", "cpuPercent", "progress", "admissionKind", "brief", "environment", "lane")
+              "stranded", "cpuPercent", "progress", "admissionKind", "brief", "environment", "lane",
+              "width", "slotReason", "foreground")
     for host_ in (reading or {}).get("hosts", []):
         inventory = host_.get("environmentView") or {}
         if role not in (host_.get("role"), host_.get("id"), inventory.get("parentId")) or not role: continue
@@ -363,9 +364,13 @@ def admission_words(found):
                 ("Next check on the parent Mac", "qk doctor --check-only" if guest["state"] == "quarantined" else
                  "qk farm vm list --json" if shown_guest["warning"] else None, None)]
         return {**shown, "heading": "VM guest details", "title": shown_guest["title"], "facts": words.facts(rows)}
+    whole = found.get("admissionKind") in ("wholeHost", "exclusive") and not found.get("width")
+    source = found.get("slotReason") or "unknown"
     rows = [("Host", found.get("host")), ("Status", "Waiting" if waiting else "Running"),
             ("Elapsed", words.span(elapsed) if words.number(elapsed) else None),
-            ("Admission", KINDS.get(found.get("admissionKind"))), ("Process", found.get("process")),
+            ("Admission", KINDS.get(found.get("admissionKind"))),
+            ("Why the whole Mac", source[:1].upper() + source[1:] if whole else None),
+            ("Foreground", {True: "Taken", False: "Not taken"}.get(found.get("foreground"))), ("Process", found.get("process")),
             ("Process ID", found.get("pid")), ("Priority position", found.get("position")),
             ("Slots", ", ".join(map(str, found["slots"])) if isinstance(found.get("slots"), list) else None),
             ("CPU", f"{found['cpuPercent']:.1f}%" if words.number(found.get("cpuPercent")) else None),

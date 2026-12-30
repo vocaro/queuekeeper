@@ -3447,6 +3447,17 @@ def width_of(entry):
     return width if type(width) is int and width > 1 else None
 
 
+def source_of(entry):
+    """What an admission's guard entry, queue or wait record, or log line says of why it takes the whole Mac and of the
+    Mac's foreground (slot_sources): slotSource, askedWidth and foreground, each None when the record does not say, as an
+    older toolkit's does not. A source this version does not know is passed on as it is."""
+    entry = entry if isinstance(entry, dict) else {}
+    source, width, foreground = (entry.get(key) for key in ("slotSource", "askedWidth", "foreground"))
+    return {"slotSource": source[:32] if isinstance(source, str) and source else None,
+            "askedWidth": width if type(width) is int and width > 1 else None,
+            "foreground": foreground if isinstance(foreground, bool) else None}
+
+
 def capacity(own=None, *, diagnostic=False, before=None):
     """This Mac's spare capacity for heavy work, which `qk run` reads on the Macs before it chooses one
     (remote.spare; historical issue 168): its guaranteed slots and their maximum; the slots busy among those
@@ -3457,7 +3468,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
     None (kept; own is the asking work's own place, historical issue 186), and whether it keeps every slot, as a
     whole-host lane does and a wide one does not (keptAll, vocaro/queuekeeper#536); the label of the exclusive request
     queued ahead that holds every later request back, or None (queuedExclusive, historical issue 191), both
-    read by queued_ahead; the seconds since admission last took a slot, None when it never has (sinceAdmission),
+    read by queued_ahead; why each of these takes the whole Mac, under the same names (sources, source_of); the seconds since admission last took a slot, None when it never has (sinceAdmission),
     HEAVY_SETTLE_SECONDS (settle) and its memory pressure level, None when unread (memory), by which its admission
     withholds a slot beyond the guaranteed ones (resources.Admission._extra_refusal, historical issue 201); and
     its console screen (screen), which a lane that needs it unlocked reads; and the kinds of work it takes, its
@@ -3507,6 +3518,12 @@ def capacity(own=None, *, diagnostic=False, before=None):
             # guaranteed slots only (vocaro/queuekeeper#536).
             "keptAll": kind == "wholeHost" and not width_of(ahead),
             "queuedExclusive": label(ahead, "an unnamed request") if kind == "exclusive" else None,
+            # Beside the labels above, which an older toolkit reads alone.
+            "sources": {"wholeHost": [source_of(owner) for owner in running if owner.get("wholeHost")
+                                      and not owner.get("exclusive") and not width_of(owner)],
+                        "exclusive": [source_of(owner) for owner in running if owner.get("exclusive")],
+                        "kept": source_of(ahead) if kind == "wholeHost" and not width_of(ahead) else None,
+                        "queuedExclusive": source_of(ahead) if kind == "exclusive" else None},
             "sinceAdmission": since_admission(directory, found["slotsMax"]), "settle": found["settleSeconds"],
             "memory": memory_level(), "screen": screen(), **limit_sources(sources),
             "takes": settings["takes"], "takesSet": settings["set"], "labels": settings["labels"],
@@ -3944,7 +3961,7 @@ def reclaimed_lately(at):
             if isinstance(entry.get(key), list) else []
         found.append({"identity": entry["identity"][:64], "label": str(entry.get("label") or "an unnamed owner")[:160],
                       "pid": entry.get("pid") if type(entry.get("pid")) is int else None,
-                      "kind": str(entry.get("kind"))[:32], "wholeHost": entry.get("wholeHost") is True,
+                      "kind": str(entry.get("kind"))[:32], "wholeHost": entry.get("wholeHost") is True, **source_of(entry),
                       "slots": whole("slots"), "model": entry.get("model") is True,
                       "process": entry.get("process") if entry.get("process") in ("ended", "unknown") else None,
                       "why": str(entry.get("why") or "")[:300] or None,
@@ -4247,7 +4264,7 @@ def admissions_now(at=None):
                             "sleptSeconds": slept_while(owner.get("asleep")),
                             "exclusive": exclusive,
                             "wholeHost": owner.get("wholeHost") is True and not width_of(owner),
-                            "width": width_of(owner),
+                            "width": width_of(owner), **source_of(owner),
                             "origin": origin_of(owner.get("origin")),
                             "model": owner.get("model") is True or exclusive,
                             # Slots its files name; None for an entry that held a slot no file still names, such as one
@@ -4385,6 +4402,7 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
             "pid": waiter.get("pid") if type(waiter.get("pid")) is int else record.get("pid"), "process": process,
             "position": position, "queued": bool(waiter), "waitedSeconds": None if total is None else round(total, 1),
             "refusal": record.get("refusal"), "reason": record.get("reason"), "origin": origin_of(record.get("origin")),
+            **{key: value if value is not None else source_of(record)[key] for key, value in source_of(waiter).items()},
             "sampledSeconds": None if sampled is None else round(max(0.0, at - sampled), 1),
             "stale": sampled is not None and at - sampled > NOW_STALE,
             # A queued request with no record that asked lately is asking here, under a toolkit that writes no record or

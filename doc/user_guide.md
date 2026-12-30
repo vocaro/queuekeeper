@@ -3784,7 +3784,32 @@ it waits behind exclusive work queued ahead of it: ExampleApp bench, which needs
 Times are the Mac's local time. "Usually done by" is the admission time plus the p90 of the lane's
 passing runs on that Mac. The end is unknown for work with no lane history, such as
 `qk admit -- COMMAND`, for a lane with too few passing runs there, and for one past its usual time.
-At most three are named, then "and N more". The reasons are:
+At most three are named, then "and N more".
+
+When work takes the whole Mac, the reason says what asked for it: in parentheses after the name of
+work that is ahead or running, and at the end when the request itself needs every slot:
+
+```text
+it waits behind exclusive work holding the host: ExampleApp bench (asked for with `--exclusive`, and it also takes the Mac's foreground)
+a whole-host lane needs every guaranteed slot (HEAVY_SLOTS=3) free, and 1 is busy; its configured width of 8 reaches the Mac's slot limit
+```
+
+| Words | `slotSource` | Asked for by |
+|---|---|---|
+| ``asked for with `--exclusive` `` | `exclusiveOption` | `qk admit --exclusive` or `qk remote admit --exclusive` |
+| `its lane is configured as exclusive` | `exclusiveLane` | `"resource": "exclusive"` on the lane |
+| `its lane is configured as whole-host` | `wholeHostLane` | `"wholeHost": true` on the lane or its group |
+| `its configured width of N reaches the Mac's slot limit` | `laneWidth` | `"width": N` on the lane or its group, on a Mac whose `slotsMax` is N or less |
+| `its VM's width of N reaches the Mac's slot limit` | `environmentWidth` | The slots an isolated lane's VM profile costs, on such a Mac |
+| `setting up a VM takes the whole Mac` | `vmSetup` | Queuekeeper's own VM baseline setup |
+
+The Mac's foreground is separate: it is one run's use of the screen, keyboard and speech, and takes no
+slot. A foreground job needs only the slots its request asks for, so a one-slot one runs beside a background
+gate that leaves a slot free. Work that asked for both says both. No parentheses means that the record
+names no source, as one from an older Queuekeeper does: the message says what is held, and the reason is
+unknown.
+
+The kinds of reason are:
 
 | Kind | Waiting for |
 |---|---|
@@ -3905,7 +3930,13 @@ qk admissions waits [--since WHEN] [--kind screen]   # how often and how long la
 `qk admissions now` asks every Mac at once and changes nothing. For each holder it shows the
 slots, kind, hold time, CPU, and where the work comes from: repository, branch, worktree, agent
 session and Mac; a lane the merge queue's worker started says `from the merge queue, round R (entries A, B)`
-before these, with no session, and the JSON origin's `queue` field says the same; for each waiter, its wait and reason. A Mac it can't read within 10 seconds is
+before these, with no session, and the JSON origin's `queue` field says the same; for each waiter, its wait and reason.
+A holder or waiter that takes the whole Mac names what asked for it, as in ``exclusive (asked for with `--exclusive`)``
+([the sources](#waiting)), or says `source unknown` when its record names none. Work that asked for the Mac's
+foreground says `with the foreground`, whatever slots it takes. In JSON, each has `slotSource`, `askedWidth`
+(the width, for work that takes the whole Mac by one) and `foreground` (true or false). Each is null when the record does
+not say, and `slotSource` is also null for work that takes less than the whole Mac. `foreground` is about the request
+itself: a device reservation a session made by hand is in `qk devices status`. A Mac it can't read within 10 seconds is
 shown as unknown, never idle. Its reason says whether the Mac's ssh port still took a connection: one
 that did is there, but too busy or on too slow a link to answer in time, and one that did not is
 likely off or away from the network. Paused Macs stay in the report with their recorded reason, session and time
@@ -3954,6 +3985,9 @@ lane within its configuration. A wait comparison needs matching workload evidenc
 timed run. The timing history records project and lane names and may record a revision. The
 kept receipt at that revision describes only the latest retained run, so it cannot identify
 the workload behind earlier timing samples. The wait comparison is unknown.
+
+`qk admissions log` counts what asked for the whole Mac in each group, with requests from older versions as
+`unrecorded`, and how many asked for the foreground. A group with no recorded source shows no count.
 
 `qk admissions log --wait-breakdown` groups requests into whole-host, one-slot, and exclusive work.
 It estimates time by blocker in proportion to each request's refused attempts. Whole-host requests

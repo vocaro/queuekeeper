@@ -66,6 +66,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/worktree_links.py` | What a renamed or moved folder does to the links between worktrees and their repository: `qk doctor`'s findings, and the repair of Queuekeeper's own checkouts |
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac, and the commands that read its logs and print them |
 | `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions log` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
+| `src/python/queuekeeper/slot_sources.py` | What asked for the whole Mac, and whether the foreground was asked for beside it, in words |
 | `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: surveys, offers and dispatch |
 | `src/python/queuekeeper/placement.py` | Which Macs may take work and in what order, [from readings alone](#what-decides-and-what-reaches-the-macs) |
 | `src/python/queuekeeper/offload_host.py` | The standalone receiver of that work, run by the other Mac's system Python before any checkout: it imports nothing from the toolkit ([the build farm inside](#the-build-farm-inside)) |
@@ -4071,6 +4072,8 @@ admission.
 | `kind`, `label` | every line | `heavy`, `model` or `exclusive`; up to 160 characters |
 | `slots` | `admitted`, `ended` | The slots held |
 | `wholeHost` | `admitted`, newer `withdrawn` | True for a whole-host request. New withdrawals also record false explicitly. |
+| `slotSource`, `askedWidth` | lines of a request that takes the whole Mac | What asked for it, a key of `slot_sources.WHOLE_MAC`, and the width for a source that is one. Absent from an older version's lines, whose source is unknown |
+| `foreground` | `admitted`, `withdrawn`, recovery lines | Whether the request itself asked for the Mac's foreground. Absent from an older version's lines |
 | `waited`, `held` | `admitted`/`withdrawn`, `ended` | Seconds to admission; seconds held |
 | `settled` | exclusive `ended` | The settle wait's `seconds`, last `busy` and whether it read `quiet` |
 | `holders`, `load`, `busy` | `admitted`, `withdrawn` | Admissions in the guard, load and busy share when asked |
@@ -4082,6 +4085,14 @@ admission.
 | `passedExclusive` | the `admitted` line of a request that passed queued exclusive work | A list, one item for each exclusive request passed: its `request` id (its own `admitted` line's `identity`, unless it waited in several slices), `pid`, `label` and `askedAt` (when it first asked), and the `holder` that allowed it, the longest running from before it: `identity` (as in that work's own lines), `label` and `admitted` |
 | `outcome` | `ended`, `withdrawn` | `released`, `not-started`, `stopped`, `timed-out`, `uncertain`; or `timed-out`, `stopped`, `failed` |
 | recovery fields | `recovered`, `reclaimed` | Census counts, `automatic` or `byHand` with `why`; what was signaled, survived and replaced, and `by` |
+
+The guard entry, the queue record and the waiting request's record carry the same three fields, which only
+reports read: no admission rule may. `offload_host.source_of` reads them from any record and gives null for
+one that is missing or has a wrong type. They are not among `resources.LATER`, whose types admission checks,
+so a Mac with another version never refuses a guard for them. Work sent to another Mac is admitted there by its own
+command and configuration, which says its source again. Only a place held there carries the sender's
+(`place_holder.py`). `offload_host.capacity` gives them for the work it names, as `sources`, beside the
+labels an older version reads alone.
 
 An `admitted` line with no `ended` line is still held, or was killed and a `recovered` line will
 follow. The refusal kinds are those of the waiting messages. Older lines lack some fields, and may
