@@ -2427,6 +2427,8 @@ class GateWatch:
         self.queue, self.checkout, self.role = worker.queue, worker.checkout, worker.role
         self.lane, self.began, self.log = lane, began, log
         self.dispatch = dispatch
+        # When the dispatch was first seen sent to a Mac.
+        self.sent = None
         # Whether the worker log has said it is stuck (stuck).
         self.said_stuck, self.say = False, worker.say
         self.stopped = threading.Event()
@@ -2456,8 +2458,10 @@ class GateWatch:
         if self.dispatch:
             with contextlib.suppress(OSError, ValueError):
                 receipt = json.loads(isolation_receipts.path_of(self.checkout, self.dispatch).read_text())
-                if receipt.get("dispatch") == self.dispatch and offload_host.environment_label(receipt.get("parentId")):
-                    selection["environmentParent"] = receipt["parentId"]
+                if receipt.get("dispatch") == self.dispatch and offload_host.environment_label(receipt.get("parentId")) \
+                        and receipt.get("stage") != "project-vm-limit":  # Sent nowhere yet: the project's own limit holds it.
+                    if self.sent is None: self.sent = time.time()
+                    selection.update(environmentParent=receipt["parentId"], environmentSince=self.sent)
                     if offload_host.environment_label(receipt.get("physicalHost")):
                         selection["environmentHost"] = receipt["physicalHost"]
         # waitingOn is the Mac the wait is for, by the record's own words, which qk queue doctor reads (#89).

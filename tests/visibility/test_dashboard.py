@@ -240,6 +240,11 @@ class Panels(Fixture):
         waiting = next(one for one in answer["flow"]["gates"] if one["role"] == "third")
         self.assertIn("Waiting for VM reader-ui", waiting["sub"])
         self.assertIn("VM limit is full", waiting["tip"])
+        for state, doing in (("sent", "Sent to the VM's Mac"), ("checking", "Checking the original VM")):
+            with self.subTest(state), patch.object(farm.views, "gate_environment", return_value={"state": state, "profile": "reader-ui"}):
+                shown = farm.present({"hosts": [host], "flow": model, "deviceRecord": None})["flow"]["gates"][0]
+            self.assertIn(doing, shown["sub"])
+            self.assertFalse(shown["waiting"])
         self.assertEqual(len(answer["devices"]["devices"]), 1)
         link = guests[0]["link"]
         detail = farm.admission_words(farm.admission(found, link["host"], link["admission"]))

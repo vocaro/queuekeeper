@@ -2479,7 +2479,9 @@ class Admission:
                         # whole-host lane: the safe reading of a width it does not know.
                         **({"wholeHost": True} if self.whole_host or self.wide else {}),
                         **({"width": self.wide} if self.wide else {}), **self.recorded_source,
-                        **({"ordinary": True} if self.ordinary else {})}
+                        **({"ordinary": True} if self.ordinary else {}),
+                        **({"environment": {key: self.environment.registration[key] for key in ("provider", "profile")},
+                            "environmentDispatch": self.environment.dispatch} if self.environment is not None else {})}
                 # Insert before a later dated arrival; undated legacy records retain their existing order.
                 index = next((index for index, waiter in enumerate(waiters)
                               if waiter.get("queuedAt", float("-inf")) > self.ordered), len(waiters))
@@ -2625,8 +2627,14 @@ class Admission:
             try:
                 if self.environment is not None:
                     from . import offload_host
+                    # Reading an original VM's disk can take most of a minute, before any attempt is recorded, so the
+                    # queue says it for whoever asks what the request waits for (environment_views.gate, #736).
+                    mine["checking"] = True
+                    self._record(waiters)
                     try: self.environment.acquire(self)
                     except offload_host.EnvironmentBusy as busy:
+                        mine.pop("checking")
+                        self._record(waiters)
                         self._release()
                         self.refusal, self.waiting = "environment", str(busy)
                         return False

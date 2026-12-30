@@ -247,6 +247,32 @@ class Environments(unittest.TestCase):
         hostile["environmentInventory"]["registrations"][0]["profile"] = "<script>"
         self.assertEqual(self.answer([hostile], previous=[])["hosts"][0]["environmentView"]["state"], "unknown")
 
+    def test_a_run_sent_to_a_known_mac_is_sent_then_waiting_then_checking_and_else_unknown(self):
+        """vocaro/queuekeeper#736."""
+        now, dispatch = time.time(), "e" * 32
+        gate = {"lane": "ui-9", "environment": {"kind": "clean-vm", "profile": "reader-ui"}, "environmentDispatch": dispatch,
+                "environmentParent": "Worker-UUID", "environmentHost": "studio"}
+
+        def shown(since, *, at=None, **waiter):
+            host = vm_host(at=at)
+            if waiter:
+                host["waiters"].append({"identity": "fourth", "environment": {"provider": "tart", "profile": "reader-ui"},
+                                        "environmentDispatch": dispatch, **waiter})
+            # The Now view reads the Macs' environments as kept, without their waiters.
+            hosts = views.environment_hosts(self.answer([host], previous=[]))
+            return views.gate_environment(hosts, {**gate, "environmentSince": since}, "reader", "r1")
+
+        self.assertEqual(shown(now)["state"], "sent")
+        waiting = shown(now - 600, checking=False)
+        self.assertEqual((waiting["state"], waiting["reason"], waiting["physicalHost"]), ("waiting", "Awaiting admission", "studio"))
+        checking = shown(now - 600, checking=True)
+        self.assertEqual(checking["state"], "checking")
+        for found in (shown(now), waiting, checking): self.assertNotIn("next", found)
+        # A run its Mac does not know of, one whose Mac was last read too long ago, and one of another dispatch.
+        for unknown in (shown(now - 600), shown(now - 600, at=now - 90, checking=True),
+                        shown(now - 600, checking=True, environmentDispatch="f" * 32), shown(None)):
+            self.assertEqual((unknown["state"], unknown["next"]), ("unknown", "qk doctor --check-only"))
+
     def test_an_offline_mac_is_neither_unread_nor_bad_and_a_lost_one_is_both(self):
         host = {key: value for key, value in vm_host().items() if key != "environmentInventory"}
         kept = views.environment_hosts(self.answer([vm_host()], previous=[]))

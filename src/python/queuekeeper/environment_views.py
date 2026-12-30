@@ -1,10 +1,13 @@
 """Public, read-only environment facts for the farm. The journal and placement survey belong to the parent Mac."""
 from datetime import datetime
+import time
 
 from . import offload_host, providers, remote
 
 
 FRESH = 60.0
+# Seconds after a run is sent to its Mac during which no reading of that Mac need show it yet.
+SENDING = 60.0
 
 
 def waiter_fields(waiter):
@@ -102,10 +105,14 @@ def observed(host, inventory, now):
                             **keychain(item),
                             "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
                             "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
+    # The dispatches in the parent's admission queue, which no attempt records yet, and whether the parent is checking
+    # the original for one of them now (resources.Admission).
+    requests = [{"dispatch": waiter["environmentDispatch"], "checking": waiter.get("checking") is True}
+                for waiter in host.get("waiters") or [] if offload_host.attempt_id(waiter.get("environmentDispatch"))]
     count, used = placement.get("vmCount"), placement.get("vmInUse")
     capacity = {"limit": count, "used": used} if all(type(n) is int and n >= 0 for n in (count, used)) else None
     return age({"parentId": parent, "observedAt": at, "state": "observed", "profiles": profiles,
-                "attempts": attempts, "capacity": capacity}, now)
+                "attempts": attempts, "requests": requests, "capacity": capacity}, now)
 
 
 def requirement(value):
@@ -128,7 +135,9 @@ def selector(host):
 
 
 def gate(hosts, found, repository, round_, peers=()):
-    """Never substitute an older lease of the same job for an explicitly identified dispatch."""
+    """Never substitute an older lease of the same job for an explicitly identified dispatch. Until its Mac records an
+    attempt, a dispatch is sent, then waiting or checking there, as that Mac's admission queue says; one that a fresh
+    reading does not show within SENDING seconds of being sent is unknown."""
     request = requirement(found.get("environment"))
     identifier, dispatch = found.get("environmentAttempt"), found.get("environmentDispatch")
     exact = identifier or dispatch
@@ -171,11 +180,22 @@ def gate(hosts, found, repository, round_, peers=()):
                 "physicalHost": selector(host) or attempt["parentId"], "fresh": fresh,
                 **{key: attempt[key] for key in ("parentId", "profileRevision", "elapsedSeconds") if key in attempt},
                 **({"next": diagnostic(request, selector(host))} if not fresh or state == "quarantined" else {})}
-    if matches or identifier or found.get("environmentParent"):
+    parent = found.get("environmentParent")
+    if parent and request and dispatch and not matches and not identifier:
+        # The run was sent to a known Mac, whose journal has no attempt of it before its admission is done.
+        named = {**request._asdict(), "dispatch": dispatch, "parentId": parent, "physicalHost": found.get("environmentHost") or parent}
+        queued = next((one for host in hosts for one in (host.get("environmentView") or {}).get("requests") or []
+                       if host["environmentView"].get("state") == "observed" and host["environmentView"]["parentId"] == parent
+                       and one["dispatch"] == dispatch), None)
+        if queued: return {**named, "state": "checking"} if queued["checking"] else \
+            {**named, "state": "waiting", "reason": "Awaiting admission"}
+        since = found.get("environmentSince")
+        if type(since) in (int, float) and 0 <= time.time() - since < SENDING: return {**named, "state": "sent"}
+    if matches or identifier or parent:
         result = {**(request._asdict() if request else {}), "state": "unknown", "reason": "Placement unknown",
                   "next": "qk doctor --check-only"}
         if dispatch: result["dispatch"] = dispatch
-        if parent := found.get("environmentParent"):
+        if parent:
             result.update(parentId=parent, physicalHost=found.get("environmentHost") or parent,
                           reason="Awaiting attempt observation")
         return result

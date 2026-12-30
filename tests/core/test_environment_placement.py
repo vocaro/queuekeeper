@@ -284,6 +284,26 @@ class ParentAdmission(AdmissionMac):
         self.provider.copy.verify.assert_not_called()
         self.assertEqual(self.provider.cleaned, [])
 
+    def test_the_queue_says_which_run_waits_and_when_its_original_is_being_checked(self):
+        """vocaro/queuekeeper#736: the check comes before any attempt is recorded."""
+        inspect, seen = self.provider.inspect, []
+        def checked(provider, source):
+            seen.extend(host.admissions_now()["waiters"])
+            return inspect(provider, source)
+        with self.real_processes(), patch.object(self.provider, "inspect", side_effect=checked):
+            claim = self.claim(self.first)
+            with resources.Admission("guest", environment=claim, timeout=0):
+                self.assertEqual([(row["environmentDispatch"], row.get("checking")) for row in seen], [(claim.dispatch, True)])
+                self.assertEqual(seen[0]["environment"], {"provider": VM[0], "profile": VM[1]})
+                self.assertEqual(host.admissions_now()["waiters"], [])
+                waiting = self.claim(self.second)
+                waited = resources.Admission("two", environment=waiting, timeout=0)
+                with patch.dict(os.environ):
+                    os.environ.pop(resources.TOKEN)
+                    self.assertFalse(waited._attempt())
+                [row] = host.admissions_now()["waiters"]
+                self.assertEqual((row["environmentDispatch"], row.get("checking")), (waiting.dispatch, None))
+
     def test_recheck_stale_offer_and_new_budget_releases_partial_slots(self):
         with self.assertRaisesRegex(ValueError, "different physical Mac"):
             resources.EnvironmentClaim(self.registry, self.first, parent_id="former-mac")

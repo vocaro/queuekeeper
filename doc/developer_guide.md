@@ -5622,8 +5622,10 @@ chat link. Without either it returns the verdict, current round, and general que
 For isolated work, `GateWatch` records the request and dispatch before delivery. The receiver survey
 includes the same opaque dispatch, validated like an attempt ID. `views.gate_environment` matches
 that dispatch and any known parent and attempt before consulting job identity for older readings.
-A new dispatch cannot adopt a late observation by lane alone. A selected parent without an observed
-lease is still awaiting confirmation. The VM links
+A new dispatch cannot adopt a late observation by lane alone. Until the selected parent's journal has
+an attempt, its admission queue says what the dispatch does there: it is `waiting` for admission, or
+`checking` while admission reads the original VM's disk. For the first minute after it was sent it is
+`sent` when that Mac's reading doesn't show it. After that its placement is `unknown`. The VM links
 to a Farm guest. Neither pane reads a provider. A gate’s optional `environment` is a text and a link.
 The pane flattens that text into facts only for a matching repository and session gate. The scoped
 lists may also contain `finished` rows for up to three recent isolated entries.

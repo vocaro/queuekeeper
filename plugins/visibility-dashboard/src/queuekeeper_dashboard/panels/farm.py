@@ -236,7 +236,8 @@ def condition_words(found, where, holding=(), over=False):
     return shown
 
 
-PHASES = {"reserved": "Reserved", "preparing": "Preparing guest", "ready": "Guest ready", "running": "Running",
+PHASES = {"sent": "Sent to the VM's Mac", "checking": "Checking the original VM", "reserved": "Reserved",
+          "preparing": "Preparing guest", "ready": "Guest ready", "running": "Running",
           "collecting": "Collecting evidence", "disposing": "Verifying disposal", "released": "Released",
           "quarantined": "Cleanup quarantined"}
 PROFILE_STATES = {"ready": "Ready", "pending": "Pending verification", "full": "Full", "uncertain": "Cleanup uncertain",
@@ -453,6 +454,8 @@ def flow_words(model, repository, hosts=()):
             doing, waiting = "Waiting for VM " + placement["profile"], placement.get("reason") or "Waiting for VM"
         elif placement.get("state") == "unknown":
             doing, waiting = "VM placement unknown", placement["reason"]
+        elif placement.get("state") in ("sent", "checking"):
+            doing, waiting = PHASES[placement["state"]], None
         elif placement.get("attempt"):
             doing = ("" if placement["fresh"] else "Last seen: ") + PHASES[placement["state"]]
             waiting = None

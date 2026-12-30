@@ -10,7 +10,7 @@ import time
 from . import now as sections, sources
 
 GATE = ("lane", "mac", "began", "waiting", "waitingSince", "stuck", "entries", "environmentAttempt", "environmentDispatch",
-        "environmentParent", "environmentHost", "environment", "isolation")
+        "environmentParent", "environmentHost", "environmentSince", "environment", "isolation")
 # An entry that came back is mentioned for this long.
 NEWS = 3600
 # The busiest agents (agent) the flow map gives a node of their own; the others share one.

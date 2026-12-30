@@ -4391,10 +4391,13 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
     withdrawable = (process == "running" and bool(record.get("withdrawOwner") or waiter.get("withdrawOwner"))
                     and waiter.get("request") == request and waiter.get("withdrawRequested") is not True
                     and (not offered or bound or waiter.get("offerPreparing") is True))
-    environment = record.get("environment")
+    environment = record.get("environment") or waiter.get("environment")
     try: provider, profile = environment_key(environment["provider"], environment["profile"])
     except (KeyError, TypeError, ValueError): environment = None
     else: environment = {"provider": provider, "profile": profile}
+    # The isolated run a request with an environment belongs to, and whether its original is being checked now.
+    dispatched = {"environmentDispatch": waiter["environmentDispatch"]} if attempt_id(waiter.get("environmentDispatch")) else {}
+    if waiter.get("checking") is True: dispatched["checking"] = True
     return {"identity": waiter.get("identity") or record.get("identity"), "request": request, "kind": kind,
             **({"withdrawable": True} if withdrawable else {}), **({"offered": True} if offered else {}),
             **({"offerDispatch": dispatch} if bound else {}),
@@ -4410,7 +4413,7 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
             "away": not record and (kept or seen is None or at - seen > NOW_STALE),
             "lastAskedSeconds": None if asked is None else round(max(0.0, at - asked), 1),
             "holdsBack": None if record or seen is None else at - seen < hold, **({"lane": lane} if lane else {}),
-            **({"environment": environment} if environment else {})}
+            **({"environment": environment, **dispatched} if environment else {})}
 
 
 def origin_of(found):

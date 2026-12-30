@@ -52,7 +52,7 @@ def headline(state):
 
 
 def environment_lines(record, width):
-    status = {"running": "Testing", "disposing": "Verifying disposal", "released": "Disposal confirmed",
+    status = {"sent": "Sent, not seen there yet", "checking": "Checking the original VM", "running": "Testing", "disposing": "Verifying disposal", "released": "Disposal confirmed",
               "quarantined": "Cleanup quarantined, no verdict", "unconfirmed": "Cleanup uncertain",
               "blocked": "Earlier cleanup uncertain", "unavailable": "No capable executor",
               "not-started": "Stopped before a VM started"}.get(

@@ -84,6 +84,18 @@ class Sections(unittest.TestCase):
                                 "dispatch": "a" * 32})
         self.assertEqual(said, "Requested VM reader · Stopped before a VM started · dispatch aaaaaaaa · No verdict")
 
+    def test_a_run_sent_to_a_vms_mac_says_that_its_original_is_checked_and_an_unknown_one_still_says_so(self):
+        sent = {"kind": "clean-vm", "profile": "reader", "physicalHost": "worker", "dispatch": "a" * 32}
+        for record, said in (
+                ({"state": "sent"}, "VM reader on worker · Sent, not seen there yet · dispatch aaaaaaaa"),
+                ({"state": "waiting", "reason": "Awaiting admission"},
+                 "Waiting for VM reader on worker · Awaiting admission · dispatch aaaaaaaa"),
+                ({"state": "checking"}, "VM reader on worker · Checking the original VM · dispatch aaaaaaaa"),
+                ({"state": "unknown", "reason": "Awaiting attempt observation", "next": "qk doctor --check-only"},
+                 "Requested VM reader on worker · Placement unknown · Awaiting attempt observation · dispatch aaaaaaaa · "
+                 "qk doctor --check-only")):
+            with self.subTest(record["state"]): self.assertEqual(now.environment({**sent, **record}), said)
+
     def test_guest_links_and_completed_receipts_are_scoped_to_the_entry(self):
         from test_support.environment_views import receipt
         guest = {"kind": "clean-vm", "state": "disposing", "profile": "a" * 63, "attempt": "b" * 32,
