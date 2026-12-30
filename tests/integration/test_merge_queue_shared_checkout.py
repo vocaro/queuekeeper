@@ -2456,7 +2456,7 @@ class Refusals(Fixture):
 
     def test_a_worker_that_ended_leaves_no_child_of_this_process(self):
         # Unreaped, it stayed a zombie, with its own process group and this process as its parent,
-        # for test_core to take for the command it supervises when one process ran both (#99).
+        # for a supervision test to mistake for its command when one process ran both (#99).
         def children():
             listing = subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
             listed = listing.communicate()[0]
