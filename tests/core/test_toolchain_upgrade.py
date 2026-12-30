@@ -12,7 +12,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from queuekeeper import cli, config, remote, toolchain_install, toolchain_plan, toolchain_safety as safety
+from queuekeeper import cli, config, detached, remote, toolchain_install, toolchain_plan, toolchain_safety as safety
 
 COMMIT = "a" * 40
 
@@ -105,9 +105,10 @@ class TwoMacs(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout.splitlines()[-1])
 
-        def ssh(host, command, **options):
-            options.pop("timeout")
-            return subprocess.run(["/bin/sh", "-c", command], env=self.macs[host], **options)
+        def run(host, command, *, data, show, **_):
+            done = subprocess.run(command, env=self.macs[host], input=data, capture_output=True)
+            for line in done.stderr.decode().splitlines(): show(line)
+            return done.returncode, done.stdout
 
         with contextlib.ExitStack() as stack:
             for target, name, options in (
@@ -118,7 +119,7 @@ class TwoMacs(unittest.TestCase):
                     (remote, "capacity_there", {"return_value": {"labels": [], "takes": {}, "excludes": {}}}),
                     (remote.farm, "destinations", {"return_value": ("second",)}),
                     (remote.farm, "named", {"side_effect": lambda host: host}),
-                    (remote, "ask", {"side_effect": ask}), (remote, "ssh", {"side_effect": ssh})):
+                    (remote, "ask", {"side_effect": ask}), (detached, "run", {"side_effect": run})):
                 stack.enter_context(patch.object(target, name, **options))
             stack.enter_context(patch.dict(os.environ, self.macs["here"]))
             said = stack.enter_context((self.root / "said").open("w+"))

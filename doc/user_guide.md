@@ -4303,8 +4303,9 @@ same commands once more.
 
 #### When you cannot reach it
 
-Lanes run on the sending Mac meanwhile. A run whose connection drops after it was sent is
-unmeasured, so run it again.
+Lanes run on the sending Mac meanwhile. A run already sent goes on there, and the sending Mac collects its
+result when it reaches that Mac again, unless the run uses a [reserved device](#devices-and-another-mac): that one
+stops, so run it again. An [install that setup started](#when-the-connection-drops-during-setup) goes on too.
 
 - On the sending Mac, check that the VPN is connected, and `tailscale status` for the farm Mac.
 - If the farm Mac shows as offline or its key expired, someone has to look at it: it may be off,
@@ -5887,6 +5888,21 @@ with nothing changed. With `--check`, setup only reads. It reports the installed
 formula you name on this Mac and the selected Mac. Formula version differences only warn. Setup
 also checks for the project's plugin folders and names the `git clone` to run.
 
+#### When the connection drops during setup
+
+An install cut off partway could leave a Mac's tools broken, so setup on another Mac does not depend on the
+connection. This holds for `qk remote setup` with formulae, with `--toolchain` and with `--runtimes`:
+
+- An install that has started there runs to its end, even if this Mac sleeps, changes network or never comes back.
+- Setup reconnects, collects the result and carries on. You can stop it meanwhile; the install still finishes.
+- If the connection drops before the whole request has arrived, nothing is installed, and setup says so.
+- A second install there waits for the first to end. Runtime downloads wait only for each other.
+- If the result cannot be collected, setup fails and says that the outcome is unknown. Run the same command again: it
+  checks what is there and installs what is missing.
+
+An install that takes too long is stopped: after 90 minutes for formulae, 4 hours for one runtime, and about 4½ hours
+for a toolchain. That Mac keeps each install's log for 7 days in `~/Development/queuekeeper-farm/setups`.
+
 #### Declared toolchains
 
 A project's `toolchains` name sets of host tools, and a lane that needs one names it in its `labels`. The
@@ -6268,7 +6284,8 @@ Xcode:
   exits 1 naming them. Run it again once none runs.
 - It refuses a download that would leave less than 40 GiB free.
 - It exits 0 only when the runtimes match. A runtime is about 8 GB, so run it in the background;
-  its last line is the outcome.
+  its last line is the outcome. A download on the other Mac [goes on if the connection
+  drops](#when-the-connection-drops-during-setup).
 
 `qk doctor` downloads no runtime. It reports a difference as an error, and lists each missing runtime
 with its size and this command in `runtimesMissing`. It does delete a runtime that only one Mac has and
@@ -6770,7 +6787,9 @@ merge queue worker started here asks. Neither your Mac's sleep nor a dropped con
 the sender's end.
 
 A run with a device lease, or whose journal was never acknowledged, stops when its connection
-ends or the sender is silent past its bound. A device-leased dispatch has a live withdrawal control
+ends or the sender is silent past its bound. After a lost connection the sender keeps the devices marked in use
+until the other Mac says that the run has ended. It asks for up to an hour of this Mac's waking time, or once if you
+stop it. Without an answer it leaves the entries [uncertain](#restoring-releasing-and-recovering), for `qk devices recover`. A device-leased dispatch has a live withdrawal control
 endpoint and keeps no journal for replay.
 
 When a dispatch observes a stop and returns a result, `result.stopReason` records its first

@@ -17,7 +17,9 @@ class Lease(devices.BoundedRun):
     or a dropped connection, ends the run there: a run whose dispatcher vanished is an orphan here.
     The connection's ssh is recorded as the entry's own process, which release and recovery wait
     for. Once the bound passes, the dispatch stops the run there as a stop does. It records the
-    run's outcome when it ends; releasing the device stays the session's. So such a run keeps no journal
+    run's outcome when it ends; releasing the device stays the session's. A dispatch that lost its connection first has
+    that Mac say that the run ended, and sets unconfirmed when it did not: the entry then stays active and uncertain,
+    for `devices recover` (remote.run_ended). So such a run keeps no journal
     there (offload_host.Journal): unlike any other, it does not go on after a dropped connection.
 
     Its command is the dispatch, so that devices.watched_run watches each leased device's log from
@@ -28,6 +30,7 @@ class Lease(devices.BoundedRun):
 
     def __init__(self, keys, owner, words, *, record, root, budget, commits=()):
         super().__init__(keys, owner, words, record=record, root=root, commits=commits)
+        self.unconfirmed = False
         self.window = {"devices": dict(self.devices), "until": self.deadline.isoformat(),
                        "cleanupSeconds": self.keep, "budgetSeconds": budget}
 
@@ -35,7 +38,7 @@ class Lease(devices.BoundedRun):
         """send()'s status, the dispatch, with the run it makes recorded in each leased entry here, and what
         watch, a watch of the devices' logs (device_notifications.Watch), saw during it as its
         notificationWatch."""
-        self.timed_out = False
+        self.timed_out = self.unconfirmed = False
         try:
             self.begin({**(run or {}), "startedAt": devices.now()})
         except BaseException:
@@ -58,7 +61,7 @@ class Lease(devices.BoundedRun):
             raise
         finally:
             if self.timed_out: outcome = f"stopped at its {self.run['boundSeconds']}s bound, then {outcome}"
-            self.finish(outcome)
+            self.finish(outcome, uncertain=self.unconfirmed)
 
     def plan(self, mac):
         return {"record": mac, **self.window}

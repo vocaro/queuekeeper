@@ -70,6 +70,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: surveys, offers and dispatch |
 | `src/python/queuekeeper/placement.py` | Which Macs may take work and in what order, [from readings alone](#what-decides-and-what-reaches-the-macs) |
 | `src/python/queuekeeper/offload_host.py` | The standalone receiver of that work, run by the other Mac's system Python before any checkout: it imports nothing from the toolkit ([the build farm inside](#the-build-farm-inside)) |
+| `src/python/queuekeeper/detached.py`, `detached_host.py` | Installers on another Mac that outlive the connection, and the standalone program there that starts and follows them ([setup](#installers-that-outlive-the-connection)) |
 | `src/python/queuekeeper/isolated_execution.py`, `isolated_transport.py`, `isolated_wire.py` | Isolated work: dispatch to the trusted receiver on the physical Mac, and the guest bootstrap ([execution](#isolated-workload-execution)) |
 | `src/python/queuekeeper/environment_attempts.py` | The host-owned lifecycle of each isolated attempt ([recovery](#environment-attempt-recovery)) |
 | `src/python/queuekeeper/mac_setup.py` | `qk farm setup`: one Mac's plan or install for every known project |
@@ -3394,6 +3395,22 @@ in all. Any other failure is not retried.
 enters the repository. The receipt's `preparation` records each push's phases, objects, bytes,
 warm or cold, and each Mac's `git --version`.
 
+### Installers that outlive the connection
+
+An installer must never be a child of the ssh connection: when the sending Mac sleeps, the connection ends, and the
+installer's next write to it fails. `detached.run` sends `detached_host.py` instead, which reads the whole request,
+starts the installer in a session of its own with its output in files, and then only follows those files. Later
+connections follow from the byte they had reached. `qk remote setup`, its `--toolchain` receiver and the Apple plugin's
+runtime downloads all go through it; a new installer on another Mac should too.
+
+- **Nothing starts from part of a request.** The program is told the size first. A follower that finds no such run
+  makes its folder, so that a request still on its way finds the folder there and starts nothing.
+- **One at a time.** Installers that share a lock name wait for each other. The installer inherits the lock, so killing
+  its runner does not let a second one in. `qk farm restart` takes these locks too (`farm_restart.work_locks`).
+- **An end is recorded or unknown.** The runner holds a lock on `alive` for its life. A free lock with no
+  `status.json` means that it ended without a result, which is `remote.Lost`, never success.
+- It runs under `/usr/bin/python3`, since the installer may replace Homebrew's Python.
+
 ### The size of the ssh command
 
 `offload_host.py` travels compressed inside the ssh command, since it runs before the other Mac
@@ -3433,7 +3450,7 @@ build. No runtime is copied between the Macs, so that Apple's own tool installs 
 the same plan when the runtimes differ, but only its deletions: a repair that moves gigabytes is
 reported with its command, never started by a diagnosis (vocaro/queuekeeper#661). The Apple plugin runs the
 planned Xcode download on the target Mac, and holds the lock and the builds to keep.
-Core `remote.py` provides the SSH transport it uses for the download and the plugin's host program.
+Core `detached.py` runs the download there, and `remote.py` provides the transport for the plugin's host program.
 Without the plugin, `qk` has no `--runtimes`.
 
 `qk doctor` asks each function in `plugins.HOST_INVENTORY_READS` to add its platform's inventory to the

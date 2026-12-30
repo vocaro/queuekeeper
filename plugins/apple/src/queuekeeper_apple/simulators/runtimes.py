@@ -18,7 +18,7 @@ import re
 import shlex
 import subprocess
 
-from queuekeeper import offload_host, plugins, processes, remote
+from queuekeeper import detached, offload_host, plugins, processes, remote
 from queuekeeper.config import qk_said
 from . import runtime_host
 
@@ -32,6 +32,8 @@ RUNTIME_MARGIN = 40 << 30
 # The bytes a download is taken to need when no image says: more than the largest runtime image on
 # any Mac, iOS 26.5's 8.5 GB (October 2026).
 RUNTIME_ESTIMATE = 10 << 30
+# Seconds one download may take on another Mac: 10 GB at 1 MB/s takes about three hours.
+DOWNLOAD_LIMIT = 4 * 60 * 60
 # The platforms whose runtimes `xcodebuild -downloadPlatform` downloads (Xcode 27.2's help).
 DOWNLOADABLE = {"iOS", "watchOS", "tvOS", "visionOS"}
 # A runtime as selected_toolchain names it: NAME (BUILD).
@@ -150,18 +152,21 @@ def download_command(step):
 
 
 def download_runtime(host, step, developer):
-    """Run the plan's xcodebuild download on the target and report its progress and exit status."""
+    """Run the plan's xcodebuild download on the target and report its progress and exit status. On another Mac it
+    runs apart from the connection, so that this Mac's sleep cannot cut it off (detached.run)."""
     arguments = ["xcrun", *step["command"]]
-    if step["target"] == HERE:
-        command, variables = arguments, {**os.environ, "DEVELOPER_DIR": developer}
-    else:
-        script = f"DEVELOPER_DIR={shlex.quote(developer)} {shlex.join(arguments)}"
-        command = [*remote.SSH, *remote.moved(host), host, remote.login(script)]
-        variables = remote.environment()
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, errors="replace", env=variables) as running:
+    show = lambda line: print(f"runtimes: {step['target']}: {line.rstrip()}", flush=True)
+    if step["target"] != HERE:
+        try:
+            return detached.run(host, ["/usr/bin/env", f"DEVELOPER_DIR={developer}", *arguments], limit=DOWNLOAD_LIMIT,
+                                lock="runtimes", show=show)[0]
+        except remote.Lost as error:
+            raise remote.Misconfigured(f"the download of {step['runtime']} was lost: {error}",
+                                       "run `qk remote setup --runtimes` again") from None
+    with subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", env={**os.environ, "DEVELOPER_DIR": developer}) as running:
         for line in running.stdout:
-            print(f"runtimes: {step['target']}: {line.rstrip()}", flush=True)
+            show(line)
             if processes.requested() is not None: running.terminate()
     if processes.requested() is not None:
         raise processes.Interrupted(processes.requested(), f"while downloading {step['runtime']}")
@@ -202,7 +207,7 @@ def match_runtimes(host, check, missing=None):
     try:
         with processes.forwarding_signals():
             return bring_runtimes(host, developer, check, missing)
-    except remote.Misconfigured as problem:
+    except remote.Unavailable as problem:
         print(f"runtimes: {problem}", flush=True)
         return 1
     finally:

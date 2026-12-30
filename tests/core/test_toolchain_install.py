@@ -212,29 +212,35 @@ class Installation(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs['stdin'], toolchain_install.subprocess.DEVNULL)
 
     def test_sender_keeps_large_scripts_out_of_ssh_arguments(self):
-        from queuekeeper import remote, toolchain_plan
+        from queuekeeper import detached, remote, toolchain_plan
         self.plan.update({'project': 'demo', 'host': 'mac', 'source': 'origin/main', 'revision': 'abc'})
         payload = {'install.sh': 'private-script-contents' * 4000}
-        response = Mock(returncode=0, stdout=json.dumps({'passed': False, 'error': 'owner needed'}), stderr='')
+        response = {'passed': False, 'error': 'owner needed'}
         known = [{'project': 'other', 'revision': 'def', 'toolchains': {}}]
         with patch.object(toolchain_plan, 'build', return_value=self.plan), \
                 patch.object(toolchain_plan, 'known', return_value=known), \
                 patch.object(toolchain_install, 'script_bytes', return_value=payload), \
-                patch.object(remote, 'ssh', return_value=response) as ssh:
+                patch.object(detached, 'run', side_effect=lambda *_, **__: (0, json.dumps(response).encode())) as run:
             self.assertEqual(toolchain_install.install(self.directory, 'mac', ['book'], 'abc', json_output=True), 1)
-            sent = ssh.call_args
-            response.stdout = json.dumps({'passed': False, 'error': 'Installing a/b broke c.', 'upgraded': [], 'broken': [
+            sent = run.call_args
+            response.update({'passed': False, 'error': 'Installing a/b broke c.', 'upgraded': [], 'broken': [
                 {'name': "Homebrew's node", 'verdict': 'missing libraries', 'path': None, 'from': '26.13.1', 'to': '26.13.1'}]})
             with patch.object(remote, 'called', return_value='studio'), contextlib.redirect_stderr(io.StringIO()) as said, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(toolchain_install.install(self.directory, 'mac', ['book'], 'abc', approved=True), 1)
-            approved = json.loads(ssh.call_args.kwargs['input'])['request']['approved']
+            approved = json.loads(run.call_args.kwargs['data'])['request']['approved']
+            for error, said_so in ((remote.Unavailable('cut off'), 'Nothing was installed: cut off'),
+                                   (remote.Lost('no answer'), 'Installation outcome unknown: no answer')):
+                run.side_effect = error
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(toolchain_install.install(self.directory, 'mac', ['book'], 'abc', json_output=True), 1)
+                self.assertEqual(json.loads(output.getvalue())['error'], said_so)
         self.assertTrue(approved)
         self.assertIn('qk farm pause studio', said.getvalue())
         self.assertIn("Homebrew's node: missing libraries, version 26.13.1 before, 26.13.1 now", said.getvalue())
         self.assertIn('--rev abc --allow-shared-changes', said.getvalue())
-        self.assertNotIn('private-script-contents', sent.args[1])
-        request = json.loads(sent.kwargs['input'])['request']
+        self.assertNotIn('private-script-contents', ' '.join(sent.args[1]))
+        request = json.loads(sent.kwargs['data'])['request']
         self.assertFalse(request['approved'])
         self.assertEqual(request['scripts'], payload)
         self.assertEqual(request['plan']['known'], known)
@@ -331,12 +337,13 @@ class FetchFirst(unittest.TestCase):
     def install_here(self, **options):
         """`qk remote setup --host here` with this folder's stand-ins, and its report, output and errors. What the
         receiver's children print goes to the descriptor of sys.stderr."""
-        from queuekeeper import config, remote, toolchain_plan
+        from queuekeeper import config, detached, remote, toolchain_plan
         plan = {'host': 'here', 'source': 'origin/main', **self.plan()}
         report = {}
         with patch.dict('os.environ', self.env, clear=True), patch.object(config, 'TOOLKIT_ROOT', self.root / 'queuekeeper'), \
                 patch.object(toolchain_plan, 'build', return_value=plan) as build, \
                 patch.object(remote, 'ssh', side_effect=AssertionError('reached another Mac')), \
+                patch.object(detached, 'run', side_effect=AssertionError('reached another Mac')), \
                 (self.root / 'said').open('w+') as said, contextlib.redirect_stderr(said), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             status = toolchain_install.install(self.root, None, ['build'], None, kept=report, **options)
@@ -410,6 +417,16 @@ class FetchFirst(unittest.TestCase):
         self.assertEqual(log[1:], ['free fetch sdk', 'admitted ./install-toolchain demo/build: rust, sdk',
                                    'held brew install rust', 'held fetch sdk', 'held install sdk'])
         self.assertIn('build/sdk is fetched only once the tools it comes after are installed', self.said)
+
+    def test_a_fetch_that_is_cut_off_keeps_no_download(self):
+        self.command('first')
+        self.command('second')
+        staged = self.root / '.qk-download-first'
+        staged.mkdir()
+        with patch.object(toolchain_install, 'fetch_step', side_effect=[{'staged': str(staged)}, KeyboardInterrupt]), \
+                self.assertRaises(KeyboardInterrupt):
+            self.fetch()
+        self.assertFalse(staged.exists())
 
     def test_a_fetch_command_that_breaks_a_tool_stops_setup(self):
         (self.root / 'other').touch()

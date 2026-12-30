@@ -73,7 +73,7 @@ import unicodedata
 import uuid
 import zlib
 
-from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
+from . import detached, direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
 from . import count_history, toolchains, toolchain_plan, toolchain_safety, worktree_links
 from . import placement, slot_sources
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, load as load_config, needed_labels, needed_toolchains, queuekeeper_at, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
@@ -151,6 +151,8 @@ UNATTENDED_WAIT = 5400 + UNATTENDED_GRACE
 # Seconds between tries at a connection to collect a run from, and how long past that run's own bound a
 # dispatcher keeps trying, in this Mac's waking time (time.monotonic stops for sleep on macOS).
 REATTACH_PAUSE, REATTACH_GRACE = 15, 300
+# Seconds of this Mac's waking time in which it asks whether a run that lost its connection has let go of its devices.
+DEVICES_WAIT = 3600
 # Seconds between the dispatcher's heartbeats on the run's standard input, and the seconds with none after which another
 # Mac stops a run whose connection's end is a stop: one with a device lease, or one that has not said its
 # dispatcher heard it start (offload_host.watch; historical issue 287). A Mac that crashed closes nothing. The
@@ -235,6 +237,8 @@ SETUP_FORMULAE = ["python", "uv", "shellcheck", "zstd"]
 BREW = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
 # The exit status of the setup script when another Mac has no Homebrew.
 NO_HOMEBREW = 4
+# Seconds `brew install` may take in `qk remote setup`, and the lock there that keeps two installers apart (detached.run).
+SETUP_LIMIT, SETUP_LOCK = 5400, "tools"
 FORMULA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+/-]*$")
 
 # How messages name this Mac beside another Mac.
@@ -316,6 +320,14 @@ def ssh_failure(host, said, *context, sent=False):
     stop = unreachable(host, said, *context)
     if sent and line and not OFFLINE.search(line) and not banner: return stop
     return Unreachable(stop.problem, stop.fix)
+
+
+def never_connected(host, said, slept):
+    """ssh's failure, when what it said shows that it never logged in, so that nothing sent can have started; else
+    None, as when it said nothing."""
+    if not last_line(said): return None
+    failure = ssh_failure(host, said, slept, sent=True)
+    return failure if isinstance(failure, Unreachable) or LOGIN.search(last_line(said) or "") else None
 
 
 def reachable(host, found=None):
@@ -951,7 +963,7 @@ def host_program(extended=False):
 HOST_STARTED = "queuekeeper: host program started"
 
 
-def host_command(source, request, *, announce=False):
+def host_command(source, request, *, announce=False, python="python3"):
     """Compress the self-contained host program before the login shell's second quoting layer.
     The request remains the next argument, and standard input remains the dispatch control channel. With announce,
     a Python new enough for a host program, 3.9, writes HOST_STARTED before it runs it, from a line of its own: a
@@ -961,7 +973,7 @@ def host_command(source, request, *, announce=False):
     if announce:
         program = (f"__import__('sys').version_info >= (3, 9) and print({HOST_STARTED!r}, file=__import__('sys').stderr, "
                    f"flush=True)\n{program}")
-    return shlex.join(["python3", "-c", program, request])
+    return shlex.join([python, "-c", program, request])
 
 
 # What offload_host.py runs for a plan and for a reattach: the two requests that are sent only their part of it.
@@ -2230,6 +2242,21 @@ def ask_stop(record, source):
     return state if state in ("stopping", "ended", "gone") else None
 
 
+def run_ended(host, journal, source):
+    """Whether host says that the run of a dispatch with devices, whose connection was lost, has ended there. It is
+    asked, and the run stopped, until it says so, for DEVICES_WAIT, or once when a stop was asked for here."""
+    limit, said = time.monotonic() + DEVICES_WAIT, False
+    while True:
+        if ask_stop({"host": host, "journal": journal, "controlOnly": True}, source) in ("ended", "gone"): return True
+        if processes.requested() is not None or time.monotonic() >= limit: return False
+        if not said:
+            said = True
+            print(f"remote: the connection to {host} ended. The run's devices stay marked in use until {host} says that "
+                  "the run has ended there", file=sys.stderr, flush=True)
+        moment = time.monotonic()
+        while time.monotonic() - moment < REATTACH_PAUSE and processes.requested() is None: time.sleep(0.2)
+
+
 def watch_dispatcher(path, seconds):
     """Start a process that stops the run of the dispatch record at path if this process dies before it settles the
     run (stop_when_dead), and return the descriptor release_watch takes, or None when it could not start.
@@ -2642,18 +2669,22 @@ def withdraw_exact(journal, out, verdict):
     return 1
 
 
-def lost(host, status, said, dispatched, slept, output, journal=None, gone=False):
+def lost(host, status, said, dispatched, slept, output, journal=None, gone=False, unconfirmed=None):
     """What `qk remote` says of a run that returned no result: ssh's own last line, said, when it exits
     255 for a failure of its own; when the run was dispatched and lost, in UTC; and how long this Mac
     slept in between, of which slept is asleep()'s reading at the dispatch. journal is where another Mac
-    keeps a run that outlives its connection, and gone says that its process there ended with no result."""
+    keeps a run that outlives its connection, and gone says that its process there ended with no result. unconfirmed says
+    of a run with devices whether another Mac did not say that it has ended there."""
     now, sleeping = time.time(), asleep()
     moment = lambda seconds: time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(seconds))
     cause = f"ssh exited {status}" + (f": {said}" if status == 255 and said else "")
     sleep = sleeping - slept if None not in (slept, sleeping) else 0
     return (f"No result from {host} ({cause}); dispatched at {moment(dispatched)} and lost at {moment(now)}"
             + (f", and this Mac slept for {sleep:.0f} s of that" if sleep >= SLEEP_NOTED else "")
-            + (f". The run is unmeasured, and {host} stops it once its end of the connection closes. "
+            + (f". The run is unmeasured, and it has ended on {host}. " if unconfirmed is False else
+               f". The run is unmeasured, and {host} did not say that it has ended there, so its devices stay marked in "
+               f"use; `qk devices recover` frees them. " if unconfirmed else
+               f". The run is unmeasured, and {host} stops it once its end of the connection closes. "
                if journal is None else
                f". The run is unmeasured: it ended on {host} and left no result in {journal}. " if gone else
                f". The run is unmeasured: no later connection collected it. Its status on {host} is unknown. "
@@ -3615,6 +3646,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         rested = watch.took_back(frames.result) if watch is not None and stopping is None else None
         if watch is not None: watch.ended.set()
     result, framed, returned = frames.result, frames.framed, frames.returned
+    # Its devices are free only once the run has ended there, which a lost connection does not say (vocaro/queuekeeper#740).
+    if controlled and result is None and (frames.started or framed
+                                          or ended == 255 and never_connected(host, said, slept) is None):
+        lease.unconfirmed = not run_ended(host, journal, source)
     # Only a receiver's explicit pre-start refusal of this offer lets the bisect try another Mac.
     if strict_offer and result is not None and result.get("refused") and result.get("notStarted") != journal:
         result = None
@@ -3676,7 +3711,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             (staging / DISPATCH_HOST).write_text(host + "\n")
         own = file_results(base, name, dispatch, staging, preserve=preserve)
         kept = f"~/{ROOT}/{offload_host.JOURNALS}/{journal}" if (frames.journaled or strict_offer or (pending_withdrawal and not control_only)) else None
-        raise Lost(lost(host, ended, said, started, slept, own / "output.log", journal=kept, gone=frames.gone))
+        raise Lost(lost(host, ended, said, started, slept, own / "output.log", journal=kept, gone=frames.gone,
+                        unconfirmed=lease.unconfirmed if controlled else None))
     # commit is what ran there: HEAD, or a snapshot of the working tree on it. ranOn and mac say where, as
     # a run on this Mac's receipt does, so that the share of each Mac's work can be counted.
     receipt = {"ranOn": farm.named(host), "mac": (result.get("host") or {}).get("name"), "host": host,
@@ -4322,11 +4358,9 @@ def formulae():
     return [*SETUP_FORMULAE, *plugins.SETUP_FORMULAE]
 
 
-def install_script(formulae, where="that Mac"):
-    """Find Homebrew, put it first on the login shell's PATH in ~/.zprofile, and install formulae.
-
-    Installing Homebrew itself needs another Mac's password, which only the owner types, so another
-    Mac without it ends the script with NO_HOMEBREW and nothing changed."""
+def find_homebrew(where="that Mac"):
+    """Shell that sets brew to Homebrew's, or ends with NO_HOMEBREW and nothing changed: installing Homebrew itself
+    needs that Mac's password, which only the owner types."""
     candidates = " ".join(shlex.quote(candidate) for candidate in BREW)
     return f"""set -u
 brew=$(command -v brew || true)
@@ -4337,6 +4371,12 @@ if [ -z "$brew" ]; then
     echo "setup: Homebrew is not installed on {where}. Its installer asks for that Mac's password, so install it there yourself (https://brew.sh), then run qk remote setup again." >&2
     exit {NO_HOMEBREW}
 fi
+"""
+
+
+def install_script(formulae, where="that Mac"):
+    """Find Homebrew, put it first on the login shell's PATH in ~/.zprofile, and install formulae."""
+    return find_homebrew(where) + f"""\
 # Homebrew's bin must come before /usr/bin, or the system's python3 3.9 shadows Homebrew's, as it
 # did in the build host's login shell, which found brew after /usr/bin (2026-10-26).
 prefix=$("$brew" --prefix)
@@ -4499,11 +4539,15 @@ def setup(host, named, check, root=None):
         if not FORMULA.match(name): raise ValueError(f"Not a Homebrew formula name: {name}")
     wanted = list(dict.fromkeys([*formulae(), *named]))
     if not check:
-        # Line by line through this process, so a long brew install shows as it goes.
-        with subprocess.Popen([*SSH, *moved(host), host, login(install_script(wanted, called(host)))], env=environment(), text=True,
-                              errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as running:
-            for line in running.stdout: print(line, end="", flush=True)
-        installed = running.returncode
+        # Apart from the connection, so that this Mac's sleep cannot cut brew off partway (vocaro/queuekeeper#739).
+        # Homebrew is looked for first, since a Mac without it may have no Python either.
+        try:
+            installed, _ = detached.run(host, ["/bin/sh", "-c", install_script(wanted, called(host))], limit=SETUP_LIMIT,
+                                        lock=SETUP_LOCK, show=lambda line: print(line, flush=True),
+                                        before=find_homebrew(called(host)), refusal=NO_HOMEBREW)
+        except (Lost, Unavailable) as error:
+            print(f"queuekeeper: {error}", file=sys.stderr)
+            return 1
         if installed == NO_HOMEBREW: return 1
         if installed:
             print(f"queuekeeper: brew install on {host} exited {installed}", file=sys.stderr)

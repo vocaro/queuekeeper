@@ -470,12 +470,51 @@ class RemoteRecoveryTests(RemoteCase):
                                                  "--", sys.executable, "-c", command)
             lane = int(marker.read_text())
             self.assertEqual(status, lane_results.UNMEASURED, output + error)
-            self.assertIn("The run is unmeasured, and fake stops it once its end of the connection closes.", error)
-            self.assertFalse(connections.exists())
+            self.assertIn("The run is unmeasured, and it has ended on fake.", error)
+            # Only to hear that the run has ended: its result is not collected.
+            self.assertNotIn("Reconnecting to collect", error)
+            entry = devices.Record(self.record_here).entry("iPhone")
+            self.assertEqual((entry["state"], entry["activeRun"], entry.get("uncertain")), ("reserved", False, None))
             self.all_ended(lane, self.runner())
             self.assertEqual(self.journals(), [])
         finally:
             self.reap(lane)
+
+    def lose_a_leased_run(self, answers, wait):
+        """Lose the connection of a run on a device, with answers for what the farm Mac says of its end and wait for how
+        long it is asked. Returns the device's entry, whether it was active at each question, and what was said."""
+        marker, record = self.checkout(0) / ".build/leased.pid", devices.Record(self.record_here)
+        command = ("import os, pathlib, time; pathlib.Path('.build').mkdir(exist_ok=True); "
+                   "part = pathlib.Path('.build/leased.part'); part.write_text(str(os.getpid())); "
+                   "part.rename('.build/leased.pid'); time.sleep(600)")
+        left, seen, lane = list(answers), [], None
+        def ask(_asked, _source):
+            seen.append(record.entry("iPhone")["activeRun"])
+            return left.pop(0)
+        self.hold()
+        try:
+            with self.dropping(marker), patch.object(remote, "ask_stop", ask), \
+                    patch.object(remote, "REATTACH_PAUSE", 0), patch.object(remote, "DEVICES_WAIT", wait):
+                status, output, error = self.qk("remote", "admit", "--device", "iPhone", "--device-owner", "session-a",
+                                                 "--", sys.executable, "-c", command)
+            lane = int(marker.read_text())
+            self.assertEqual(status, lane_results.UNMEASURED, output + error)
+            self.all_ended(lane, self.runner())
+            return record.entry("iPhone"), seen, error
+        finally:
+            self.reap(lane)
+
+    def test_a_device_stays_in_use_until_the_farm_mac_says_that_its_lost_run_has_ended(self):
+        # vocaro/queuekeeper#740: the farm Mac may still be stopping the run when the connection is lost here.
+        entry, seen, _ = self.lose_a_leased_run(["stopping", None, "ended"], stretched(600))
+        self.assertEqual(seen, [True, True, True])
+        self.assertEqual((entry["activeRun"], entry.get("uncertain")), (False, None))
+
+    def test_a_device_whose_lost_run_cannot_be_asked_about_is_left_uncertain(self):
+        entry, seen, error = self.lose_a_leased_run([None], 0)
+        self.assertEqual(seen, [True])
+        self.assertEqual((entry["activeRun"], entry.get("uncertain")), (True, True))
+        self.assertIn("`qk devices recover` frees them", error)
 
     @without_toolkit
     def test_a_connection_that_takes_no_bytes_does_not_hold_up_the_run(self):
