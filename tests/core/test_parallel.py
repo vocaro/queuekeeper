@@ -902,7 +902,7 @@ class UnittestRunnerTests(unittest.TestCase):
         # Its shard once ran with the selection, selected none of its tests and said only "no result" (#240).
         root = self.suite(module("test_broken", "import no_such_module\nclass B(unittest.TestCase):\n    def test_b(self): pass\n"),
                           module("test_ok", "class O(unittest.TestCase):\n    def test_o(self): pass\n"))
-        status, output = self.run_suite(root, "test_ok")
+        status, output = self.run_suite(root, "-k", "test_o")
         self.assertEqual(status, 1, output)
         self.assertIn("== test_broken: FAILED (failed to import in discovery) (0 tests", output)
         self.assertIn("test_broken failed to import in discovery, so it is not run", output)
@@ -915,6 +915,73 @@ class UnittestRunnerTests(unittest.TestCase):
         self.assertIn("== test_broken: FAILED", output)
         self.assertNotIn("failed to import in discovery", output)
         self.assertIn("No module named 'no_such_module'", output)
+
+    def partly_broken(self):
+        """A suite with a module and a package that import and, beside each, a module that does not."""
+        good = "class O(unittest.TestCase):\n    def test_o(self): pass\n    def test_p(self): pass\n"
+        root = self.suite(module("test_broken", "import no_such_module\n"), module("test_ok", good))
+        for package, source in (("nested", ""), ("lost", "import no_such_package\n")):
+            (root / package).mkdir()
+            (root / package / "__init__.py").write_text(source)
+            (root / package / "test_ok.py").write_text(module("test_ok", good)[1])
+        (root / "nested/test_broken.py").write_text("import no_such_nested\n")
+        return root
+
+    def test_a_module_no_name_is_in_that_cannot_be_imported_is_noted_and_does_not_fail_the_run(self):
+        """A run of one module failed on a Mac that lacked what another imports (vocaro/queuekeeper#730)."""
+        root = self.partly_broken()
+        for options in ([], ["--split", "class", "-j", "2"], ["--split", "test", "-j", "1"], ["--fail-fast"]):
+            for names, count in ((["test_ok"], 2), (["test_ok.O"], 2), (["test_ok.O.test_p"], 1),
+                                 (["nested.test_ok.O"], 2), (["test_ok.O.test_o", "nested.test_ok"], 3),
+                                 (["-k", "test_p", "test_ok"], 1)):
+                with self.subTest(options=options, names=names):
+                    status, output = self.run_suite(root, *options, *names)
+                    self.assertEqual(status, 0, output)
+                    self.assertIn(f"queuekeeper unittest: {count} tests (0 skipped)", output)
+                    self.assertRegex(output, r"(?m)^queuekeeper unittest: test_broken could not be imported, which does not "
+                                             r"count .*: ModuleNotFoundError: No module named 'no_such_module'$")
+                    self.assertNotIn("== test_broken", output)
+                    self.assertEqual(lane_results.executed_tests(output), count)
+
+    def test_a_name_that_needs_a_module_that_cannot_be_imported_fails_with_the_imports_error(self):
+        root = self.partly_broken()
+        for options in ([], ["--split", "class", "-j", "2"], ["--split", "test", "-j", "1"], ["--fail-fast"]):
+            for names, failed, why in (
+                    (["test_broken"], "test_broken", "no_such_module"),
+                    (["test_broken.B.test_b"], "test_broken", "no_such_module"),
+                    (["test_ok", "test_broken"], "test_broken", "no_such_module"),
+                    (["nested"], "nested.test_broken", "no_such_nested"),
+                    (["nested.test_broken.B"], "nested.test_broken", "no_such_nested"),
+                    (["-k", "nothing", "nested"], "nested.test_broken", "no_such_nested"),
+                    # A package that cannot be imported hides its modules from discovery.
+                    (["lost.test_ok.O"], "lost", "no_such_package")):
+                with self.subTest(options=options, names=names):
+                    status, output = self.run_suite(root, *options, *names)
+                    self.assertEqual(status, 1, output)
+                    self.assertIn(f"== {failed}: FAILED (failed to import in discovery)", output)
+                    self.assertIn(f"No module named '{why}'", output)
+        # Neither a name that matches nothing nor a pattern passes, nor a run asked to need every import.
+        for arguments, expected in ((["test_ok.Gone"], 5), (["O"], 5), (["test_ok", "Gone"], 5), (["-k", "test_o"], 1),
+                                    (["-k", "nothing", "test_ok"], 5), (["test_ok", "--require-imports"], 1), ([], 1)):
+            with self.subTest(arguments=arguments):
+                status, output = self.run_suite(root, *arguments)
+                self.assertEqual(status, expected, output)
+
+    def test_a_name_only_discovery_can_place_fails_when_a_module_that_may_hold_it_cannot_be_imported(self):
+        root = self.suite(module("test_broken", "import no_such_module\n"), module("test_loader", """
+            import importlib.util
+            def load_tests(loader, tests, pattern):
+                spec = importlib.util.spec_from_file_location("loaded_tests", HERE / "check.py")
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                return loader.loadTestsFromModule(loaded)
+        """), module("check", "class L(unittest.TestCase):\n    def test_l(self): pass\n"))
+        status, output = self.run_suite(root, "loaded_tests.L")
+        self.assertEqual(status, 1, output)
+        self.assertIn("== test_loader: OK (1 tests", output)
+        self.assertIn("== test_broken: FAILED (failed to import in discovery)", output)
+        (root / "test_broken.py").unlink()
+        self.assertEqual(self.run_suite(root, "loaded_tests.L")[0], 0)
 
     def test_a_nested_module_that_failed_to_import_reports_its_dependency(self):
         root = self.suite()

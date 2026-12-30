@@ -630,7 +630,7 @@ def reason_lines(reasons, saved):
 UNITTEST_ROLES = {"start_directory": "suite", "pattern": "suite", "top_level_directory": "suite",
                   "split": "shape", "batch_size": "shape", "timeout": "shape", "check_clean": "shape", "python": "shape",
                   "jobs": "pace", "verbose": "pace", "fail_fast": "pace", "record_map": "pace",
-                  "selectors": "selection", "names": "selection"}
+                  "require_imports": "pace", "selectors": "selection", "names": "selection"}
 
 
 def unittest_options():
@@ -669,6 +669,9 @@ def unittest_parser(add_help=True):
     parser.add_argument("-k", dest="selectors", action="append", default=[], metavar="PATTERN",
                         help="run only tests whose id matches PATTERN, as unittest's -k does: an fnmatch "
                         "pattern, or a substring when it has no *; repeat it to run tests matching any")
+    parser.add_argument("--require-imports", action="store_true",
+                        help="with NAME, fail too when a module that no NAME is in cannot be imported, as a run of the "
+                        "whole suite does; the merge queue adds it to a gate narrowed by a function map")
     parser.add_argument("--fail-fast", action="store_true",
                         help="run first the processes holding a class that failed in the repository's recent "
                         "--fail-fast runs, rerun alone the failed tests of a process that fails, and stop the run "

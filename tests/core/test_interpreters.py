@@ -213,9 +213,14 @@ class ProjectPython(unittest.TestCase):
         self.assertEqual(self.run_suite("test_a.Gone")[0], parallel.NO_TESTS)
         (self.suite / "test_b.py").write_text("import nowhere\n")
         status, output = self.run_suite("test_a.First.test_one")
-        self.assertEqual(status, 1, output)
-        self.assertIn("test_b failed to import in discovery, so it is not run", output)
-        self.assertIn("No module named 'nowhere'", output)
+        self.assertEqual(status, 0, output)
+        self.assertIn("test_b could not be imported, which does not count against this run", output)
+        for arguments in (["test_b"], ["test_a.First.test_one", "--require-imports"], ["-k", "test_one"]):
+            with self.subTest(arguments=arguments):
+                status, output = self.run_suite(*arguments)
+                self.assertEqual(status, 1, output)
+                self.assertIn("test_b failed to import in discovery, so it is not run", output)
+                self.assertIn("No module named 'nowhere'", output)
 
     def test_a_discovery_that_ends_or_hangs_says_so(self):
         (self.suite / "test_b.py").write_text("import os\nos._exit(0)\n")

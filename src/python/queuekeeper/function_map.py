@@ -564,8 +564,9 @@ def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None, alway
     """What the map of lane says the batch at head needs of a qk unittest lane whose suite is (start directory, patterns),
     or raises Whole. unread says of a path whether no test can read it (config.unread). The result: {"names": the
     test names to run, classes and whole modules, "selected" and "total": classes, "map": its commit, "behind": how far
-    it is from head in commits, "why": why each name was chosen, "left": why the rest were not}. always is {test name:
-    why} of tests to run whatever the changes reach, each by its whole module."""
+    it is from head in commits, "why": why each name was chosen, "left": why the rest were not, "arguments": the words that
+    give the lane this selection}. always is {test name: why} of tests to run whatever the changes reach, each by its
+    whole module."""
     behind = 0
     if found is None: found, behind = newest(root, lane, head, limit)
     old = found["commit"]
@@ -626,7 +627,11 @@ def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None, alway
     if picked >= total: raise Whole(f"the changes reach every class, most of them by {reach.most()}")
     left = ("none of the other classes entered a function the batch changes, imported a module it changes at its top "
             "level, or read a file it changes")
-    return {"names": names, "selected": picked, "total": total, "map": old[:12], "behind": behind,
+    # A change can keep a module from importing without reaching a class of it, as when it removes a function that the
+    # module imports and no test of it enters: the run fails for any such module (vocaro/queuekeeper#730). The option comes
+    # last, since argparse refuses names on both sides of one and the lane's command may end with names.
+    return {"names": names, "arguments": [*names, "--require-imports"], "selected": picked, "total": total,
+            "map": old[:12], "behind": behind,
             "why": {name: why[name] for name in names[:25]}, "left": left}
 
 
