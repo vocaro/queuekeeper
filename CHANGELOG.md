@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- When a project leaves out the plugin that provides a command such as `qk devices`, `qk` now names the plugin and explains how to select another project with `--project PATH`. An unavailable command and a typo both still exit 2 (vocaro/queuekeeper#750).
 - The rule that `qk agents setup` writes is now a short section with a heading and labeled groups of bullets, where it was one long paragraph. It asks the same of agents as before. Run `qk agents setup` again in each project to rewrite its block; a block that someone edited still needs `--force` (vocaro/queuekeeper#749).
 - The isolation operator guide is part of the [user guide](doc/user_guide.md#setting-up-tart-on-a-vm-host) again, which also lists the [isolation setups tested on real Macs](doc/user_guide.md#tested-isolation-setups). The optional pilots and experiments are in the developer guide. `doc/isolation_operator_guide.md` and `doc/isolation_qualification.md` are gone.
 - `qk doctor`'s fixed-wait warning and `testLanes`, the citation check of `qk docs check`, and the placement of a `qk unittest` run by hand now read new files that are not in Git yet, except ignored ones. Before, they passed over them without saying so (vocaro/queuekeeper#737).

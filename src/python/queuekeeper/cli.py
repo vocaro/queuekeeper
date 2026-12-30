@@ -2453,6 +2453,8 @@ def perform(argv, report, *, start_project=None):
         return resources.now_main(argv[first + 1:])
     if argv[first:first + 2] == ["admissions", "withdraw"]: return resources.withdraw_main(argv[first + 2:])
     split = argv.index("--") if "--" in argv else len(argv)
+    if first < split and argv[first] not in commands:
+        if reason := parameters.unavailable_command(argv[first], project_folder(argv)): parser.error(reason)
     if start_project is not None and parameters.HELP & set(argv[:split]):
         # Help runs no lane, so it lists what the project's plugins add. One that does not load has said why.
         with contextlib.suppress(StartFailed):

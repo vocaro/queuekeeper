@@ -1,4 +1,4 @@
-"""The parameters the shipped plugins add, through the command a project runs: with the plugin listed, left out, failing to load
+"""The commands and parameters shipped plugins add, with the plugin listed, left out, failing to load
 and clashing with another."""
 import json
 import os
@@ -34,6 +34,29 @@ class ParameterTests(unittest.TestCase):
         (self.base / "hooks").mkdir(exist_ok=True)
         (self.base / f"hooks/{name}.py").write_text(body)
         return {"module": name, "path": "hooks"}
+
+    def test_a_command_missing_from_the_project_names_the_plugin_that_provides_it(self):
+        # Mobile extends devices, but Mac desktop alone provides status (#750).
+        enabled = self.qk(["queuekeeper_mac_desktop"], "devices", "status", "--help")
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertIn("--mine", enabled.stdout)
+        for words, owner in ((("devices", "status", "--mine"), "queuekeeper_mac_desktop"),
+                             (("keychain", "--help"), "queuekeeper_mac_desktop"),
+                             (("apple", "--help"), "queuekeeper_apple")):
+            with self.subTest(command=words[0]):
+                done = self.qk([], *words)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn(f"qk {words[0]} is unavailable", done.stderr)
+                self.assertIn(f"this project does not enable the {owner} plugin", done.stderr)
+                self.assertIn("qk --project PATH", done.stderr)
+                self.assertNotIn("invalid choice", done.stderr)
+
+    def test_a_mistyped_command_gets_the_usual_error_without_a_plugin_hint(self):
+        done = self.qk([], "devcies", "status", "--mine")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("invalid choice: 'devcies'", done.stderr)
+        self.assertIn("qk help lists the commands", done.stderr)
+        self.assertNotIn("plugin", done.stderr)
 
     def test_a_parameter_is_listed_with_its_plugin_and_neither_listed_nor_taken_without_it(self):
         for command, name, owner in MOVED:
