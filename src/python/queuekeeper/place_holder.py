@@ -1,4 +1,4 @@
-"""A waiting whole-host lane's place in a Mac's admission queue, held for the Mac that sent it.
+"""A waiting whole-host or VM lane's place in a Mac's admission queue, held for the Mac that sent it.
 
 A gate that waits takes a place in the queue of each Mac that can run it, so that each Mac's guaranteed slots drain
 toward it, and runs on the first to admit it (the owner's decision, 2026-11-17, vocaro/queuekeeper#211). The sending
@@ -8,7 +8,11 @@ the channel that keeps the place. It is a file of its own so that offload_host.p
 packet carries, and it imports nothing of the toolkit, which that Mac may not have. What it shares with admission
 it names as resources.py and offload_host.py name it: the slot directory, the queue file and its lock, and
 HEAVY_PLACE_SECONDS. For a lane that needs an unlocked screen it reads this Mac's screen as offload_host.screen does,
-and keeps the place only while the screen reads unlocked (vocaro/queuekeeper#214)."""
+and keeps the place only while the screen reads unlocked (vocaro/queuekeeper#214).
+
+A lane that needs a VM has its place on the Mac that has the VM, in the form its own request there would take: the
+request says `width` for one that takes that many slots, or `ordinary` for one that takes a single slot
+(remote.EnvironmentPlaces, vocaro/queuekeeper#736)."""
 import contextlib
 import fcntl
 import json
@@ -112,6 +116,8 @@ def hold_place(request, control=0, say=print):
     this process as its owner and the lane's arrival, carried as its age, as its own: admission here, of any
     toolkit, keeps the guaranteed slots from later arrivals for it while it has asked within HEAVY_PLACE_SECONDS,
     and drops it once this process has ended. It holds no checkout and runs nothing.
+    A VM lane narrower than the Mac says its `width`, and keeps only the guaranteed slots, or that it is `ordinary`,
+    and keeps nothing from one-slot work: each as the same request queued there itself would.
     The checkout pool, when the sender names it, lets admission suspend this priority while no
     usable checkout is available (offload_host.checkout_place_ready).
 
@@ -142,9 +148,11 @@ def hold_place(request, control=0, say=print):
     age = request.get("age")
     arrived = time.time() - (max(0.0, float(age)) if isinstance(age, (int, float)) and not isinstance(age, bool) else 0.0)
     record = {"identity": identity, "pid": os.getpid(), "start": born, "label": str(request.get("label") or "a lane")[:160],
-              "queuedAt": arrived, "wholeHost": True, "heldFor": str(request.get("from") or "another Mac")[:160]}
+              "queuedAt": arrived, **({"ordinary": True} if request.get("ordinary") is True else {"wholeHost": True}),
+              "heldFor": str(request.get("from") or "another Mac")[:160]}
     # Why the lane takes the whole Mac, for this Mac's reports (slot_sources).
     record.update({key: request[key] for key in ("slotSource", "askedWidth", "foreground") if key in request})
+    if type(request.get("width")) is int and request["width"] > 1: record["width"] = request["width"]
     if isinstance(request.get("checkoutPool"), dict): record["checkoutPool"] = request["checkoutPool"]
     stopped = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

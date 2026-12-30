@@ -3873,6 +3873,28 @@ each other Mac of the farm that may run the lane, and says it holds a place in t
 - **No place** is taken by exclusive work (it joins another Mac's queue only after 900 seconds of
   declined offers), one-slot work, `--if-free` requests, or a lane that stays here.
 
+### A VM lane's places
+
+A lane that needs a VM is sent to a Mac only once a survey finds room there, every 30 seconds
+(`remote.wait_isolated`). While it waits it holds a place on each Mac that it waits for, this Mac
+included, through the same holder (`remote.EnvironmentPlaces`), so that whole-Mac work that arrives
+later doesn't start first ([#736](https://github.com/vocaro/queuekeeper/issues/736)).
+
+- **What it keeps back** is what the lane's own request there would (`placement.environment_place`),
+  by the greater of the lane's width and its VM's slots: every slot, the guaranteed slots, or, for one
+  slot, nothing from other one-slot work.
+- **No place** is taken on a Mac whose VM, memory or disk budget is full, since its slots would stand
+  idle until that ends, nor on one that is paused, about to restart or can't be read. The next survey
+  that finds only slots or CPU in the way takes the place again, at the lane's original arrival.
+  Exclusive work, `--if-free` and a run waiting for its project's own VM limit take none.
+- **The hand-over.** The run carries its age and the place's identity to the receiver, whose request
+  passes that place. The sender stops renewing it, and the receiver takes it out once it admits the
+  lane. It also goes when the delivery or the sender ends.
+- **Inside another admission** an isolated run is refused before it waits, so its place never waits
+  for slots its own caller holds.
+
+The holder's file is sent with each place, so the VM's Mac may run an older Queuekeeper.
+
 ### Nested admission
 
 Nested work reuses its inherited admission and never takes a second slot. Admission exports

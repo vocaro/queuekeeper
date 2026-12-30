@@ -163,6 +163,41 @@ class Placement(unittest.TestCase):
         del old["environmentPlacement"]
         self.assertIn("placement protocol", self.place(lane(), old, FREE).words())
 
+    def test_a_waiting_lane_may_hold_a_place_only_where_the_macs_own_room_keeps_it_off(self):
+        """vocaro/queuekeeper#736: the place records what the lane's own request on that Mac would."""
+        gate = {"wholeHost": ["Another project's gate"], "busy": [0, 1, 2, 3]}
+        for name, options, there, places in (
+                ("as wide as the VM costs", {}, gate, {PEER["ssh"]: {"width": 2}}),
+                ("whole Mac by the lane", {"wholeHost": True}, gate, {PEER["ssh"]: {"slotSource": "wholeHostLane"}}),
+                ("whole Mac by the VM", {}, {**gate, "slots": 2, "slotsMax": 2, "busy": [0, 1]},
+                 {PEER["ssh"]: {"slotSource": "environmentWidth", "askedWidth": 2}}),
+                ("exclusive work, which would hold back everything", {"resource": "exclusive"}, gate, {}),
+                ("a Mac about to restart", {}, {**gate, "maintenance": True}, {}),
+                ("a Mac with room", {}, {}, {})):
+            with self.subTest(name):
+                self.assertEqual(self.place(lane(**options), FREE, reading(PEER, **there)).places, places)
+        # Another VM runs there: slots kept for this one would stand idle until it ends.
+        full = reading(PEER, **gate)
+        full["environmentPlacement"] = {**full["environmentPlacement"], "vmInUse": 1}
+        found = self.place(lane(), FREE, full)
+        self.assertEqual((found.waiting, found.places), ([PEER["ssh"]], {}))
+        single = reading(PEER, **gate)
+        single["environmentPlacement"] = {**single["environmentPlacement"], "profiles": {
+            key: {**cost, "slots": 1} for key, cost in single["environmentPlacement"]["profiles"].items()}}
+        self.assertEqual(self.place(lane(), FREE, single).places, {PEER["ssh"]: {"ordinary": True}})
+
+    def test_each_macs_reading_carries_the_lanes_arrival_and_place(self):
+        def asked(host, request, **options):
+            requests.append(request)
+            return reading(PEER)
+        requests, identity = [], "c" * 32
+        with patch.object(remote, "ask", side_effect=asked), patch.object(host, "capacity", return_value=FREE) as here, \
+                resources.request_order(remote.time.time() - 60, identity):
+            remote.isolated_placement(lane(), "run")
+        self.assertEqual(requests[0]["own"], identity)
+        self.assertAlmostEqual(requests[0]["requestAge"], 60, delta=30)
+        self.assertEqual(here.call_args.kwargs["own"], identity)
+
     def test_unreachable_host_is_reconsidered_and_no_losing_offer_is_allocated(self):
         gone = remote.Unreachable("worker: SSH host unreachable", "wake it")
         read = Mock(side_effect=[gone, reading(PEER)])

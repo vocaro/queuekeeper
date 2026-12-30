@@ -23,7 +23,7 @@ from .offload_host import (KINDS, STRICT_MODE, environment_doctor_detail, enviro
                            screen_line)
 from .resources import BUSY, judged, limit_source
 from .resources import limit_words as admission_limit_words
-from .slot_sources import LANE_WIDTH, beside, words
+from .slot_sources import ENVIRONMENT_WIDTH, LANE_WIDTH, WHOLE_HOST_LANE, beside, words
 
 # The status of work that no Mac takes by its own settings, as remote.MISCONFIGURED gives it.
 MISCONFIGURED = 78
@@ -363,6 +363,9 @@ class EnvironmentPlacement:
     waiting: list
     refusals: list
     observations: list = field(default_factory=list)
+    # For each Mac of waiting that only its slots, CPU or memory keep the lane off, by SSH destination (None for this
+    # Mac), the place the lane may hold in its queue meanwhile (environment_place).
+    places: dict = field(default_factory=dict)
 
     @property
     def status(self):
@@ -400,6 +403,20 @@ def readable(mac):
     return mac["state"] == ACTIVE and bool(mac.get("id"))
 
 
+def environment_place(reading, item, lane, needs):
+    """What the place of an isolated lane in a Mac's queue records of its slots, as the lane's own request there
+    would (resources.Admission): the whole Mac, the width it takes, or one slot. It is judged from the Mac's reading
+    and item, its registration there. None for exclusive work, which holds every later request back where it queues,
+    and on a Mac about to restart (vocaro/queuekeeper#736)."""
+    if lane.get("resource") == "exclusive" or reading.get("maintenance") is True: return None
+    cost = reading["environmentPlacement"]["profiles"][f"{item['provider']}:{item['profile']}"]["slots"]
+    width = max(needs.get("width") or 0, cost)
+    if lane.get("wholeHost"): return {"slotSource": WHOLE_HOST_LANE}
+    if width >= reading["slotsMax"]:
+        return {"slotSource": ENVIRONMENT_WIDTH if cost > (needs.get("width") or 0) else LANE_WIDTH, "askedWidth": width}
+    return {"width": width} if width > 1 else {"ordinary": True}
+
+
 def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic=False, candidate, judge):
     """The EnvironmentPlacement of an isolated lane among parents, the physical Macs in order (isolated_scope,
     isolated_targets), from readings, keyed by SSH destination (None for this Mac): each readable Mac's capacity, or
@@ -407,7 +424,7 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
     (remote.environment_candidate) and judge its capacity (spare). wanted names what was asked for when no Mac
     matches."""
     if not parents: return EnvironmentPlacement([], [], [f"no configured physical Mac matches {wanted}"])
-    ready, waiting, refusals, contracts, observations = [], [], [], [], []
+    ready, waiting, refusals, contracts, observations, places = [], [], [], [], [], {}
     for order, mac in enumerate(parents):
         label, host = mac["name"], mac["ssh"]
         if not readable(mac):
@@ -423,6 +440,8 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
         item, reason = candidate(reading, label, needs["environment"], needs["guest_gui"] or screen, mac["id"])
         if item and item["verifiedAt"] and environment_mode(item["contract"]) == needs["environment"].get("mode", STRICT_MODE):
             contracts.append((label, (item["contract"], item.get("desktopProtocol"))))
+        # While the VM itself has no room, as when another VM runs, a place would keep slots that cannot be used yet.
+        roomy = reason is None
         if not isinstance(reason, Unfit):
             reason = judge(reading, label, bool(lane.get("wholeHost")), lane.get("resource") == "exclusive",
                            screen, parent_id=mac["id"], **needs)
@@ -438,7 +457,9 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
             ready.append((headroom(reading), order, mac, item))
         else:
             refusals.append(str(reason))
-            if not isinstance(reason, Unfit): waiting.append(host)
+            if not isinstance(reason, Unfit):
+                waiting.append(host)
+                if roomy and (place := environment_place(reading, item, lane, needs)) is not None: places[host] = place
     if contracts and any(contract != contracts[0][1] for _, contract in contracts):
         conflict = "conflicting verified environment contracts on " + ", ".join(label for label, _ in contracts)
         for observation in observations:
@@ -446,4 +467,4 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
                 observation.update(state="unavailable", reason=conflict)
         return EnvironmentPlacement([], [], [*refusals, conflict], observations)
     ready.sort(key=most_headroom)
-    return EnvironmentPlacement(ready, waiting, refusals, observations)
+    return EnvironmentPlacement(ready, waiting, refusals, observations, places)

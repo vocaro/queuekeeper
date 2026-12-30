@@ -4,6 +4,7 @@ Providers are selected by toolkit code on the physical Mac. No project configura
 plugin, executable or environment variable can install an executor. The remote transport
 must deliver to a trusted receiver, independently of the candidate's toolkit.
 """
+import contextlib
 from dataclasses import dataclass
 from types import SimpleNamespace
 import hashlib
@@ -18,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from . import config, isolation_receipts, isolation, offload_host as host, pins, processes, providers, remote, resources
+from . import config, isolation_receipts, isolation, offload_host as host, pins, place_holder, processes, providers, remote, resources
 from .waiting import stretched
 
 PREPARE, PREPARE_MOST = 300, 1200  # seconds: a busy Mac boots a VM slowly, but may not hold its slots for ever
@@ -534,6 +535,9 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                                      model=bool(lane.get('model')), whole_host=bool(lane.get('wholeHost')),
                                      width=config.lane_width(lane) or 1, slot_source=config.slot_source(lane)):
                 admission_seconds = time.monotonic() - admission_started
+                # Admitted, the lane needs the place its sender held here no more, and the sender renews it no longer.
+                if place := resources.request_place():
+                    with contextlib.suppress(OSError, RuntimeError): place_holder.place_held(place)
                 attempt = claim.attempt
                 try:
                     attempt.prepare(min(stretched(PREPARE), PREPARE_MOST), workload=workload.identity())
@@ -564,6 +568,19 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
 
 
 def execute(root, project, args, required, placement, toolkit, *, queue_dispatch=None, queue_entries=(), vm_policy=None):
+    """Run the lane on a Mac that can start its environment, waiting for one unless the caller asks once. While it waits
+    it holds a place in the queue of each such Mac (remote.EnvironmentPlaces), and whichever way it ends gives them up.
+    Its arrival and its place go with every reading and with the run (resources.request_order)."""
+    places = remote.EnvironmentPlaces(next(iter(required)), os.urandom(16).hex(), resources.request_started())
+    try:
+        with resources.request_order(places.started, places.identity):
+            return execute_placed(root, project, args, required, placement, toolkit, places, queue_dispatch=queue_dispatch,
+                                  queue_entries=queue_entries, vm_policy=vm_policy)
+    finally:
+        places.leave()
+
+
+def execute_placed(root, project, args, required, placement, toolkit, places, *, queue_dispatch, queue_entries, vm_policy):
     name, request = next(iter(required.items()))
     vm = vm_policy or isolation.vm_policy(project)
     placement = dict(placement, vm_placement=vm["placement"])
@@ -586,13 +603,26 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
             observed, found = survey()
         return observed, found
 
+    # A run with an option of a plugin's was refused before the plugin loaded (parameters.refuse_unread).
+    uncovered = (getattr(args, 'serial', False) or getattr(args, 'sibling', None)
+                 or getattr(args, 'checkout_slot', None) is not None or getattr(args, 'checkout_wait', None) is not None
+                 or getattr(args, 'unlocked_screen', False) or os.environ.get(resources.TOKEN)
+                 or (os.environ.get(remote.QUEUE_GATE) and queue_dispatch is None) or os.environ.get(remote.DISPATCHER))
+
+    def refuse_uncovered():
+        if uncovered:
+            raise isolation.Unavailable('this isolated executor cannot cover the requested run options or nesting. Nothing ran')
+
     try:
         observed, found = free()
         if found.status == resources.BUSY and not immediate:
+            # Before the wait: inside another admission here, a place could wait for the slots its own caller holds.
+            refuse_uncovered()
             committed(Path(root), Path(toolkit), project)  # Said now, not after the wait.
             with processes.forwarding_signals():
                 found = remote.wait_isolated(lambda: free()[1], 5400, tell=lambda words: print(
-                    f'queuekeeper: {name} waits up to 90 minutes for a Mac that can start its VM. {words}', file=sys.stderr))
+                    f'queuekeeper: {name} waits up to 90 minutes for a Mac that can start its VM. {words}', file=sys.stderr),
+                    places=places)
     except (OSError, ValueError, remote.Unavailable) as error:
         raise isolation.Unavailable(f'{name} requires isolation {request}. {error}. Nothing ran') from error
     if found.status == resources.BUSY:
@@ -603,16 +633,12 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
                   'unlockedScreen set to true, with the target in the profile instead of apps' if guest_gui else
                   'No isolation executor is available')
         raise isolation.Unavailable(f'{name} requires isolation {request}. {observed.words()}. {reason}. Nothing ran')
-    # A run with an option of a plugin's was refused before the plugin loaded (parameters.refuse_unread).
-    if (getattr(args, 'serial', False) or getattr(args, 'sibling', None)
-            or getattr(args, 'checkout_slot', None) is not None or getattr(args, 'checkout_wait', None) is not None
-            or getattr(args, 'unlocked_screen', False) or os.environ.get(resources.TOKEN)
-            or (os.environ.get(remote.QUEUE_GATE) and queue_dispatch is None) or os.environ.get(remote.DISPATCHER)):
-        raise isolation.Unavailable('this isolated executor cannot cover the requested run options or nesting. Nothing ran')
+    refuse_uncovered()
     if args.expect is not None and args.expect < 1: raise isolation.Invalid('--expect needs at least 1 test')
     workload = package(root, toolkit, project, name, request, args.passed or [], args.expect,
                        vm_policy=vm if provider == 'tart' and vm != isolation.vm_policy({}) else None)
     _, _, mac, registration = found.ready[0]
+    places.hand_over(mac['ssh'])
     deliver = delivery(mac, provider)
     if deliver is None: raise isolation.Unavailable("selected isolated executor became unavailable")
     dispatch = queue_dispatch or os.urandom(16).hex()
@@ -628,6 +654,8 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
                     if immediate or time.monotonic() >= deadline or processes.requested() is not None:
                         print(f'queuekeeper: {error}', file=sys.stderr)
                         return resources.BUSY
+                    # The project's own limit keeps the lane from starting, so it keeps no slot from other work.
+                    places.leave()
                     time.sleep(2)
     except isolation_receipts.Pending as error:
         print(f'queuekeeper: {error}', file=sys.stderr)
@@ -688,7 +716,8 @@ def placements(lanes, name, provider, placement, *, screen=False):
         eligible = {row['host'] for row in observed.observations if row.get('registration') and accepts(row['registration'])}
         waiting = [mac['ssh'] for mac in parents if mac['ssh'] in observed.waiting and
                    (not desktop or mac['name'] in eligible) and delivery(mac, provider) is not None]
-    return observed, remote.EnvironmentPlacement(capable, waiting, observed.refusals)
+    return observed, remote.EnvironmentPlacement(capable, waiting, observed.refusals, places={
+        host: place for host, place in observed.places.items() if host in waiting})
 
 
 def check_queue(project, required, *, protected=None):

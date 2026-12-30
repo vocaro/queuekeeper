@@ -50,6 +50,9 @@ BUDGET = {"vmCount": 1, "memoryGiB": 8, "diskMarginGiB": 10,
           "profiles": {"tart:books-ui-v1": COST, "tart:other": COST, "tart:cli-v1": COST}}
 
 
+KERNEL_START = host.kernel_start
+
+
 class AdmissionMac(PrivateMac):
     def setUp(self):
         super().setUp()
@@ -70,6 +73,11 @@ class AdmissionMac(PrivateMac):
         self.second = self.add(("tart", "other"))
         self.provider.copy.verify.reset_mock()
         self.provider.cleaned.clear()
+
+    def real_processes(self):
+        """A context in which a queued request's process can be told from one that ended, as setUp's single start
+        for every process cannot."""
+        return patch.object(host, "kernel_start", KERNEL_START)
 
     def add(self, key):
         found = self.registry.change("add", *key, dict(DEFINITION, capacity=2))

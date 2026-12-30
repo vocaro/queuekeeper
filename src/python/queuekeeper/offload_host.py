@@ -4321,7 +4321,7 @@ def admissions_now(at=None):
                 "wholeHost" if waiter.get("wholeHost") else "ordinary"
             if kind != "ordinary": position += 1
             record = observed.get(identity)
-            sender = waiter.get("heldFor") if kind == "wholeHost" else None
+            sender = waiter.get("heldFor") if kind != "exclusive" else None
             farm_place = isinstance(sender, str) and bool(sender)
             # A farm place belongs to its keeper. An observation of the same arrival may name another process.
             process = process_state(waiter if farm_place else record or waiter, listed)

@@ -47,6 +47,7 @@ import base64
 import binascii
 import calendar
 import contextlib
+import contextvars
 import ctypes
 import errno
 import fcntl
@@ -5430,16 +5431,18 @@ class Places:
                    **self.source}
         if self.checkout_pool is not None: request["checkoutPool"] = self.checkout_pool
         # The holder's own file, sent by itself: it needs nothing of offload_host.py, which every dispatch carries.
-        command = [*SSH, *moved(host), host, login(host_command(Path(place_holder.__file__).read_text(), json.dumps(request)))]
         try:
-            holder = subprocess.Popen(command, env=environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL)
+            holder = subprocess.Popen(self._command(host, request), env=environment(), stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError as error:
-            self._say(host, f"has no place in {called(host)}'s queue: ssh could not start: {error}")
+            self._say(host, f"has no place in {self._called(host)}'s queue: ssh could not start: {error}")
             self.holders.pop(host, None)
             return
         self.holders[host] = holder
         threading.Thread(target=self._answered, args=(host, holder), daemon=True).start()
+
+    def _command(self, host, request):
+        return [*SSH, *moved(host), host, login(host_command(Path(place_holder.__file__).read_text(), json.dumps(request)))]
 
     def _drop(self, host, why="while a probe cannot reach that Mac, and takes it again once one does"):
         """Give up the place on host, a Mac a probe missed or one that is paused, if one is held. The caller holds
@@ -5447,7 +5450,7 @@ class Places:
         holder = self.holders.pop(host, None)
         if holder is None: return
         self._close(holder)
-        self._say(host, f"gives up its place in {called(host)}'s queue {why}")
+        self._say(host, f"gives up its place in {self._called(host)}'s queue {why}")
         threading.Thread(target=self._reap, args=(holder,), daemon=True).start()
 
     @staticmethod
@@ -5473,10 +5476,9 @@ class Places:
                 if not (isinstance(found, dict) and ("place" in found or "error" in found)): continue
                 answer = found
                 if answer.get("place") == "held":
-                    self._say(host, f"holds a place in {called(host)}'s queue while it waits, so that its guaranteed "
-                                    "slots drain toward it: it runs on whichever Mac admits it first")
+                    self._say(host, f"holds a place in {self._called(host)}'s queue while it waits, {self.HELD}")
                 elif answer.get("place") == "none":
-                    self._say(host, f"holds no place in {called(host)}'s queue while that Mac's screen is "
+                    self._say(host, f"holds no place in {self._called(host)}'s queue while that Mac's screen is "
                                     f"{answer.get('screen') or 'unknown'}"
                                     + (f" ({answer['why']})" if answer.get("why") else "")
                                     + ", since the lane needs it unlocked: it takes its place there once the screen "
@@ -5487,7 +5489,14 @@ class Places:
                 # A holder this process let go, or replaced, ended as it was told to, and says nothing of that Mac.
                 why = answer["error"] if answer is not None and answer.get("error") else \
                     "it could not be reached, or its holder said nothing"
-                self._say(host, f"has no place in {called(host)}'s queue, and is offered to it as before: {why}")
+                self._say(host, f"has no place in {self._called(host)}'s queue, and is offered to it as before: {why}")
+
+    # What a place does for the lane, as said once it is held.
+    HELD = "so that its guaranteed slots drain toward it: it runs on whichever Mac admits it first"
+
+    @staticmethod
+    def _called(host):
+        return HERE if host is None else called(host)
 
     def _say(self, host, words):
         if self.said.get(host) == words: return
@@ -5533,6 +5542,55 @@ class Places:
         self.unplaced = lambda: lane_wait.taken_there() is False
         try: yield
         finally: self.unplaced = lambda: True
+
+
+class EnvironmentPlaces(Places):
+    """The places a lane that needs a VM holds while it waits for a Mac that can start one (vocaro/queuekeeper#736).
+
+    Such a lane is sent to a Mac only once a survey finds room there (wait_isolated), so until then nothing in that
+    Mac's queue said that it waits, and whole-Mac work that arrived later was admitted first each time. Its place
+    records what its own request there would, by width (placement.environment_place), so that it keeps back what that
+    request would and no more. The Macs are those the latest survey named (want): one whose VM itself has no room, one
+    that is paused and one that cannot be read have none. This Mac, None, is one of them when it has the VM.
+
+    Once a Mac has room the lane is sent there. The place on it stays, no longer renewed, until the lane's own request
+    takes over from it (hand_over): the receiver takes it out once it admits the lane, or the end of this process or of
+    the delivery does."""
+
+    HELD = "so that work that needs the whole Mac and arrives later does not start before it"
+
+    def __init__(self, name, identity, started):
+        super().__init__(name, identity, name, started, ())
+        self.shapes = {}
+
+    def want(self, shapes):
+        """Hold a place on each Mac of shapes, by what it records there, and on no other."""
+        with self.lock:
+            for host in [host for host in self.hosts if shapes.get(host) != self.shapes.get(host)]:
+                self._drop(host, "since it cannot use that Mac's slots now" if host not in shapes else
+                           "to take one of another width")
+            # A place dropped for another width is taken by the keeper's next turn, once its holder has left.
+            new = [host for host in shapes if host not in self.shapes]
+            self.shapes, self.hosts = dict(shapes), tuple(shapes)
+            # The keeper's turn may be a minute away. Where none runs, its first turn is now.
+            if self.every > 0 and self.keeper is not None and self.keeper.is_alive():
+                for host in new: self._renew(host)
+        if shapes: self.hold()
+
+    def _renew(self, host):
+        self.source = {**self.shapes[host], "foreground": False}
+        super()._renew(host)
+
+    def _command(self, host, request):
+        if host is not None: return super()._command(host, request)
+        return [sys.executable, "-I", place_holder.__file__, json.dumps(request)]
+
+    def hand_over(self, host):
+        """Give up every place but the one on host, which the lane is now sent to, and renew that one no more."""
+        self.ended.set()
+        with self.lock:
+            for other in [other for other in self.holders if other != host]:
+                self._drop(other, f"since {self._called(host)} has room for it")
 
 
 def places_for(offered, once, hosts=None):
@@ -6046,7 +6104,10 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
     needs = lane_needs(lanes, name)
     hosts, here = placement.isolated_scope(lane, needs, hosts, here, vm_placement)
     options = {"diagnostic": True} if diagnostic else {}
-    read_here = read_here or functools.partial(offload_host.capacity, **options)
+    if read_here is None:
+        # As a reading of another Mac says them (capacity_there): the lane's own place and later arrivals are not ahead.
+        order = {"before": resources.request_started(), "own": resources.request_place()} if resources.request_place() else {}
+        read_here = functools.partial(offload_host.capacity, **order, **options)
     read_there = read_there or functools.partial(capacity_there, timeout=limit, **options)
     configured = farm.read() if hosts is None or hosts else []
     parents = [mac for mac in configured if hosts is None or mac["ssh"] in hosts]
@@ -6059,10 +6120,11 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
                               diagnostic=diagnostic, candidate=environment_candidate, judge=spare)
 
 
-def wait_isolated(survey, timeout, poll=30, tell=None):
+def wait_isolated(survey, timeout, poll=30, tell=None, places=None):
     """Wait only for transient refusals. No offer owns an environment during this survey.
     A caller must pass its original arrival to the receiver's actual admission.
-    tell is called with the survey's words when the wait starts and when its reason, numbers aside, changes."""
+    tell is called with the survey's words when the wait starts and when its reason, numbers aside, changes.
+    places, an EnvironmentPlaces, holds the lane's place in the queue of each Mac the latest survey says it may."""
     deadline = time.monotonic() + timeout
     told = None
     while True:
@@ -6070,6 +6132,7 @@ def wait_isolated(survey, timeout, poll=30, tell=None):
             raise processes.Interrupted(processes.requested(), "while waiting for isolated placement")
         found = survey()
         if found.status != BUSY or time.monotonic() >= deadline: return found
+        if places is not None: places.want(found.places)
         if tell is not None and (reason := re.sub(r"\d+", "", words := found.words())) != told:
             told = reason
             tell(words)
@@ -6097,7 +6160,9 @@ def read_macs(hosts, read_there, limit, *, name=farm.named):
         except BaseException as error: failed.append(error)
 
     # Daemon threads, so that a read that outlives the limit, bounded by its own ssh timeout, never holds qk's exit.
-    threads = [threading.Thread(target=read, args=(host,), name=f"qk-settings-{host}", daemon=True) for host in hosts]
+    # Each reads in a copy of this context, which carries the asking work's arrival and place (resources.request_order).
+    threads = [threading.Thread(target=contextvars.copy_context().run, args=(read, host), name=f"qk-settings-{host}",
+                                daemon=True) for host in hosts]
     for thread in threads: thread.start()
     deadline = time.monotonic() + limit
     for thread in threads: thread.join(max(0, deadline - time.monotonic()))

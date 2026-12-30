@@ -5404,6 +5404,11 @@ lanes for that finer boundary. A single-Mac project can
 omit `vmPolicy` entirely or set `placement: local`; a native-only project omits
 lane isolation.
 
+A lane that no Mac can start a VM for now waits up to 90 minutes, and says why. Meanwhile it keeps a
+place in the queue of each Mac that has the VM and lacks only free slots or CPU, so work that needs the whole
+Mac and arrives later does not start before it. Work of one slot still starts beside it where it
+would beside any waiting lane of that width.
+
 Restore and offline preparation happen once per baseline generation. Fresh-provisioning
 requires Tart's VM and temporary directories on the same local APFS volume. Queuekeeper
 disables [Tart's automatic cache pruning](https://tart.run/faq/#automatic-pruning) during
