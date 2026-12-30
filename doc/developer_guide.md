@@ -6129,6 +6129,11 @@ README shows each reader the theme their own setting asks for, with `<picture>`;
 samples are drawn at random from a fixed seed, so that they look as uneven as real work and every
 retake draws the same.
 
+Each picture shows the part of its tab that tells the most, so that it fits a reader's screen: the script's
+`FRAMES` says where each one ends, which cards it leaves out and whether it fades out there. A frame whose
+end is no longer on the page is refused, not saved. `--whole` takes each tab to the end of its page; add
+`--out FOLDER` to keep the README's pictures as they are.
+
 To compare with another Queuekeeper checkout, run:
 
 ```sh
@@ -6173,7 +6178,8 @@ to change the script.
 
 The [dashboard reel](../assets/queuekeeper-sizzle.mp4) is a 23-second square video with captions
 and no audio. It starts close on the animated dots in Flow, pulls back to show the whole map,
-then shows Farm, Trends and Activity. It uses the README's dark dashboard assets and their sample data.
+then shows Farm, Trends and Activity. It is for the website; the README does not show it.
+It uses the dark dashboard assets, taken whole, and their sample data.
 
 To regenerate it from the checkout root, use Node.js 22 or newer, Google Chrome, and FFmpeg with
 the `libx264` encoder on your Mac:
@@ -6188,15 +6194,11 @@ each frame, and writes a 1080 × 1080 H.264 MP4 at 24 frames per second. Set
 
 Edit [the reel template](../tools/dashboard-reel.html) for captions, framing, dot size and scene
 timing. For a different total runtime or frame rate, edit
-[the renderer](../tools/dashboard-reel.mjs). Retake the README's screenshots first if the dashboard
-itself has changed. To try an edit before replacing the checked-in video, pass an output path after
-the script name. Play the result and check that the dots move in the opening close-up and the final
+[the renderer](../tools/dashboard-reel.mjs). The reel scrolls over whole tabs, which the README's pictures
+are not: run `python3 tools/dashboard-screenshots.py --whole --theme dark` first, and
+`python3 tools/dashboard-screenshots.py` afterwards to put the README's pictures back.
+To try an edit before replacing the checked-in video, pass an output path after the script name. Play the result and check that the dots move in the opening close-up and the final
 URL is readable at phone size.
-
-GitHub plays a README video inline only when GitHub hosts it, so the README links an uploaded copy
-of the reel rather than the file in `assets/`. After replacing the checked-in video, drag the new
-file into any issue or pull request comment box on GitHub without posting the comment, and replace
-the README's `https://github.com/user-attachments/assets/…` line with the URL that the upload gives.
 
 ### The social preview card
 

@@ -7,6 +7,7 @@ dots moving in it as they do on the page.
     python3 tools/dashboard-screenshots.py                    Now (queue), Farm, Trends (history) and Activity, in both themes
     python3 tools/dashboard-screenshots.py --tabs logs activity
     python3 tools/dashboard-screenshots.py --theme light --out /tmp/shots
+    python3 tools/dashboard-screenshots.py --whole --out /tmp/shots     each tab to the end of its page
     python3 tools/dashboard-screenshots.py --compare ../queuekeeper-before
     python3 tools/dashboard-screenshots.py --demo --open        interactive fictional dashboard
 
@@ -21,8 +22,9 @@ gate waits for a Mac and harbor-mac is idle. Claude, Codex and a person have ent
 came back within the hour. Each project's answers are made up as one repository's, and the panels' own
 `combine` makes every repository's from them, as the server does. Times are counted back from now, since the page shows each as how long ago it
 was. Three things differ from what `qk dashboard` sends: the data, the theme, which the page takes from the system and
-this script fixes, and one more script on the page, which reports the page's height so that each picture is as
-tall as its tab.
+this script fixes, and one more script on the page, which reports the page's height and frames the picture: each tab
+the README shows is cut to the part that tells the most (FRAMES), so that it fits a reader's screen. --whole takes the
+whole page.
 
 The Flow map is drawn by the page as an SVG whose dots move by SVG's own animation (animateMotion), with no script.
 So Farm is saved as an SVG holding its picture, with the map as the page drew it laid over the picture's own, where the
@@ -83,8 +85,21 @@ TABS = ("queue", "farm", "history", "activity", "logs", "about")
 # The page's own script loads a panel's and asks for its data; this long is given it, in the page's own time.
 SETTLE = 6000
 # It also says where the Flow map is drawn and on what color, for the moving map laid over the picture of it.
-MEASURE = """setInterval(() => { const page = document.documentElement.dataset;
+# A tab with a frame (FRAMES, put in place of the FRAMES below) is as tall as its frame, not its page.
+MEASURE = """const frame = FRAMES[location.pathname.split("/").pop() || "queue"];
+setInterval(() => { const page = document.documentElement.dataset;
   page.height = document.body.scrollHeight;
+  if (frame) {
+    const last = document.querySelector(frame.end);
+    page.framed = last ? "yes" : "no";
+    if (last) page.height = Math.min(page.height, Math.ceil(last.getBoundingClientRect().bottom + scrollY) + frame.below);
+    if (last && frame.fade) {
+      const fade = document.querySelector("#frame-fade") || document.body.appendChild(document.createElement("div"));
+      fade.id = "frame-fade";
+      fade.style.cssText = `position: absolute; left: 0; right: 0; top: ${page.height - frame.fade}px; height: ${frame.fade}px; ` +
+        "background: linear-gradient(transparent, var(--bg)); pointer-events: none;";
+    }
+  }
   page.fault = document.querySelector("main p.danger") ? "yes" : "no";
   const map = document.querySelector(".flow-map svg");
   if (!map) return;
@@ -93,6 +108,19 @@ MEASURE = """setInterval(() => { const page = document.documentElement.dataset;
   while (under && getComputedStyle(under).backgroundColor === "rgba(0, 0, 0, 0)") under = under.parentElement;
   page.flow = [box.left + scrollX, box.top + scrollY, box.width, box.height].join(" ");
   page.flowUnder = under ? getComputedStyle(under).backgroundColor : ""; }, 100);"""
+
+# What the README shows of a tab, so that its picture fits a reader's screen: from the top of the page to so many
+# points below the first element matching end, without the cards matching without, and faded out over the last fade
+# points where that cuts through a card. A tab not named here, or any with --whole, is taken to the page's end.
+FRAMES = {
+    # To the Queues picture, which already shows what the lists under it say. The Owner inbox repeats Needs attention.
+    "queue": {"end": ".tower", "below": 36, "fade": 36, "without": ".attention[aria-label='Owner inbox']"},
+    # The Flow map, and the Macs' cards to the end of the first one, which is the shorter.
+    "farm": {"end": ".card.mac", "below": 12, "fade": 72},
+    "history": {"end": ".card:has(.legend)", "below": 16},
+    # To the entry that came back, and the start of the one that landed before it.
+    "activity": {"end": ".feed > .round.back", "below": 72, "fade": 72},
+}
 
 COMPARE_AT = 1794844800
 NOW = COMPARE_AT if FROZEN else time.time()
@@ -706,7 +734,8 @@ def demo(open_browser=False):
 
 class Handler(server.Handler):
     def do_GET(self):
-        if self.path == "/static/measure.js": return self.send(200, MEASURE.encode(), server.TYPES[".js"])
+        if self.path == "/static/measure.js": 
+            return self.send(200, MEASURE.replace("FRAMES", json.dumps(self.server.frames), 1).encode(), server.TYPES[".js"])
         return super().do_GET()
 
     def file(self, path):
@@ -728,17 +757,21 @@ class Handler(server.Handler):
             body = path.read_text()
             if FROZEN:
                 body += "\n.moving { display: none !important; }\n* { animation: none !important; transition: none !important; }\n"
+            else:
+                # The cards a frame leaves out, by a rule of the stylesheet: the page draws its cards anew as its data
+                # comes, so a style set on a card would not last, and its policy allows no stylesheet put in by a script.
+                body += "".join(f"\n{one['without']} {{ display: none; }}" for one in self.server.frames.values() if "without" in one)
             if dark not in body: raise server.Refused(500, "app.css no longer chooses its theme by " + dark)
             return self.send(200, body.replace(dark, "all" if self.server.theme == "dark" else "not all").encode(),
                              server.TYPES[".css"])
         return super().file(path)
 
 
-def serve(theme, app=None):
+def serve(theme, app=None, frames=FRAMES):
     made = server.http.server.ThreadingHTTPServer((server.BIND, 0), Handler)
     made.daemon_threads = True
     # The commit a page is served from is none here: the page reloads only when a server says it moved.
-    made.app, made.bound, made.theme, made.commit = app or App(), server.BIND, theme, None
+    made.app, made.bound, made.theme, made.commit, made.frames = app or App(), server.BIND, theme, None, frames
     threading.Thread(target=made.serve_forever, daemon=True).start()
     return made
 
@@ -751,12 +784,13 @@ def chrome(binary, profile, address, *arguments, height=800):
 
 
 def capture(binary, profile, address, target):
-    """Save a picture of the page at address to target, as tall as the page. (Why it could not be, or None; the page
+    """Save a picture of the page at address to target, as tall as the page or its frame. (Why it could not be, or None; the page
     as drawn.)"""
     drawn = chrome(binary, profile, address, "--dump-dom").stdout
     height, fault = re.search(r'data-height="(\d+)"', drawn), re.search(r'data-fault="(\w+)"', drawn)
     if not height or not fault or "Loading…" in drawn: return "the page did not finish drawing", drawn
     if fault.group(1) == "yes": return "the page drew a fault, so its data here no longer fits the panel", drawn
+    if 'data-framed="no"' in drawn: return "the page has nothing its frame (FRAMES) ends at", drawn
     chrome(binary, profile, address, f"--screenshot={target}", height=int(height.group(1)))
     # The page as drawn at the picture's height, so that where it says its Flow map is, is where the picture has it.
     drawn = chrome(binary, profile, address, "--dump-dom", height=int(height.group(1))).stdout
@@ -1050,6 +1084,7 @@ def main(argv):
                         help="the tabs to take (default: queue farm history; also activity, logs and about)")
     parser.add_argument("--theme", choices=("both", "dark", "light"), default="both",
                         help="the page's theme: both (the default), each picture in dark and in light, or one")
+    parser.add_argument("--whole", action="store_true", help="take each tab to the end of its page, not only what the README shows of it")
     parser.add_argument("--out", type=Path, default=CHECKOUT / "assets", metavar="FOLDER",
                         help="where the pictures go (default: this checkout's assets)")
     parser.add_argument("--chrome", default=CHROME, metavar="PATH", help="the Chromium browser to take them with")
@@ -1085,7 +1120,7 @@ def take(args, theme):
     """Take args.tabs in theme into args.out, saying where each went; how many could not be taken. A dark picture is
     named dashboard-TAB, a light one dashboard-TAB-light; Farm is an SVG holding its picture, under a Flow map that
     moves, and its still picture too, which the reel shows (tools/dashboard-reel.mjs)."""
-    made, failed, suffix = serve(theme), 0, "" if theme == "dark" else "-light"
+    made, failed, suffix = serve(theme, frames={} if args.whole else FRAMES), 0, "" if theme == "dark" else "-light"
     try:
         with tempfile.TemporaryDirectory() as profile:
             for tab in args.tabs:

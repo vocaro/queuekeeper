@@ -138,6 +138,39 @@ class Served(test_dashboard.Fixture):
             self.assertEqual(connection.getresponse().status, 200, path)
 
 
+class Framed(test_dashboard.Fixture):
+    def served(self, path, **options):
+        import http.client
+        script = loaded()
+        made = script.serve("dark", **options)
+        self.addCleanup(made.server_close)
+        self.addCleanup(made.shutdown)
+        connection = http.client.HTTPConnection("127.0.0.1", made.server_address[1], timeout=host_isolation.stretched(20))
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers={"Host": f"localhost:{made.server_address[1]}"})
+        return script, connection.getresponse().read().decode()
+
+    def test_the_page_is_told_each_tabs_frame_and_none_when_taken_whole(self):
+        script, told = self.served("/static/measure.js")
+        self.assertIn(script.json.dumps(script.FRAMES), told)
+        self.assertLessEqual(set(script.FRAMES), set(script.TABS))
+        self.assertIn("const frame = {}[", self.served("/static/measure.js", frames={})[1])
+
+    def test_the_cards_a_frame_leaves_out_are_hidden_by_the_stylesheet_and_shown_when_taken_whole(self):
+        script, css = self.served("/static/app.css")
+        hidden = script.FRAMES["queue"]["without"] + " { display: none; }"
+        self.assertIn(hidden, css)
+        self.assertNotIn(hidden, self.served("/static/app.css", frames={})[1])
+
+    def test_a_page_without_what_its_frame_ends_at_is_refused(self):
+        script = loaded()
+        drawn = subprocess.CompletedProcess([], 0, stdout='<html data-height="900" data-fault="no" data-framed="no">')
+        with patch.object(script, "chrome", return_value=drawn) as chrome:
+            why, _ = script.capture("chrome", "profile", "address", Path("/nonexistent/picture.png"))
+        self.assertIn("nothing its frame", why)
+        chrome.assert_called_once()  # no picture was taken
+
+
 class Compare(unittest.TestCase):
     def test_comparison_reports_picture_and_dom_differences_by_page(self):
         script = loaded()
