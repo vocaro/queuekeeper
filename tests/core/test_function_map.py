@@ -213,6 +213,30 @@ class Choosing(Repository):
         with self.assertRaisesRegex(function_map.Whole, "no class entered or read anything"):
             self.choose(commit)
 
+    def test_a_narrowed_run_fails_for_a_module_it_does_not_choose_that_the_change_keeps_from_importing(self):
+        """No class enters a function that a module only imports, so removing it chooses none (vocaro/queuekeeper#730)."""
+        importing = body("tests/test_c.py").replace("from pkg import other\n",
+                                                      "from pkg import other\nfrom pkg.mod import unused\n")
+        found = {**self.map, "commit": self.commit(**{"tests/test_c.py": importing})}
+        changed = {"src/pkg/mod.py": body("src/pkg/mod.py").replace("\n\ndef unused():\n    return 4\n", "").replace(
+            "return 1", "return 1 + 0")}
+        for name, text in changed.items(): (self.root / name).write_text(text)
+        git(self.root, "commit", "-aqm", "second")
+        picked = function_map.choose(self.root, "gate", git(self.root, "rev-parse", "HEAD"), ("tests", None),
+                                     lambda path: False, found={**found, "classes": {
+                                         name: {**entry, "opaque": False} for name, entry in found["classes"].items()}})
+        self.assertEqual(picked["names"], ["test_a.A"])
+        self.assertEqual(picked["arguments"], ["test_a.A", "--require-imports"])
+        def run(words):
+            done = subprocess.run([sys.executable, str(SOURCE.parents[1] / "scripts/qk"), "unittest", "--unadmitted", "-s",
+                                   "tests", *words],
+                                  cwd=self.root, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ""})
+            return done.returncode, done.stderr + done.stdout
+        status, output = run(picked["arguments"])
+        self.assertEqual(status, 1, output)
+        self.assertIn("test_c failed to import in discovery", output)
+        self.assertEqual(run(picked["names"])[0], 0)  # the control: by name alone the module does not count
+
     def test_a_new_method_or_decorated_function_counts_as_a_change_to_the_module(self):
         source = body("src/pkg/other.py") + "\n\n@staticmethod\ndef added():\n    return 1\n"
         picked = self.choose(self.commit(**{"src/pkg/other.py": source}))

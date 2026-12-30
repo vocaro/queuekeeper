@@ -1279,11 +1279,13 @@ map](user_guide.md#test-classes-chosen-by-a-function-map) is what a project sees
   body is module-level: it takes the classes whose process loaded the file. Any path it cannot attribute
   raises `Whole`, which `Worker.narrow` turns into a log line, a whole lane and `wholeGate` on each entry's
   record. For changes that reach every class its message names the causes that reached the most
-  (`Reach.most`).
+  (`Reach.most`). Its `arguments` add `--require-imports` to the names. Without it a run by name passes over
+  other modules that cannot be imported (vocaro/queuekeeper#730), and a change can break a module's import
+  without reaching a class of it, as when it removes a function that the module imports and no test enters.
 - **`Worker.narrow` and `Worker.gate`.** The round asks `narrow` for each lane of main's settings that sets
-  `testMap`, never a bisect's, and passes the names to `gate` as `narrowed`, which runs `qk run LANE -- NAME...`
-  as a lane group's members do, so `whole` is false for that run and nothing a narrowed run does counts as
-  the lane's whole one. It records `self.narrowed`; `pushing` adds it to `partialGate.tests`, which the
+  `testMap`, never a bisect's, and passes the names to `gate` as `narrowed`, which runs
+  `qk run LANE -- NAME... --require-imports` as a lane group's members do, so `whole` is false for
+  that run and nothing a narrowed run does counts as the lane's whole one. It records `self.narrowed`; `pushing` adds it to `partialGate.tests`, which the
   full run on `main` reads as any `partialGate`. A whole pass of the lane keeps the map it wrote, from the
   dispatch's results when another Mac ran it.
 - **Why a class, not a test, and how stale.** A map names classes, since `--split class` is a unit that

@@ -18,7 +18,7 @@ import unittest
 # unittest's own exit status for a run that found no tests (Python 3.12 and later).
 NO_TESTS = 5
 # The options of qk unittest that discover reads.
-OPTIONS = ("pattern", "selectors", "names", "split", "batch_size")
+OPTIONS = ("pattern", "selectors", "names", "require_imports", "split", "batch_size")
 # A discovered test: its id, the names of its module and class, and, for a placeholder that unittest gives a module that
 # it could not import, what running the placeholder prints, else None.
 Test = namedtuple("Test", "id module owner failure")
@@ -66,6 +66,19 @@ def addressable(test):
 SPLITS = ("module", "class", "test")
 
 
+def unloaded(test):
+    """The full import path of the module or package that test, a placeholder of unittest's loader, stands for; None for
+    any other test."""
+    cls = type(test)
+    return test.id().removeprefix(f"{cls.__module__}.{cls.__qualname__}.") if cls.__module__ == "unittest.loader" else None
+
+
+def failed_import(test):
+    """unloaded, for a module that could not be imported and not for one that skipped itself, which has a placeholder
+    too."""
+    return unloaded(test) if type(test).__name__ == "_FailedTest" else None
+
+
 def shards(suite, split, origins=None, members=None, *, batch_size=None):
     """{shard name: [test ids]}, in discovery order. A shard is a module, class or test, as split
     says, or finer where a module sets shard_by to "class" or "test": a module that alone bounds a
@@ -87,9 +100,7 @@ def shards(suite, split, origins=None, members=None, *, batch_size=None):
     for test in tests:
         cls = type(test)
         module = sys.modules.get(cls.__module__)
-        if cls.__module__ == "unittest.loader":
-            # A _FailedTest's name includes the full import path of the module or package.
-            name = test.id().removeprefix(f"{cls.__module__}.{cls.__qualname__}.")
+        if (name := unloaded(test)) is not None:
             add(name, name, test)
             continue
         origin = origins.get(id(test))
@@ -114,14 +125,38 @@ def selection(patterns):
     return [pattern if "*" in pattern else f"*{pattern}*" for pattern in patterns]
 
 
-def selected(test, patterns, names):
+def under(identity, name):
+    """Whether identity, a dotted name, is name or in it."""
+    return identity == name or identity.startswith(f"{name}.")
+
+
+def related(module, name):
+    """Whether name is module, in it, or a package it is in, so that selecting name needs module's import."""
+    return under(module, name) or under(name, module)
+
+
+def selected(test, patterns, names, placed):
     """Whether a discovered test is selected: its id matches one of patterns, fnmatch patterns, when
     there are any, and is one of names, or under one, when there are any. A module that failed to
-    import is always selected, so that its error reports as it would without a selection."""
-    if type(test).__module__ == "unittest.loader": return True
+    import is selected, so that its error reports as it would without a selection, unless placed says that
+    each name's own place is known and the module is not in it: then it holds none of the tests asked for
+    (vocaro/queuekeeper#730)."""
+    module = unloaded(test)
+    if module is not None: return not placed or any(related(module, name) for name in names)
     identity = test.id()
     return (not patterns or any(fnmatch.fnmatchcase(identity, pattern) for pattern in patterns)) and \
-        (not names or any(identity == name or identity.startswith(f"{name}.") for name in names))
+        (not names or any(under(identity, name) for name in names))
+
+
+def passed_over(tests):
+    """Say which modules of tests, those a run by name leaves out, could not be imported, and why, on a line each."""
+    for test in tests:
+        module = failed_import(test)
+        if module is None: continue
+        # The placeholder's exception, whose message holds the traceback; its last line names the error.
+        said = str(getattr(test, "_exception", "")).strip().splitlines()
+        print(f"queuekeeper unittest: {module} could not be imported, which does not count against this run, as no NAME "
+              f"given is in it{': ' + said[-1].strip() if said else ''}", file=sys.stderr)
 
 
 def discover(args, start, top):
@@ -140,8 +175,10 @@ def discover(args, start, top):
     matching, selectors, chosen = " or ".join(patterns), selection(args.selectors), None
     if selectors or args.names:
         ids = {test.id() for test in tests}
-        unmatched = [name for name in args.names
-                     if not any(identity == name or identity.startswith(f"{name}.") for identity in ids)]
+        broken = {module for test in tests if (module := failed_import(test)) is not None}
+        # A name that needs a module that failed to import is not unmatched: the run fails with the import's own error.
+        unmatched = [name for name in args.names if not any(under(identity, name) for identity in ids)
+                     and not any(related(module, name) for module in broken)]
         if unmatched:
             print(f"queuekeeper unittest: no test discovered in {start} matching {matching} is or is under "
                   f"{', '.join(unmatched)}", file=sys.stderr)
@@ -155,8 +192,17 @@ def discover(args, start, top):
                       "name as its own argument (zsh does not split an unquoted $var: write ${=var} or an array)",
                       file=sys.stderr)
             return NO_TESTS
-        tests = [test for test in tests if selected(test, selectors, args.names)]
-        if not any(type(test).__module__ != "unittest.loader" for test in tests):
+        # A name's place is known when it is a discovered module, in one, or a package of one. Another name, such as that of
+        # a module a load_tests loads from its file, can be found only by importing them all, as a pattern's matches are,
+        # and a module that failed to import may have held some.
+        modules = broken | set(loader.origins.values())
+        placed = bool(args.names) and not args.require_imports and \
+            all(any(related(module, name) for module in modules) for name in args.names)
+        kept = [test for test in tests if selected(test, selectors, args.names, placed)]
+        if placed: passed_over(test for test in tests if not selected(test, (), args.names, placed))
+        tests = kept
+        needed = any(related(module, name) for module in broken for name in args.names)
+        if not needed and all(unloaded(test) is not None for test in tests):
             print(f"queuekeeper unittest: no test discovered in {start} matching {matching} is selected by "
                   + " and ".join(([f"-k {' or '.join(args.selectors)}"] if args.selectors else [])
                                  + ([" or ".join(args.names)] if args.names else [])), file=sys.stderr)

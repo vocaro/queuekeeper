@@ -2911,6 +2911,19 @@ class FunctionMapGates(Fixture):
         self.assertEqual(agent_results.entry_result(mq.Queue(self.repo), self.state(identifier))["testSelection"]["gate"]["selected"], 1)
         self.assertIn("the gate lane ran 1 of 4 test classes", mq.partial_said(entry["partialGate"]))
 
+    def test_the_gate_gives_the_lane_the_selections_arguments(self):
+        """They hold --require-imports beside the names (vocaro/queuekeeper#730)."""
+        given = self.base / "given"
+        config = self.config()
+        config["lanes"]["gate"]["command"] = ["python3", "-c", "import sys; open(sys.argv[1], 'w').write(' '.join(sys.argv[2:]))",
+                                              str(given)]
+        self.publish(config, "Have the gate lane keep its arguments")
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with self.narrowing({**self.CHOICE, "arguments": ["unit.test_a.A", "--require-imports"]}): self.work()
+        self.assertEqual(self.state(identifier)["state"], "landed", self.state(identifier).get("why"))
+        self.assertEqual(given.read_text(), "unit.test_a.A --require-imports")
+
     def test_a_gate_the_map_cannot_narrow_lands_whole_with_no_partial_gate(self):
         self.commit("a", "a")
         [identifier] = self.add("a")

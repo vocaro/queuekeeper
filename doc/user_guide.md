@@ -1622,7 +1622,8 @@ and only `main`'s setting counts, so a batch cannot narrow its own gate.
   repository's Git directory, beside the receipts, and the newest four stay. A gate that passes whole on
   another Mac brings its map back with its results.
 - **A batch's gate runs the classes its changes reach.** The queue compares the batch with the commit of
-  the newest map and runs, with `qk run LANE -- NAME...`:
+  the newest map and runs `qk run LANE -- NAME... --require-imports`. The option fails the gate when any test
+  module cannot be imported, chosen or not. The names are:
   - a class that entered a function a changed line is in;
   - every class that imported a module whose top-level code changed (a constant, an import, a class
     body, a decorator, a default argument); a new method or decorated function counts as such a change,
@@ -2793,6 +2794,12 @@ it reports skipped XCTest tests as passed and prints no total to count.
   (`qk unittest -s tests integration.test_merge_queue_landing.Landing`), or filter with `-k PATTERN`, an
   fnmatch pattern or substring on the test ID. `-p PATTERN` limits discovery by file name, and
   repeats. A name or pattern that selects nothing exits 5 and runs nothing.
+- **Modules that cannot be imported.** Discovery imports every module, whatever is named. When each NAME
+  is a discovered module or package, or in one, a module that no NAME is in and that cannot be imported, as
+  where a Mac lacks a package it needs, is noted with its error and does not fail the run. It fails the run when
+  a NAME is in it or is a package that holds it, and in a run of the whole suite. It also fails a run by `-k` alone,
+  or by another NAME, such as a module that a `load_tests` loads from its file, since it may have held
+  matching tests. `--require-imports` fails the run for any module that cannot be imported.
 - **Splitting.** `--split class` or `--split test` runs each class or test in a process of its own;
   `--batch-size N` caps the tests per class process. A module that sets `shard_by = "class"` (or
   `"test"`) splits that finely anyway, and one that sets `serial_group = "NAME"` runs in one
