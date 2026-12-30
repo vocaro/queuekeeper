@@ -6,6 +6,8 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import socket
 import subprocess
 from subprocess import CompletedProcess
@@ -19,7 +21,7 @@ from unittest.mock import patch
 
 import host_isolation  # noqa: F401
 from queuekeeper import offload_host
-from queuekeeper_android import adb
+from queuekeeper_android import adb, agents
 from queuekeeper_android.emulators import avd, pool as emulator_pool, reap_report
 from queuekeeper_mobile import devices
 
@@ -35,6 +37,24 @@ def make_avd(folder, name, image="system-images/android-36/google_apis/arm64-v8a
     avd.write_ini(Path(folder) / f"{name}.ini", {"avd.ini.encoding": "UTF-8", "path": str(path),
                                                   "path.rel": f"avd/{name}.avd", "target": "android-36"})
     return path
+
+
+class AgentRule(unittest.TestCase):
+    def test_the_pool_commands_agents_are_told_to_run_are_ones_the_pool_takes(self):
+        # vocaro/queuekeeper#733
+        lease = SimpleNamespace(key="Demo_1", serial="emulator-5556", port=5556)
+        ran = []
+        for command in re.findall(r"`([^`]+)`", agents.RULE):
+            if "emulator-pool" not in command: continue
+            words = shlex.split(command)
+            with patch.object(emulator_pool, "Pool") as pool, redirect_stdout(StringIO()) as said:
+                pool.return_value.take.return_value = pool.return_value.held.return_value = lease
+                pool.return_value.record.entry.return_value = {}
+                self.assertEqual(emulator_pool.main(["--pool", "Demo", *words[words.index("emulator-pool") + 1:]]), 0)
+            ran.append(words[words.index("emulator-pool") + 1])
+            if ran[-1] == "take": self.assertEqual(json.loads(said.getvalue())["serial"], "emulator-5556")
+            else: pool.return_value.held.assert_called_once_with(key=None, serial="SERIAL")
+        self.assertEqual(ran, ["take", "release"])
 
 
 class FarmReap(unittest.TestCase):

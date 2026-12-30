@@ -119,6 +119,26 @@ class Agents(unittest.TestCase):
         self.assertEqual(self.qk("remove")[0], 0)
         self.assertFalse(path.exists())
 
+    def test_a_project_with_an_emulator_pool_is_told_to_take_from_it(self):
+        # vocaro/queuekeeper#733
+        path, settings = self.root / "AGENTS.md", self.root / "queuekeeper.json"
+        settings.write_text(json.dumps({"emulatorPool": "Example"}))
+        status, said = self.qk("setup")
+        self.assertEqual(status, 0, said)
+        self.assertIn(agent_setup.RULE + "Take every emulator from this project's pool", path.read_text())
+        self.assertNotIn("simulator-pool", path.read_text())
+        # With both pools the block holds both rules, in one order whichever plugin a process loaded first.
+        settings.write_text(json.dumps({"emulatorPool": "Example", "simulatorPool": "Example"}))
+        self.assertIn("another version", self.qk("check")[1])
+        self.assertEqual(self.qk("setup")[0], 0)
+        text = path.read_text()
+        self.assertLess(text.index("Take every emulator from"), text.index("Take every simulator from"))
+        with patch.object(agent_setup.plugins, "AGENT_RULES", agent_setup.plugins.AGENT_RULES[::-1]):
+            self.assertIn("the Queuekeeper rule, current", self.qk("check")[1])
+        self.assertIn("the Queuekeeper rule is current", self.qk("setup")[1])
+        self.assertEqual(self.qk("remove")[0], 0)
+        self.assertFalse(path.exists())
+
     def test_a_plugin_that_does_not_load_leaves_the_rule_as_it_is(self):
         (self.root / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Example"}))
         with patch("queuekeeper.plugins.load", side_effect=ImportError("broken plugin")):

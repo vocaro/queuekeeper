@@ -101,7 +101,7 @@ def agent_parts(settings, command=None):
     are any: the owners of the keys of config.PLUGIN_AGENT_KEYS it sets, or with command only of those whose pattern
     command matches. The project's other plugins are not loaded, so one of its own that is broken changes nothing."""
     owners = [config.PLUGIN_CONFIG_KEYS[key] for key, pattern in config.PLUGIN_AGENT_KEYS.items()
-              if settings.get(key) and (command is None or pattern.search(command))]
+              if settings.get(key) and (command is None or (pattern and pattern.search(command)))]
     plugins.load(owners)
     return bool(owners)
 
@@ -722,7 +722,7 @@ def simple_commands(command, depth=0):
 def plugin_refusal(command, directory):
     """Why a plugin refuses command to an agent of the project directory is in, or else of the session's project, or
     None. Only a command that matches the pattern of a key the project sets loads a plugin (agent_parts)."""
-    if not any(pattern.search(command) for pattern in config.PLUGIN_AGENT_KEYS.values()): return None
+    if not any(pattern and pattern.search(command) for pattern in config.PLUGIN_AGENT_KEYS.values()): return None
     for folder in (git(directory, "rev-parse", "--show-toplevel"), os.environ.get("CLAUDE_PROJECT_DIR")):
         settings = project_settings(folder) if folder else {}
         if not agent_parts(settings, command): continue
