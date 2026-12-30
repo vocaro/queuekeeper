@@ -17,6 +17,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - The ID that a farm offer prints for `qk admissions withdraw` goes on naming its request after the offer is declined, or after a paused Mac hands the run back. Before, it stopped working once the request was offered again, and the answer read as if the request had ended while it could still run. A withdrawal is now also accepted while the next offer is being prepared, and that offer is not sent. A request that could not be withdrawn is said to be still waiting, with the ID to repeat. An `--offload-wait` lane withdrawn this way exits 75 (vocaro/queuekeeper#411).
 - The help of `qk admit --label` and the user guide now say how a one-off command can use a project's own Python environment: declare its `bin` folder as a toolchain and run `qk admit --label NAME -- python3 SCRIPT` (vocaro/queuekeeper#741).
 - `qk apple simulator-tests --voiceover` says `Unmeasured:` once, not twice, when it names a test that waited for the host and only AXVerify's runner reported the wait (vocaro/queuekeeper#744).
+- A lane that needs a VM now keeps a place in the queue of each Mac that has the VM while it waits, so whole-Mac work that arrives later no longer starts first. A VM start reads the original VM's disk once, not three times, unless its files changed. Status says that a run was sent, is waiting or is having its original VM checked, where it said `Placement unknown` (vocaro/queuekeeper#736).
 
 ## 3.0.0 - 2026-12-29
 

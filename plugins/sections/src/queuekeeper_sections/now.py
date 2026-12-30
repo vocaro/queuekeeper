@@ -136,7 +136,8 @@ def entry_row(found, repository, several=False):
     return row
 
 
-PHASES = {"reserved": "Reserved", "preparing": "Preparing", "ready": "Ready", "running": "Testing",
+PHASES = {"sent": "Sent, not seen there yet", "checking": "Checking the original VM", "reserved": "Reserved", "preparing": "Preparing",
+          "ready": "Ready", "running": "Testing",
           "collecting": "Collecting results", "disposing": "Verifying disposal", "quarantined": "Cleanup quarantined · No verdict",
           "unknown": "Placement unknown", "released": "Disposal confirmed", "unavailable": "No capable executor",
           "unconfirmed": "Cleanup uncertain", "blocked": "Earlier cleanup uncertain", "busy": "Admission busy",
