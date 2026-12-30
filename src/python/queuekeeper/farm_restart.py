@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from . import farm, offload_host as host, providers, remote, resources
+from . import detached, farm, offload_host as host, providers, remote, resources
 
 LIMIT = 180
 VERSION = 1
@@ -287,6 +287,7 @@ def work_locks(maximum):
     # Check even out-of-range slot files from a formerly larger host budget.
     names.update(path.name for path in directory.glob("slot[0-9]*") if path.name[4:].isdigit())
     return [*(directory / name for name in sorted(names)), *checkout_root().glob("*/*.lock"),
+            *(checkout_root().parent / detached.FOLDER).glob("*.lock"),  # An installer that is running (detached.run).
             *(host.admission_directory() / "landings").glob("*.lock")]
 
 

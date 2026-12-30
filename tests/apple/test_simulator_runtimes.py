@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import signal
 import subprocess
 import sys
 import tempfile
@@ -18,7 +17,7 @@ from unittest.mock import patch
 import zlib
 
 import host_isolation  # first, as every test module
-from queuekeeper import cli, offload_host, parameters, plugins, processes, remote
+from queuekeeper import cli, detached, offload_host, parameters, plugins, remote
 from queuekeeper_apple import command_options
 from queuekeeper_mobile import command_options as mobile_options
 from queuekeeper_apple.simulators import runtime_host, runtimes
@@ -82,25 +81,19 @@ class DownloadTests(unittest.TestCase):
         running.terminate.assert_not_called()
         self.assertEqual(output.getvalue(), "runtimes: this Mac: xcodebuild: no such runtime is offered\n")
 
-    def test_a_stop_ends_a_remote_download_and_names_the_runtime(self):
+    def test_a_remote_download_runs_apart_from_the_connection(self):
         step = {"target": "fake", "runtime": "iOS 27.2 (C)", "command": self.arguments}
-        options = ["-o", "HostName=fake-2.local", "-o", "HostKeyAlias=fake"]
-        with patch.object(remote, "moved", return_value=options) as moved, \
-                patch.object(remote, "environment", return_value={"EXAMPLE": "transport"}), \
-                patch.object(processes, "requested", return_value=signal.SIGTERM), \
-                patch.object(subprocess, "Popen") as spawn, contextlib.redirect_stdout(StringIO()) as output:
-            running = spawn.return_value.__enter__.return_value
-            running.stdout = ["downloading\n"]
-            with self.assertRaisesRegex(processes.Interrupted, r"Stopped by SIGTERM while downloading iOS 27.2 \(C\)"):
-                runtimes.download_runtime("fake", step, self.developer)
-        moved.assert_called_once_with("fake")
-        command = remote.login(f"DEVELOPER_DIR={shlex.quote(self.developer)} "
-                               f"{shlex.join(['xcrun', *self.arguments])}")
-        spawn.assert_called_once_with([*remote.SSH, *options, "fake", command], stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                                      env={"EXAMPLE": "transport"})
-        running.terminate.assert_called_once_with()
+        def run(host, command, *, limit, lock, show):
+            self.assertEqual((host, command, lock), ("fake", ["/usr/bin/env", f"DEVELOPER_DIR={self.developer}", "xcrun",
+                                                              *self.arguments], "runtimes"))
+            show("downloading")
+            return 70, b""
+        with patch.object(detached, "run", run), contextlib.redirect_stdout(StringIO()) as output:
+            self.assertEqual(runtimes.download_runtime("fake", step, self.developer), 70)
         self.assertEqual(output.getvalue(), "runtimes: fake: downloading\n")
+        with patch.object(detached, "run", side_effect=remote.Lost("no answer")), \
+                self.assertRaisesRegex(remote.Unavailable, r"the download of iOS 27.2 \(C\) was lost: no answer"):
+            runtimes.download_runtime("fake", step, self.developer)
 
 
 class LeftOutTests(unittest.TestCase):

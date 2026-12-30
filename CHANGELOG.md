@@ -11,6 +11,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - `qk agents setup` now tells agents to take emulators from the project's pool when `queuekeeper.json` sets `emulatorPool`, as it already did for simulators. Run it again in such a project to add the rule (vocaro/queuekeeper#733).
 - `qk agents setup --guard` now writes the session-start hook and the command guard for Codex too, in `.codex/hooks.json`. To act on it: run it again, land the file, then trust the project in Codex and review each hook with `/hooks`. Codex skips the hooks until you do. The refusal follows Codex 0.177.3's source and has not been watched in a live session (vocaro/queuekeeper#734).
 - Admission records, wait messages, `qk admissions now`, `qk admissions log` and the dashboard's admission details now say what asked for a whole Mac: `--exclusive`, an exclusive or whole-host lane, or a lane width that reaches the Mac's `slotsMax`. They report use of the Mac's foreground separately, since it takes no slot. JSON adds `slotSource`, `askedWidth` and `foreground`, which are null for records from older versions (vocaro/queuekeeper#735).
+- `qk remote setup` no longer risks a half-finished install when the connection drops, as when the Mac that runs it goes to sleep. An install, toolchain or simulator runtime download that has started on another Mac now runs to its end there. Setup reconnects to collect the result, and a second install waits for the first.
+- A reserved device whose run on another Mac loses its connection stays marked in use until that Mac says that the run has ended. If it cannot be asked, the entry is left uncertain, for `qk devices recover`.
 
 ## 3.0.0 - 2026-12-29
 

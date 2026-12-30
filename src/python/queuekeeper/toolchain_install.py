@@ -202,12 +202,21 @@ def fetch_step(step, env, safety, deadline, early):
 FAILURES = (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile)
 
 
-def fetch(plan, env, *, toolchains, safety, approved=False, limit=FETCH_LIMIT):
+def fetch(plan, env, **options):
+    """What fetch_all() returns. A fetch that ends any other way keeps no download."""
+    fetched = {}
+    try: return fetch_all(plan, env, fetched, **options)
+    except BaseException:
+        discard(fetched)
+        raise
+
+
+def fetch_all(plan, env, fetched, *, toolchains, safety, approved=False, limit=FETCH_LIMIT):
     """Before the Mac is held, fetch what execute() will install, for the steps it will then run by the same rules.
-    Returns {'fetched': {LABEL/TOOL: fetch_step()'s record}, 'installs': [LABEL/TOOL, ...]}. If one cannot be fetched,
+    Returns {'fetched': {LABEL/TOOL: fetch_step()'s record}, 'installs': [LABEL/TOOL, ...]}, the first in fetched. If one cannot be fetched,
     or a fetch command broke a tool, it keeps no download and returns the setup's result, and nothing is installed."""
     deadline, snapshot, before = time.monotonic() + limit, safety.discover(plan, env), None
-    result, fetched, installs, states = {}, {}, [], {}
+    result, installs, states = {}, [], {}
     upgrading = any(step.get('upgrade') for step in plan['steps'])
     if upgrading: env = {**env, **safety.FRESH}
 
@@ -406,7 +415,7 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
 
     This Mac runs the same receiver as another, with the environment of this command in place of a login shell's, as
     the check of this Mac does, and takes admission from the Queuekeeper that runs here."""
-    from . import farm, remote, toolchain_plan, toolchain_safety, toolchains
+    from . import detached, farm, remote, toolchain_plan, toolchain_safety, toolchains
     from .config import TOOLKIT_ROOT
 
     if not names:
@@ -433,22 +442,25 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
                         *([toolchain_safety.APPROVE] if approved else [])])
     try:
         if there:
-            completed = remote.ssh(there, remote.host_command(receiver_source, ''), input=data, capture_output=True, text=True,
-                                   timeout=FETCH_LIMIT + 2 * LIMIT + 120)
+            # Apart from the connection, so that this Mac's sleep cannot cut an installer off (vocaro/queuekeeper#739).
+            status, output = detached.run(there, shlex.split(remote.host_command(receiver_source, '')), data=data.encode(),
+                                          limit=FETCH_LIMIT + 2 * LIMIT + 120, lock=remote.SETUP_LOCK, separate=True,
+                                          show=lambda line: print(line, file=sys.stderr, flush=True))
         else:
             # No limit of its own: each part has one, and giving up on it would leave an install in admission's queue.
-            completed = subprocess.run([sys.executable, '-c', receiver_source], input=data, stdout=subprocess.PIPE, text=True)
-        if completed.stderr:
-            print(completed.stderr, file=sys.stderr, end='')
-        if completed.returncode:
-            raise ValueError(f'Receiver exited {completed.returncode}')
-        result = json.loads(remote.last_line(completed.stdout))
+            completed = subprocess.run([sys.executable, '-c', receiver_source], input=data.encode(), stdout=subprocess.PIPE)
+            status, output = completed.returncode, completed.stdout
+        if status:
+            raise ValueError(f'Receiver exited {status}')
+        result = json.loads(remote.last_line(output.decode()))
         if not isinstance(result, dict) or not isinstance(result.get('passed'), bool):
             raise ValueError('Receiver returned an incomplete installation result')
         if result['passed'] and (not toolchains.complete(plan['toolchains'], result.get('toolchains'))
                                  or not toolchains.passed(result['toolchains'])):
             raise ValueError('Receiver did not verify every tool in the reviewed plan')
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except remote.Unavailable as error:
+        result = {'passed': False, 'error': f'Nothing was installed: {error}'}
+    except (OSError, ValueError, KeyError, TypeError, remote.Lost, subprocess.SubprocessError) as error:
         result = {'passed': False, 'error': f'Installation outcome unknown: {error}'}
     report = {'schemaVersion': 1, 'project': plan['project'], 'host': host, 'revision': plan['revision'],
               'source': plan['source'], **result}
