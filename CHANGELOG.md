@@ -15,6 +15,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - `qk remote setup` no longer risks a half-finished install when the connection drops, as when the Mac that runs it goes to sleep. An install, toolchain or simulator runtime download that has started on another Mac now runs to its end there. Setup reconnects to collect the result, and a second install waits for the first.
 - A reserved device whose run on another Mac loses its connection stays marked in use until that Mac says that the run has ended. If it cannot be asked, the entry is left uncertain, for `qk devices recover`.
 - The ID that a farm offer prints for `qk admissions withdraw` goes on naming its request after the offer is declined, or after a paused Mac hands the run back. Before, it stopped working once the request was offered again, and the answer read as if the request had ended while it could still run. A withdrawal is now also accepted while the next offer is being prepared, and that offer is not sent. A request that could not be withdrawn is said to be still waiting, with the ID to repeat. An `--offload-wait` lane withdrawn this way exits 75 (vocaro/queuekeeper#411).
+- The help of `qk admit --label` and the user guide now say how a one-off command can use a project's own Python environment: declare its `bin` folder as a toolchain and run `qk admit --label NAME -- python3 SCRIPT` (vocaro/queuekeeper#741).
 
 ## 3.0.0 - 2026-12-29
 

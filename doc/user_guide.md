@@ -3609,8 +3609,12 @@ The command's standard output is the same bytes wherever it runs: when another M
 Mac's own status lines and the command's standard error come back on your standard error, so
 `qk admit -- COMMAND > FILE` captures only what the command wrote to standard output. The dispatch's
 `output.log` keeps both, in the order they arrived.
-Use `--label NAME` for a command requiring a host capability recorded in its Mac settings. Repeat
+Use `--label NAME` for a command requiring a host capability recorded in its Mac settings, or a toolchain that
+`queuekeeper.json` declares, whose `paths` then come first on the command's `PATH`. Repeat
 the option to require several labels. The Mac checks those labels before it starts the command.
+Without one, a bare `python3` is the first on the `PATH` of the Mac that runs the command. When it lacks a module that
+the project's own checks import, look for the environment they use
+([Selecting a project's Python environment](#selecting-a-projects-python-environment)) before installing anything.
 The project's top-level `"labels"` apply to every `qk admit` as well, and `--label` adds to them.
 `--timeout SECONDS` bounds the wait for admission (5,400 s by default). With `qk admit --here`,
 the command gets its full `--time-limit SECONDS` (2 hours by default) once it starts. If local
@@ -6266,6 +6270,52 @@ Admitted work requiring the `python-tools` label uses the same checks. If you ne
 explicitly install a Homebrew formula, run a separate command such as
 `qk remote setup python --host NAME`, then repeat the declared check.
 
+#### Selecting a project's Python environment
+
+A project's gate can create a virtual environment and name its interpreter itself. A command someone types
+does not know of it: `qk admit -- python3 probe.py` runs the first `python3` on the `PATH`, which may lack the
+project's packages. To let such a command select the environment, declare its `bin` folder as a toolchain:
+
+```json
+{
+  "toolchains": {
+    "validation-python": {
+      "paths": ["~/Library/Caches/MyApp/gate/tools-venv/bin"],
+      "tools": {
+        "validation-modules": {
+          "verify": {"python": "~/Library/Caches/MyApp/gate/tools-venv/bin/python3", "imports": ["PIL.Image"]}
+        }
+      }
+    }
+  }
+}
+```
+
+```sh
+qk admit --label validation-python -- python3 probe.py
+```
+
+The bare `python3` is then the environment's, on whichever Mac runs the command. A Mac that has no such environment, or
+one without the module, is passed over. If no Mac has it, the command does not run. Give each environment a
+toolchain of its own, since a project may have several.
+
+- **Name the interpreter by its path in `verify`**, as here. With a bare `python3`, a Mac without the environment
+  would check the next `python3` on its `PATH`, and pass if that one happens to have the module.
+- **Keep the environment outside the checkout**, at one path on every Mac: `paths` must be absolute or start with
+  `~/`. `qk admit` does not run the `provision` lane, so run `qk run provision` first on a Mac that has never run a
+  lane of the project.
+- **Leave the label out of the project's top-level `labels`, and of every lane's when the `provision` lane creates the
+  environment.** The tools are checked before that lane runs, so a new Mac would be refused before it could create it.
+- **Tell your agents**, in the project's own instructions outside the block `qk agents setup` writes. Name the label
+  and what it is for, for example: "Run a one-off script that imports the validation tools with
+  `qk admit --label validation-python -- python3 SCRIPT`, never with another Python that happens to have Pillow."
+
+**A missing module or the wrong interpreter?** A `ModuleNotFoundError` does not say which interpreter ran. The check
+does: it names the interpreter it used and the import that failed. Run
+`qk remote setup --check --toolchain validation-python --host here`. If it passes, the command ran under another Python:
+add the label. If it fails, the environment is missing or out of date: provision it again. Without a
+declared toolchain, print `sys.executable` from the script and compare it with the interpreter the project's gate names.
+
 #### Simulator runtimes
 
 ```sh
@@ -6566,6 +6616,7 @@ about half of them then ran for less than a minute.
 | Why it seems to need this Mac | What to do instead |
 |---|---|
 | Another Mac lacks a tool | Declare the tool in `toolchains` ([Declared toolchains](#declared-toolchains)) |
+| It needs a Python environment that the project sets up outside the checkout | Declare the environment as a toolchain and use its label ([Selecting a project's Python environment](#selecting-a-projects-python-environment)) |
 | Its dependencies are installed in the checkout | Give the project a `provision` lane, which runs before a lane on the Mac that takes it. It does not run before `qk admit`, so make the work a lane or let the command install them |
 | The work is not committed | Nothing: a snapshot is sent, with new files that Git does not ignore |
 | It writes small results | Nothing, if Git does not ignore them: `qk admit` applies them here. If you change one of the same files meanwhile, they are [kept as a patch](#how-the-code-gets-there) and it exits 73. A lane writes its results to `QUEUEKEEPER_RESULTS_DIR` |

@@ -2240,7 +2240,8 @@ def command_parser(plugged):
                       "generative model on the GPU, or Core ML whose compute units include the GPU")
     admission.add_argument("--label", action="append", metavar="NAME",
                          help="require a label on the Mac that runs the command, such as a toolchain "
-                         "declared in queuekeeper.json, whose tools are checked first; repeat for each required label")
+                         "declared in queuekeeper.json, whose tools are checked first and whose paths lead the command's PATH, "
+                         "so that a bare python3 can be a project's own environment; repeat for each required label")
     admission.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
         "another Mac: for a command whose products this session uses here afterwards, such as build output, derived "
         "data, files Git ignores or an app it then launches. It waits for this Mac alone; "
