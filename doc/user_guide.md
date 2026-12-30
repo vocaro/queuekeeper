@@ -7257,7 +7257,9 @@ qk devices release iPhone --owner SESSION --revision N --outcome "…" --restora
   held, orphaned or uncertain, never a released one that names it as last owner, and says so when it
   holds none; the record's line and what each Mac reaches are printed as without it. A subagent that
   reserved under another name is found only by naming that name.
-- **Outside such a project**, run it through Queuekeeper's own checkout, as its recovery messages do:
+- **If the project doesn't enable `qk devices`**, the command names the missing plugin and exits 2.
+  Use `qk --project PATH devices status --mine` with a project that loads `queuekeeper_mac_desktop`
+  directly or through another plugin. You can also use Queuekeeper's own checkout, as its recovery messages do:
   `python3 ~/Development/queuekeeper/bin/qk --project ~/Development/queuekeeper devices …`.
 
 #### Taking a device

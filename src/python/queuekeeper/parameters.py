@@ -1,8 +1,7 @@
-"""The options and operations plugins add to the core's commands: how they join the command's parser, how a command that is
-read before any plugin loads still takes them, and what a refusal says of a plugin that is not loaded.
+"""How plugin options and operations join the core's parser, even for commands read before any plugin loads.
 
-A plugin registers them (plugins.add_options, add_operation), and the core names none of them. This module only knows
-which words its own parser does not.
+When the parser does not recognize a command, option or operation, the plugins' registrations tell us which
+plugin supplies it.
 """
 import argparse
 import json
@@ -108,6 +107,15 @@ def path_of(commands, words):
     return path, parser, None
 
 
+def unavailable_command(name, folder):
+    """Explain a missing plugin command. Features and the old plugins key have their own messages in cli.perform."""
+    if name.startswith("-") or name in visibility.available() or config.renamed_plugins_key(folder): return None
+    owner = inventory()["commands"].get(name)
+    if not owner or owner in plugins.LOADED or listed(owner, folder): return None
+    return (f"qk {name} is unavailable because this project does not enable the {owner} plugin. "
+            f"Check plugins in {config.FILE} or select another project with `qk --project PATH`.")
+
+
 def owners(commands, words, folder):
     """Lines that name the plugin of each option, and of the operation, in words that no loaded parser takes. Only a
     refusal asks, since the answer loads every plugin in a process of its own."""
@@ -129,13 +137,17 @@ def owners(commands, words, folder):
     return [f"{said} that the {owner} plugin adds, and {missing(owner, folder)}" for owner, said in lines]
 
 
+def listed(owner, folder):
+    """Whether the project lists this plugin, even if the command left it out."""
+    try: return any(module == owner for module, _ in config.plugins_of(folder))
+    except (OSError, ValueError): return False
+
+
 def missing(owner, folder):
     """Why the plugin owner is not loaded, and what loads it, for the project in folder."""
     feature = next((name for name, module in visibility.available().items() if module == owner), None)
     if feature is not None: return f"that feature is off or did not load: `qk features enable {feature}` turns it on"
-    try: listed = {module for module, _ in config.plugins_of(folder)}
-    except (OSError, ValueError): listed = set()
-    if owner in listed: return "this command did not load it, although the project lists it"
+    if listed(owner, folder): return "this command did not load it, although the project lists it"
     return (f"the project does not switch that plugin on: list {owner}, or a plugin that requires it, in plugins in "
             f"{config.FILE}")
 
@@ -144,10 +156,11 @@ def missing(owner, folder):
 EVERY_PLUGIN = """
 import json, sys
 from queuekeeper import parameters, plugins
+commands = {}
 for name in json.loads(sys.argv[1]):
-    try: plugins.load([name])
+    try: plugins.load([name], command_owners=commands)
     except Exception: pass
-print(json.dumps(parameters.registered()))
+print(json.dumps({"commands": commands, **parameters.registered()}))
 """
 
 
@@ -168,14 +181,14 @@ def shipped():
 
 
 def inventory():
-    """registered() for every plugin that comes with Queuekeeper, loaded or not; empty when they cannot be asked."""
+    """The commands and parameters of every plugin that comes with Queuekeeper, empty when they cannot be asked."""
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
     try:
         answered = subprocess.run([sys.executable, "-c", EVERY_PLUGIN, json.dumps(shipped())], capture_output=True, text=True,
                                   timeout=60, env=environment, cwd=config.TOOLKIT_ROOT)
         return json.loads(answered.stdout.splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return {"options": {}, "operations": {}}
+        return {"commands": {}, "options": {}, "operations": {}}
 
 
 def refuse_unread(root, args, unread):

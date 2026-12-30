@@ -625,9 +625,10 @@ refuses with exit 2 if any of them may need isolation. Otherwise the plugins loa
 again. A plugin's option therefore never runs with an isolated lane. `--help` runs nothing, so it loads the plugins first,
 and shows the core's options when one fails.
 
-**A plugin that is not loaded.** An option or operation no loaded plugin takes is refused with exit 2. Only then does
-`parameters.inventory` load every plugin that comes with Queuekeeper in a process of its own, so that the refusal names
-the plugin and how to switch it on. The core keeps no list of plugins' parameters.
+**A plugin that is not loaded.** An unknown command, option or operation exits 2. To explain the error,
+`parameters.inventory` loads the plugins that come with Queuekeeper in a separate process. For a command it records
+the first plugin to register the name. For example, Mac desktop supplies `qk devices` and Mobile extends it.
+If no plugin supplies the command, the error directs the user to `qk help`. The core keeps no list of plugins' commands or options.
 
 `tests/architecture/test_command_parameters.py` fails when the core defines a parameter that a plugin adds, or one whose
 name or help speaks of a platform and is not in its short list of reasons.

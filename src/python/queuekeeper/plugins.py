@@ -849,13 +849,14 @@ def command_environment():
     return values
 
 
-def load(named, requiring=()):
+def load(named, requiring=(), *, command_owners=None):
     """Import each plugin named and call its `register`, once. Each is a module's name, or (name, folder) for a
     module whose package is in folder, which goes on the import path.
 
     A plugin that builds on others names them in its module's REQUIRES, a tuple of module names. They are loaded
     first, so a project lists only the plugins it uses itself. requiring is the chain of plugins being loaded,
-    by which a cycle is refused."""
+    by which a cycle is refused. For the inventory, command_owners records the plugin that first adds each
+    command, even when a plugin that requires it replaces the command to add more actions."""
     for entry in named:
         name, folder = (entry, None) if isinstance(entry, str) else entry
         if name in LOADED: continue
@@ -870,6 +871,10 @@ def load(named, requiring=()):
                     and not Path(folder).exists():
                 raise MissingFolder(name=name, path=folder) from error
             raise
-        load(getattr(module, "REQUIRES", ()), (*requiring, name))
+        load(getattr(module, "REQUIRES", ()), (*requiring, name), command_owners=command_owners)
+        if command_owners is not None: before = COMMANDS.keys() | PARSED_COMMANDS.keys()
         module.register()
+        if command_owners is not None:
+            for command in (COMMANDS.keys() | PARSED_COMMANDS.keys()) - before:
+                command_owners[command] = name
         LOADED.append(name)
