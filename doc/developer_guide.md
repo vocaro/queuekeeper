@@ -5667,8 +5667,10 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   queued, where the gate would find it only in a batch and bisect. Run it with `python3 scripts/qk preflight`. It holds
   `tests/architecture/`, and the tests elsewhere that scan the whole repository for a rule that a change to any
   file can break, so that its author would not think to run them. Add such a test to the lane's command, or put it
-  in `tests/architecture/`, which the lane runs whole. Leave out tests of one component's behavior and tests that depend on
-  the Mac's load: the lane runs without admission, and must stay well under the 60 s after which the
+  in `tests/architecture/`, which the lane runs whole. One that lists files with `git ls-files` passes
+  `--cached --others --exclude-standard`, so that it reads a file not yet added, and copes with a tracked file
+  deleted from the working tree. Leave out tests of one component's behavior and tests that depend on the
+  Mac's load: the lane runs without admission, and must stay well under the 60 s after which the
   worker runs it again admitted. Its `--unadmitted` is needed, since `qk unittest` started
   with no admission otherwise waits for one. Queuekeeper has no spelling check. See [Spelling](#spelling), below.
 - **Docs check.** `python3 scripts/qk docs check` checks links, anchors and the `qk` commands a
@@ -5891,9 +5893,9 @@ It takes under a second here.
 
 **Citations are an option.** With `"docs": {"citations": true}` in queuekeeper.json, the check also
 reads citations of a document by path and section title, such as `(doc/setup.md, Install)`, or by
-path and anchor, in every tracked Markdown file, source file, script and `*.schema.json` (never under
-an `evidence/` or `archive/` folder). Each must name a document of the checkout and begin with one of
-its headings or a bold lead-in of one of its paragraphs; hits read `cites a missing document`,
+path and anchor, in every Markdown file, source file, script and `*.schema.json` that Git tracks or
+would add (never under an `evidence/` or `archive/` folder). Each must name a document of the
+checkout and begin with one of its headings or a bold lead-in of one of its paragraphs; hits read `cites a missing document`,
 `cites a missing anchor` or `cites no heading or bold lead-in of`. A citation of another repository's
 document ("the toolkit's doc/...") is not read. It is off by default, and Queuekeeper itself leaves
 it off: a project fixes its own hits before turning it on.

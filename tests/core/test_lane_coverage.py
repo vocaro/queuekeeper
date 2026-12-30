@@ -102,6 +102,23 @@ class Answers(Project):
         result = lane_coverage.report(self.root, {"lanes": {"tests": lane(*SUITE)}})
         self.assertEqual((result["result"], result["problems"]), (NO_TESTS_FOUND, []))
 
+    def test_a_test_not_in_git_yet_is_read_and_an_ignored_one_is_not(self):
+        """A test just written is not passed over before its first `git add` (vocaro/queuekeeper#737)."""
+        self.package()
+        self.write(".gitignore", "build/\n")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+        for path in ("tools/test_new.py", "tools/build/test_ignored.py"): self.write(path, PYTHON.format(name="New"))
+        lanes = {"tests": lane(*SUITE), "tools": {**lane("qk", "unittest", "-s", "tools"), "here": "a device"}}
+        result = lane_coverage.report(self.root, {"lanes": {"tests": lanes["tests"]}})
+        self.assertEqual((result["result"], result["tests"], result["noLane"]),
+                         (TESTS_WITHOUT_A_LANE, 2, ["tools/test_new.py: tools.test_new"]))
+        # A run of the new test by hand is placed as the lane that selects it asks.
+        placed = lane_coverage.placement(self.root, {"lanes": lanes}, ["unittest", "-s", "tools"])
+        self.assertEqual(placed.here if placed else None, {"tools": "a device"})
+        # What a batch would skip is a question of the files Git tracks.
+        self.assertNotIn("tools/test_new.py", lane_coverage.tracked_files(self.root))
+
     def test_finding_no_test_is_no_pass_and_no_warning(self):
         self.write("src/p.py", "P = 1\n")
         result = self.report({"build": lane("qk", "docs", "check")})

@@ -1,7 +1,7 @@
 """Whether every test of a project has a lane: qk doctor's reading of what each lane selects (#289).
 
-A test no lane selects goes stale unseen. This reads the tests from
-the tracked source, without building or running anything, and each lane's selection from its command:
+A test no lane selects goes stale unseen. This reads the tests from the source that Git tracks or would add,
+without building or running anything, and each lane's selection from its command:
 
 - qk unittest and python3 -m unittest discover select the modules their discovery reaches;
 - qk docs, qk preflight and qk run (whose lane is read in its own right) select no test;
@@ -56,11 +56,14 @@ class Words(argparse.ArgumentParser):
         raise Unread(f"its arguments do not parse: {message}")
 
 
-def tracked_files(root):
-    """The checkout's tracked paths: none in a directory that is no repository, which tracks nothing, as qk doctor's
-    other checks of a project's history take it. Any other failure of git is the caller's, as nothing was learned."""
-    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=120,
-                            stdin=subprocess.DEVNULL)
+def tracked_files(root, new=False):
+    """The checkout's tracked paths, and with new those of the untracked files that Git does not ignore, for a reader
+    that must not pass over a test just written (vocaro/queuekeeper#737): none in a directory that is no repository,
+    which tracks nothing, as qk doctor's other checks of a project's history take it. Any other failure of git is the
+    caller's, as nothing was learned."""
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z",
+                             *(["--cached", "--others", "--exclude-standard"] if new else [])],
+                            capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
     if listed.returncode:
         message = listed.stderr.decode(errors="replace").strip()
         if "not a git repository" in message: return []
@@ -185,7 +188,7 @@ def report(root, config, tracked=None):
     root, problems = Path(root).resolve(), []
     settings = config.get("testLanes", {})
     if tracked is None:
-        try: tracked = tracked_files(root)
+        try: tracked = tracked_files(root, new=True)
         except (OSError, subprocess.SubprocessError) as error:
             tracked = []
             problems.append(f"the project's files could not be listed: {error}")
@@ -231,7 +234,7 @@ def placement(root, config, words, tracked=None):
     root = Path(root).resolve()
     try:
         runner = read_command(root, ["qk", *words])
-        if tracked is None: tracked = tracked_files(root)
+        if tracked is None: tracked = tracked_files(root, new=True)
     except (Unread, OSError, subprocess.SubprocessError, SystemExit): return None
     settings = config.get("testLanes", {})
     tests = [test for test in discover(root, tracked, settings.get("skip", {}))[0] if runner.selects(test)]

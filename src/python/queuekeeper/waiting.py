@@ -320,12 +320,13 @@ def fixed_in(text):
 
 
 def fixed_waits(root):
-    """Each tracked test file's fixed wall-clock wait, as (path, line number), as fixed_in finds them. A bound written
+    """The fixed wall-clock waits of each test file Git tracks or would add, so that one just written is read before
+    its first `git add` (vocaro/queuekeeper#737), as (path, line number), as fixed_in finds them. A bound written
     with `stretched(...)` or a name is not literal. A literal default passed straight to a wait counts too.
     A short `timeout=` is left alone, since short cleanup timeouts are common. A deliberately fixed deadline or
     timeout can carry a `# wall-clock: REASON` comment (#308)."""
-    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*.py"], capture_output=True,
-                            stdin=subprocess.DEVNULL)
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
+                             "*.py"], capture_output=True, stdin=subprocess.DEVNULL)
     if listed.returncode:
         return []
     found = []
@@ -336,7 +337,7 @@ def fixed_waits(root):
             continue
         try:
             text = (Path(root) / path).read_text(errors="replace")
-        except OSError:
+        except OSError:  # such as a tracked file deleted from the working tree
             continue
         found += [(name, number) for number in fixed_in(text)]
     return sorted(found)

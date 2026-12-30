@@ -367,6 +367,18 @@ subprocess.check_output(["true"],  # wall-clock: says why on its first line
             self.assertIn(f"cannot import Queuekeeper multiplies that bound by the load per core instead, "
                           f"`{waiting.STDLIB_STRETCH}`", warning)
 
+    def test_a_test_file_not_in_git_yet_is_read_and_an_ignored_or_deleted_one_is_not(self):
+        """A file just written is not passed over before its first `git add` (vocaro/queuekeeper#737)."""
+        fixed = "process.wait(timeout=30)\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.project(directory, {".gitignore": "build/\n", "tests/test_tracked.py": fixed,
+                                            "tests/test_deleted.py": fixed})
+            (root / "tests/test_deleted.py").unlink()
+            (root / "tests/test_new.py").write_text(fixed)
+            (root / "tests/build").mkdir()
+            (root / "tests/build/test_ignored.py").write_text(fixed)
+            self.assertEqual(waiting.fixed_waits(root), [("tests/test_new.py", 1), ("tests/test_tracked.py", 1)])
+
     def test_the_standard_library_stretch_matches_stretched(self):
         """The expression the warning gives a project that cannot import Queuekeeper stretches a bound as
         waiting.stretched does at a load that is believed, using only os (#342)."""

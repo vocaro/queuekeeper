@@ -219,6 +219,18 @@ class CitationTests(unittest.TestCase):
             self.assertEqual(len(docs.check(root, ["src/tool.py"], citations=True)), 1)
             self.assertEqual(docs.check(root, ["src/tool.py"]), [])
 
+    def test_a_file_not_in_git_yet_is_read_and_an_ignored_or_deleted_one_is_not(self):
+        """A file just written is not passed over before its first `git add` (vocaro/queuekeeper#737)."""
+        stale = f"# (guides/host{MD}, Heavy work)\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.checkout(directory, stale)
+            (root / "src/tool.py").unlink()
+            (root / ".gitignore").write_text("build/\n")
+            (root / "src/build").mkdir()
+            for name in ["src/new.py", "src/build/ignored.py"]: (root / name).write_text(stale)
+            self.assertEqual(docs.check(root, citations=True), [
+                f"{root / 'src/new.py'}:1: cites no heading or bold lead-in of guides/host{MD}: Heavy work"])
+
     def test_data_logs_records_and_code_after_a_comma_are_not_read(self):
         stale = f"(guides/host{MD}, Heavy work)\n"
         with tempfile.TemporaryDirectory() as directory:
