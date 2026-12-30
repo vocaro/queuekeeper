@@ -5382,9 +5382,11 @@ Ordinary command-line additions use
 an incompatible profile exits 78. Run the selected lane with `qk run install`,
 `qk run --here install` or `qk remote run --host worker install` according to the
 project's placement policy, using a clean committed project and trusted toolkit.
-For a remote run the receiving Mac needs the same committed Queuekeeper revision at
+For a remote run the receiving Mac needs a Queuekeeper checkout at
 `$QUEUEKEEPER_CHECKOUTS_DIR/queuekeeper` (default `~/Development/queuekeeper`) and an
-already trusted SSH host key. The operator policy uses the project directory name under
+already trusted SSH host key. That checkout is at the committed revision that sends the run, or its
+`origin/main` holds that revision: the run then uses the receiving Mac's own copy of it, so a run that
+waited while Queuekeeper landed a change still starts. The operator policy uses the project directory name under
 that directory, even when the receiving Mac has no checkout of the project. Use a prepared
 Tart guest with its guest agent running as the standard test user, Python 3.14 or newer on
 `/opt/homebrew/bin` or `/usr/local/bin`, the approved baseline runner and pinned Xcode tools.

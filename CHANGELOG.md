@@ -20,6 +20,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - The help of `qk admit --label` and the user guide now say how a one-off command can use a project's own Python environment: declare its `bin` folder as a toolchain and run `qk admit --label NAME -- python3 SCRIPT` (vocaro/queuekeeper#741).
 - `qk apple simulator-tests --voiceover` says `Unmeasured:` once, not twice, when it names a test that waited for the host and only AXVerify's runner reported the wait (vocaro/queuekeeper#744).
 - A lane that needs a VM now keeps a place in the queue of each Mac that has the VM while it waits, so whole-Mac work that arrives later no longer starts first. A VM start reads the original VM's disk once, not three times, unless its files changed. Status says that a run was sent, is waiting or is having its original VM checked, where it said `Placement unknown` (vocaro/queuekeeper#736).
+- A lane that needs a VM on another Mac no longer fails with exit 78 because Queuekeeper landed a change while it waited: that Mac runs it from its own copy of the revision that sent it. The lane also keeps its place in line while that Mac is slow to answer.
 
 ## 3.0.0 - 2026-12-29
 

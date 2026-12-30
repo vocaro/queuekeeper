@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import re
 import signal
 import threading
 from pathlib import Path
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, remote, resources
+from . import copies, isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, remote, resources
 
 VERSION = 1
 REASON_LIMIT = 500
@@ -74,6 +75,39 @@ def watch_sender():
     threading.Thread(target=disconnected, daemon=True).start()
 
 
+def landed_copy(commit):
+    """(this Mac's copy of Queuekeeper at commit, None), made if there is none yet, or (None, why there is none).
+
+    A command keeps the landed copy it started from (copies), while this Mac's shared checkout follows origin/main, so
+    a run that waited while Queuekeeper landed a change comes from an earlier commit (vocaro/queuekeeper#752). Only a
+    commit that this Mac's own origin/main holds is run: a sender cannot choose code that never landed. Nothing is
+    fetched."""
+    root = Path(execution.config.TOOLKIT_ROOT)
+    if copies.is_copy(root): return None, 'this copy of it is not whole'
+    if not re.fullmatch('[0-9a-f]{40}', commit): return None, 'the run names no commit of it'
+    try: execution.git(root, 'merge-base', '--is-ancestor', commit, copies.MAIN)
+    except isolation.Unavailable: return None, f'this Mac knows no landed commit {commit[:12]}'
+    try: return Path(host.pinned_checkout(root, root.name, commit, fetch=False)), None
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        return None, f'no copy of {commit[:12]} could be made: {error}'
+
+
+def hand_over(copy, base, request):
+    """Answer request from copy, in a process that receives it as this one did and answers on this one's output.
+
+    That process watches a pipe from this one as this one watches the sender. When the sender is lost this process
+    ends (watch_sender), which closes the pipe, and the other then cancels the run and removes its environment."""
+    data = wire.pack(request)
+    environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
+    with subprocess.Popen([sys.executable, '-I', '-c', RECEIVER, str(copy), base], stdin=subprocess.PIPE,
+                          env=environment) as receiver:
+        with contextlib.suppress(OSError):  # one that ended already says so by its exit
+            receiver.stdin.write(len(data).to_bytes(8, 'big') + data)
+            receiver.stdin.flush()
+        status = receiver.wait()  # with the pipe left open, which says that the sender is still there
+    if status: raise SystemExit(status if status > 0 else 128 - status)
+
+
 def main(base):
     from io import StringIO
     output, errors = StringIO(), StringIO()
@@ -91,8 +125,10 @@ def main(base):
             raise isolation.Unavailable('remote project checkout mapping is ambiguous')
         workload = wire.decode(request['workload'])
         if not execution.clean_tree(execution.config.TOOLKIT_ROOT, workload.toolkit.commit):
+            copy, why = landed_copy(workload.toolkit.commit)
+            if copy is not None: return hand_over(copy, base, request)
             raise isolation.Unavailable('its shared Queuekeeper checkout is at another revision than the one that sent the run, or has '
-                                        'uncommitted changes')
+                                        f'uncommitted changes, and {why}. Run it again once both Macs have the same revision')
         mac = {'id': parent, 'name': 'here', 'ssh': None}
         age, place = request.get('requestAge', 0), request.get('place')
         if (type(age) not in (int, float) or not 0 <= age < float('inf')

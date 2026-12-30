@@ -717,7 +717,8 @@ def placements(lanes, name, provider, placement, *, screen=False):
         waiting = [mac['ssh'] for mac in parents if mac['ssh'] in observed.waiting and
                    (not desktop or mac['name'] in eligible) and delivery(mac, provider) is not None]
     return observed, remote.EnvironmentPlacement(capable, waiting, observed.refusals, places={
-        host: place for host, place in observed.places.items() if host in waiting})
+        host: place for host, place in observed.places.items() if host in waiting},
+        unread=[host for host in observed.unread if host in waiting])
 
 
 def check_queue(project, required, *, protected=None):
