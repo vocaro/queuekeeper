@@ -713,7 +713,7 @@ class FailedCensusTests(Namespace):
             gone = self.owner("Gone", pid=self.gone)
             self.assertEqual((resources.ended(live), resources.ended(reused), resources.ended(gone)), (False, True, True))
             # Neither ps nor the kernel can say: attended recovery leaves the owner running; admission frees it
-            # (liveness reads it unknown, ReclamationTests in test_core).
+            # (liveness reads it unknown, ReclamationTests in test_admission_recovery).
             with patch.object(resources, "kernel_start", side_effect=OSError("no")):
                 self.assertFalse(resources.ended(reused))
                 self.assertEqual(resources.liveness(reused)[0], "unknown")
