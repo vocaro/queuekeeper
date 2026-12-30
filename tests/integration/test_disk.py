@@ -8,7 +8,6 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -17,52 +16,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import cli, config as configuration, disk, events, farm_copies, merge_queue, offload_host
 import host_isolation
-
-LATER = time.time() + 10 * 86400  # every fixture looks idle from here
-
-def git(cwd, *arguments):
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="Test",
-                       GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
-                       GIT_COMMITTER_EMAIL="test@example.com")
-    return subprocess.run(["git", "-C", str(cwd), *arguments], check=True, capture_output=True, text=True,
-                          env=environment).stdout.strip()
-
-
-def commit(cwd, name, text):
-    (Path(cwd) / name).write_text(text)
-    git(cwd, "add", name)
-    git(cwd, "commit", "-q", "-m", name)
-    return git(cwd, "rev-parse", "HEAD")
-
-
-class Fixture(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
-        self.home = self.root / "home"
-        self.development = self.home / "Development"
-        self.main = self.development / "Project"
-        self.main.mkdir(parents=True)
-        git(self.main, "init", "-q", "-b", "main")
-        commit(self.main, "README", "first\n")
-        self.publish()
-
-    def publish(self):
-        """Point origin/main at the main checkout's HEAD, as a fetch would."""
-        git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
-
-    def worktree(self, name, parent=None, branch=None):
-        path = (parent or self.main / ".claude/worktrees") / name
-        git(self.main, "worktree", "add", "-q", *(["-b", branch] if branch else ["--detach"]), str(path), "origin/main")
-        return path
-
-    def host(self, processes=(), now=LATER, **values):
-        return disk.Host(home=self.home, development=self.development, now=now, min_idle=86400,
-                         processes=list(processes), **values)
-
-    def items(self, host, categories=None):
-        return {item.path: item for item in disk.inventory(host, disk.Sizes(measure=False), categories)}
+from test_support.disk_home import Fixture, LATER, commit, git
 
 
 SCRATCH = "Test scratch folders"
@@ -193,6 +147,7 @@ class DeletionTests(Extended):
         self.assertIn("skipped: in use: PID 77", self.ledger.read_text())
 
     def test_a_removal_inside_a_working_tree_is_refused(self):
+        self.repository()
         inside = self.main / "build"
         inside.mkdir()
         item = disk.Item("scratch", str(inside), disk.CANDIDATE, "test", command=["rm", "-rf", "--", str(inside)])
@@ -206,6 +161,7 @@ class KeptResultsTests(Fixture):
     """Lane results kept by commit beside the receipts in a repository's Git directory (#218)."""
     def setUp(self):
         super().setUp()
+        self.repository()
         from queuekeeper import remote
         self.remote, self.store, self.now = remote, self.main / ".git/queuekeeper/remote", time.time()
 
@@ -277,6 +233,7 @@ class KeptResultsTests(Fixture):
 class PullRequestCheckoutTests(Fixture):
     """The checkouts qk pr check keeps per pull request, listed and kept (vocaro/queuekeeper#397)."""
     def test_each_kept_pull_request_checkout_is_listed_and_kept(self):
+        self.repository()
         self.assertEqual(self.items(self.host(), ["pull-request-checkouts"]), {})
         folder = self.main / ".git/queuekeeper-pr-checks"
         for number in (12, 7):
@@ -303,6 +260,7 @@ class QueueWorkerTests(Fixture):
     candidates only when proven safe (vocaro/queuekeeper#407)."""
     def setUp(self):
         super().setUp()
+        self.repository()
         self.workers = self.development / "queuekeeper-workers"
         self.project_home = self.workers / "Project"
         self.checkout = self.worktree("Project", parent=self.project_home)
@@ -634,6 +592,7 @@ class RenamedProjectWorkerTests(Fixture):
     under that name, so these go once they are proven unused, and the report names the rename."""
     def setUp(self):
         super().setUp()
+        self.repository()
         self.ledger = self.root / "ledger.jsonl"
         self.workers = self.development / "queuekeeper-workers"
         self.old_home = self.workers / "Project"
@@ -875,6 +834,7 @@ class ProgressTests(Extended):
                                      f"removed: {self.scratch}"])
 
     def test_json_carries_no_progress_and_stdout_is_line_buffered(self):
+        self.repository()  # which adds no item of its own
         stdout, stderr = TextIOWrapper(BytesIO(), encoding="utf-8"), StringIO()
         with patch.object(disk.Host, "current", return_value=self.host()), \
                 patch.object(disk, "PLUGIN_PRIMES", [lambda host: [(self.root / "tmp", 1)]]), \
@@ -917,6 +877,7 @@ class CommandTests(Extended):
             self.run_disk("--map")
 
     def test_a_dry_run_lists_only_what_delete_would_remove(self):
+        self.repository()  # which adds no item of its own
         busy = [disk.Process(79, "swift-build", cwd=str(self.other))]
         _, text = self.run_disk("--dry-run", processes=busy)
         self.assertIn("Dry run: nothing was removed", text)
@@ -1118,6 +1079,7 @@ class FarmCopiesTests(Extended):
 
     def setUp(self):
         super().setUp()
+        self.repository()
         self.farm = self.home / offload_host.FARM_ROOT
         (self.farm / "repositories").mkdir(parents=True)
         self.old = self.copy("old", 40)
