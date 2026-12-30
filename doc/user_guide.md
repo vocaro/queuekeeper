@@ -8640,8 +8640,8 @@ Codex runs in to turn it off for a session.
 
 `qk agents setup --guard` merges the same two hooks into the project's `.codex/hooks.json`, after any
 the project has there. Codex gives a hook the same input as Claude Code and honors the same refusal, as
-its [hook documentation](https://learn.chatgpt.com/docs/hooks) and the source of version 0.177.3 say. The
-refusal has not been watched in a live Codex session.
+its [hook documentation](https://learn.chatgpt.com/docs/hooks) says. In a live session of version 0.177.3,
+the guard refused `git push origin main`.
 
 **Codex skips the hooks until a person has done two things**, and the guard refuses nothing before that:
 
