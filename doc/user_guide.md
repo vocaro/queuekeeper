@@ -2637,7 +2637,8 @@ These setups have run on real Macs, all with Tart 2.43.0 and macOS 27.3 in the V
   as part of a merge queue gate.
 - **Desktop lanes** in the `ui` mode, with TextEdit as the app.
 
-Getting a VM ready took about three minutes a run, most of it spent checking the original VM's disk.
+Expect a minute or two between a Mac having room for the lane and the tests starting. Admission first reads the
+original VM's whole disk once, then the VM is copied and started, which takes about 30 seconds.
 
 These have not been tried on real Macs, so qualify one on your own equipment before you rely on it: strict mode, an
 earlier macOS in the VM, a copy of Tart that Queuekeeper installed, two VMs at once, and removing a profile.
