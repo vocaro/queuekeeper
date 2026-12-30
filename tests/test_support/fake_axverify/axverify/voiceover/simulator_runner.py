@@ -4,9 +4,11 @@ capture runs the probe's command on the booted member as AXVerify's does: sound 
 it (the same readings, HOLD_PAUSE apart and not a second), the volume read each second while it runs, a stop at the deadline or on `cancel`, VoiceOver switched off after.
 It judges the run by the command's exit status instead of reading a test's end from its log, and it writes the
 same two files, KIND.log and KIND.transcript.txt. capture_tests does the same for several selections and gives each
-the run's outcome. FAKE_RUNNER_API gives another API_VERSION, and FAKE_RUNNER_ONE_TEST a runner without capture_tests."""
+the run's outcome, except that a clean run leaves each test FAKE_RUNNER_WAITS names, {test: skip reason}, unmeasured by
+a host wait and the others passed, as AXVerify's does. FAKE_RUNNER_API gives another API_VERSION, and FAKE_RUNNER_ONE_TEST a runner without capture_tests."""
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import signal
@@ -104,6 +106,12 @@ def capture_tests(udid, command, output, *, deadline, selections=None, header=()
     outcome = {"captured": "passed"}.get(run.outcome, run.outcome)
     tests = [SimpleNamespace(test=name, outcome=outcome, reasons=tuple(run.reasons)) for name in names]
     run.reasons = [f"{name}: {reason}" if run.status == 3 else reason for name in names[:1] for reason in run.reasons]
+    waits = json.loads(os.environ.get("FAKE_RUNNER_WAITS", "{}"))
+    if waits and run.outcome == "captured":
+        for each in tests:
+            if each.test in waits: each.outcome, each.reasons = "unmeasured", (f"host-imposed wait: {waits[each.test]}",)
+        run.outcome, run.status = "unmeasured", 3
+        run.reasons = [f"{each.test}: {reason}" for each in tests for reason in each.reasons]
     return TestsCapture(**vars(run), tests=tests)
 
 

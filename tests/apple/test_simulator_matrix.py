@@ -22,7 +22,7 @@ from test_support.simulator_matrix import (
     ENG, IPAD, RUNTIME, Followed, SimulatorMatrixCase, without_axverify,
 )
 
-PROBE = "Package-Tests/Probe/testCaptureNavigation"
+PROBE, OTHER = "Package-Tests/Probe/testCaptureNavigation", "Package-Tests/Probe/testOther"
 ONLY = f"-only-testing:{PROBE}"
 
 
@@ -1390,6 +1390,43 @@ class VoiceOverTests(SimulatorMatrixCase):
         self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
         self.assert_every_device_returned()
 
+    def run_one_wait(self, waiting, *messages):
+        """A run of two tests on one member in which, by the runner's word, waiting waited for the host and the other passed.
+        The bundle counts waiting as skipped, with messages as its Skip Messages, and the console names no skip."""
+        tests = [PROBE, OTHER]
+        cases = [{"nodeType": "Test Case", "nodeIdentifier": f"{test.removeprefix('Package-Tests/')}()",
+                  "result": "Skipped" if test == waiting else "Passed",
+                  "children": [{"nodeType": "Skip Message", "name": message} for message in messages if test == waiting]}
+                 for test in tests]
+        record = ({"totalTestCount": 2, "skippedTests": 1, "failedTests": 0}, {"testNodes": cases})
+        status, output = self.run_series("--voiceover", "--", *(f"-only-testing:{test}" for test in tests),
+                                         FAKE_TESTS=json.dumps(tests), FAKE_BUNDLE_RECORD=json.dumps(record),
+                                         FAKE_RUNNER_WAITS=json.dumps({waiting: "Unmeasured: the host was busy"}))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("UNMEASURED iPhone-17-Pro: Executed 1 tests, 1 skipped", output)
+        console = (self.root / ".build/simulator-tests/logs/iPhone-17-Pro.log").read_text()
+        self.assertNotIn("Unmeasured:", console, "only the runner, and the bundle when asked, may name the wait")
+        self.assert_every_device_returned()
+        return output
+
+    def test_a_host_wait_only_the_runner_names_is_reported_once_for_the_test_that_waited(self):
+        for waiting, passed in ((PROBE, OTHER), (OTHER, PROBE)):
+            with self.subTest(waiting=waiting):
+                output = self.run_one_wait(waiting)
+                self.assertEqual(lane_results.unmeasured_tests(output),
+                                 [f"iPhone-17-Pro: -[{waiting}] : Test skipped - Unmeasured: the host was busy"])
+                self.assertEqual(output.count("Test skipped - "), 1, output)
+                self.assertFalse([line for line in output.splitlines() if "the host was busy" in line and passed in line], output)
+
+    def test_a_host_wait_the_bundle_names_too_is_not_repeated_from_the_runner(self):
+        # The bundle names the test without its target, so a second line from the runner would not match the first.
+        for waiting in (PROBE, OTHER):
+            with self.subTest(waiting=waiting):
+                output = self.run_one_wait(waiting, "Test skipped - Unmeasured: the host was busy")
+                self.assertEqual(lane_results.unmeasured_tests(output), [
+                    f"iPhone-17-Pro: -[{waiting.removeprefix('Package-Tests/')}()] : Test skipped - Unmeasured: the host was busy"])
+                self.assertEqual(output.count("Test skipped - "), 1, output)
+
     def test_voiceover_that_axverify_cannot_run_is_refused_before_any_member_is_taken(self):
         self.add("Project iPhone 17 Pro 1")
         several = ["-only-testing:A/B/c", "-only-testing:A/D"]
@@ -1583,10 +1620,9 @@ class VoiceOverTests(SimulatorMatrixCase):
         self.assert_every_device_returned()
 
     def test_voiceover_runs_the_tests_each_devices_own_selection_names(self):
-        other = "Package-Tests/Probe/testOther"
-        status, output = self.run_matrix("--voiceover", *self.own(f"-only-testing:{other}"), "--", ONLY, FAKE_VOICEOVER="1")
+        status, output = self.run_matrix("--voiceover", *self.own(f"-only-testing:{OTHER}"), "--", ONLY, FAKE_VOICEOVER="1")
         self.assertEqual(status, 0, output)
-        self.assertEqual(self.selections(), {"iPhone-17-Pro": [[ONLY]], self.IPAD_TYPE: [[f"-only-testing:{other}"]]})
+        self.assertEqual(self.selections(), {"iPhone-17-Pro": [[ONLY]], self.IPAD_TYPE: [[f"-only-testing:{OTHER}"]]})
 
 
 class ShardTests(SimulatorMatrixCase):

@@ -1334,7 +1334,9 @@ class Run(RunBase):
         unmeasured = [*console, *from_bundle]
         if capture is not None and capture.status == lane_results.UNMEASURED and not unmeasured:
             # The runner's host-imposed wait, when the bundle and the console show no skip to read it from.
-            unmeasured = [f"{kind}: -[{test}] : {UNMEASURED_SKIP} {reason}" for test, reason in
+            # The line's own words say Unmeasured, with which its skip reason begins.
+            unmeasured = [f"{kind}: -[{test}] : {UNMEASURED_SKIP} {reason.removeprefix('Unmeasured:').strip()}"
+                          for test, reason in
                           voiceover_capture.host_waits(capture, voiceover_capture.selected(self.passed(kind)))]
         cases, interruption = None, None
         # Parallel XCTest workers use clones, so their destination is not one simulator.
