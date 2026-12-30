@@ -71,7 +71,8 @@ merging, to make `"direct-main"` work, unless the owner says to.
 **What setup changes in the session doing it.**
 
 - `qk agents setup --guard` writes `.claude/settings.json`, and Claude Code reads it at once, so
-  the guard applies to the session running setup from then on. It refuses pushing to `main` and
+  the guard applies to the session running setup from then on. It also writes `.codex/hooks.json`,
+  which Codex ignores until a person [trusts the hooks](#codexs-hooks). The guard refuses pushing to `main` and
   a `sleep` loop that polls for a run and `tail -f` into `grep -m1` or `head` in every mode, `gh pr merge` in the pull-request modes, and
   adding the queue's label in `"pull-request-queue"` with `local` validation. A pull request that carries the setup
   itself is then merged by a person.
@@ -639,8 +640,9 @@ qk agents setup --guard
 It writes the rule below that fits the project's
 [`integration`](#pull-requests-or-the-merge-queue) into `AGENTS.md`, or `CLAUDE.md` when only that
 exists (`--file PATH` picks others), and merges [Claude Code's hooks](#claude-codes-hooks) into `.claude/settings.json`,
-leaving everything else in both files as it was. Without `--guard` it adds only the session-start
-hook. Commit both files and land them, so that every worktree has them.
+leaving everything else in both files as it was. With `--guard` it merges the same hooks into `.codex/hooks.json`,
+[for Codex](#codexs-hooks), which skips them until a person reviews them there. Without `--guard` it adds only
+Claude Code's session-start hook. Commit the files and land them, so that every worktree has them.
 
 - **Running it again** brings the rule up to date with this version of Queuekeeper and with the
   project's `integration`. The rule sits between two marker lines, and the first records a hash
@@ -648,7 +650,8 @@ hook. Commit both files and land them, so that every worktree has them.
 - **`qk agents remove`** takes out the block, unless it was edited, and only the hooks setup
   adds. A file left empty is deleted.
 - **`qk agents check`** says what is in place, and exits 0 when the project's rule and the
-  session-start hook both are, and no hook runs its launcher by a relative path. A block that is
+  Claude Code session-start hook both are, and no hook runs its launcher by a relative path. It
+  lists Codex's hooks too, but their absence doesn't change its exit status. A block that is
   the other mode's rule makes it exit 1. A block written by another version of Queuekeeper is
   reported but still exits 0, as the session-start hook (below) already tells the project's
   sessions about it. `qk doctor` adds a note, not a warning, when a project with an `AGENTS.md`,
@@ -668,7 +671,8 @@ hook. Commit both files and land them, so that every worktree has them.
   `--launcher "python3 scripts/qk"`. Claude Code runs a hook wherever the session has `cd`'d to,
   so setup anchors a path relative to the project on `$CLAUDE_PROJECT_DIR`: that example is
   written as `python3 "$CLAUDE_PROJECT_DIR"/scripts/qk`. Running setup again anchors a hook an
-  earlier version wrote with a relative path.
+  earlier version wrote with a relative path. Codex sets no such variable, so its hook gets
+  `python3 "$(git rev-parse --show-toplevel)"/scripts/qk`.
 
 For other agents, add the rule to the instructions they read yourself, adapting the lane names.
 A project that lands through the merge queue gets:
@@ -8509,7 +8513,8 @@ the advice is the hold's, since the next round can't check until the hold's caus
 
 ### Claude Code's hooks
 
-`qk agents setup` installs these in `.claude/settings.json`. Each reads the event's JSON on
+`qk agents setup` installs these in `.claude/settings.json`, and with `--guard` also
+[for Codex](#codexs-hooks). Each reads the event's JSON on
 standard input, answers in Claude Code's hook format, and exits 0 whatever goes wrong, so a hook
 never stops a session.
 
@@ -8576,15 +8581,39 @@ also finds them after `qk admit --`, in a command substitution, and in a script 
 here-document writes. Every other `simctl` command passes, as do Queuekeeper's own commands, which
 create pool members themselves. `boot`, `erase` and `delete` on a device your session does not hold
 pass too, because the guard sees a variable's name where the device will be. The guard reads only
-Claude Code's Bash commands: a simulator tool of an MCP server goes past it, so the
+the agent's shell commands: a simulator tool of an MCP server goes past it, so the
 [rule](#tell-your-agents) tells agents to give such a tool the UDID that `take` printed.
 
 It reads each command of a line, follows `cd`, `git -C` and `sh -c`, and judges a push or merge
 after a `git switch` or `git checkout` in the same line by the branch switched to. Where it
 cannot read that branch, it judges by the one checked out now, and says so. It skips redirections,
 variable assignments and `sudo`. It is a guard rail against a mistake, not a security boundary,
-and lets through what it cannot parse. Set `QUEUEKEEPER_GUARD=off` in Claude Code's environment
-to turn it off for a session.
+and lets through what it cannot parse. Set `QUEUEKEEPER_GUARD=off` in the environment Claude Code or
+Codex runs in to turn it off for a session.
+
+### Codex's hooks
+
+`qk agents setup --guard` merges the same two hooks into the project's `.codex/hooks.json`, after any
+the project has there. Codex gives a hook the same input as Claude Code and honors the same refusal, as
+its [hook documentation](https://learn.chatgpt.com/docs/hooks) and the source of version 0.177.3 say. The
+refusal has not been watched in a live Codex session.
+
+**Codex skips the hooks until a person has done two things**, and the guard refuses nothing before that:
+
+1. Trust the project in Codex.
+2. Run `/hooks` in Codex, and review and trust each hook. Codex skips a hook that has changed since,
+   such as after a setup with another `--launcher`, until someone trusts it again.
+
+`qk agents check` shows whether the hooks are in the file. It can't see whether you trusted them.
+
+- **In a linked worktree**, Codex reads the hooks from the main checkout's `.codex/hooks.json`, and only
+  when the worktree has a `.codex` folder too. Land the file and update the main checkout before you
+  rely on the guard.
+- **What the guard sees** is each shell command Codex starts. It doesn't see text sent to a command that is
+  already running.
+- **If hooks are off** in Codex's configuration (`hooks = false` under `[features]`), these don't run either.
+- **If the project keeps hooks in `.codex/config.toml`**, Codex runs both sets and warns as it starts that
+  one file is better.
 
 ### Reading logs without losing earlier output
 

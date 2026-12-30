@@ -7,16 +7,19 @@ SessionStart that reports this worktree's entries that came back or wait (agent_
 a PreToolUse guard that refuses landing on main by hand and sleeping loops that poll for a run
 (agent_hooks.pre_tool_use). A plugin can add to both, as the Apple plugin does for a project with a simulator pool
 (plugins.AGENT_RULES and AGENT_GUARDS, vocaro/queuekeeper#676), or to the rule alone, as the Android plugin does for one
-with an emulator pool (vocaro/queuekeeper#733).
+with an emulator pool (vocaro/queuekeeper#733). With --guard it merges both hooks into .codex/hooks.json too, as Codex gives a
+hook the same input and honors the same refusal (vocaro/queuekeeper#734).
 
 The begin marker records a hash of what was written. Setup run again rewrites a block that still matches it, so the
 rule follows Queuekeeper's and the project's integration; removal deletes only such a block, never one a person
-edited since. Removal takes out of settings.json only the hook commands setup writes, and leaves every other entry as it was.
+edited since. Removal takes out of either hooks file only the hook commands setup writes, and leaves every other entry as it was.
 
 Claude Code runs a hook in the session's current directory, which a Bash `cd` moves, so a launcher path relative to the
 project is written anchored on $CLAUDE_PROJECT_DIR (vocaro/queuekeeper#275). Check reports a hook written before that, and setup run
-again anchors it."""
+again anchors it. Codex runs one in the session's directory, which may be a folder of the project, and sets no such
+variable, so there the path is anchored on the checkout Git names."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -110,6 +113,7 @@ FENCED = re.compile(r"^<!-- queuekeeper:agents begin sha256=([0-9a-f]{16})\b[^\n
                     re.MULTILINE | re.DOTALL)
 INSTRUCTIONS = ("AGENTS.md", "CLAUDE.md")
 SETTINGS = Path(".claude/settings.json")
+CODEX_HOOKS = Path(".codex/hooks.json")
 SESSION_START, PRE_TOOL_USE = "session-start", "pre-tool-use"
 EVENTS = {SESSION_START: ("SessionStart", None), PRE_TOOL_USE: ("PreToolUse", "Bash")}
 # A command setup wrote, under whichever launcher: `qk hook session-start`, `python3 scripts/qk hook pre-tool-use`.
@@ -271,6 +275,26 @@ def remove_rule(path):
 
 # Claude Code runs a hook in the session's current directory, which a Bash `cd` moves, and sets this to the project.
 PROJECT_DIR = '"$CLAUDE_PROJECT_DIR"'
+# Codex runs a hook in the directory the session started in, through the user's shell, and names the project nowhere.
+CHECKOUT = '"$(git rev-parse --show-toplevel)"'
+# Codex passes over a project's hook, saying so only as a session starts, until a person has trusted both. It takes a
+# linked worktree's hooks from the main checkout's file, though only when the worktree has a .codex folder itself.
+CODEX_TRUST = ("Codex runs these hooks only once a person has trusted the project and reviewed each hook with /hooks in "
+               "Codex, and again after a hook changes; until then it skips them and the guard refuses nothing. In a "
+               "linked worktree it reads them from the main checkout, so they must be there too")
+
+
+@dataclass(frozen=True)
+class HookFile:
+    """An agent's file of hooks in a project: whose it is, where, and what a launcher's relative path is anchored on."""
+    agent: str
+    path: Path
+    anchor: str
+    anchored_on: str
+
+
+CLAUDE = HookFile("Claude Code", SETTINGS, PROJECT_DIR, "$CLAUDE_PROJECT_DIR")
+CODEX = HookFile("Codex", CODEX_HOOKS, CHECKOUT, "the checkout Git names")
 
 
 def relative_words(words, root):
@@ -282,16 +306,18 @@ def relative_words(words, root):
             and ("/" in word or (index and root is not None and (root / word).exists()))]
 
 
-def anchored(launcher, root):
-    """The launcher with each word relative to the project anchored on $CLAUDE_PROJECT_DIR, quoted for the shell."""
+def anchored(launcher, root, anchor=PROJECT_DIR):
+    """The launcher with each word relative to the project put after anchor, quoted for the shell."""
     words = shlex.split(launcher)
     relative = set(relative_words(words, root))
-    return " ".join(PROJECT_DIR + "/" + shlex.quote(word.removeprefix("./")) if index in relative else shlex.quote(word)
+    return " ".join(anchor + "/" + shlex.quote(word.removeprefix("./")) if index in relative else shlex.quote(word)
                     for index, word in enumerate(words))
 
 
-def unanchored(command, root):
-    """True when a hook command of ours runs its launcher by a path relative to the session's directory."""
+def unanchored(command, root, anchor=PROJECT_DIR):
+    """True when a hook command of ours runs its launcher by a path relative to the session's directory, or by
+    $CLAUDE_PROJECT_DIR in a file of an agent that does not set it, as one copied from Claude Code's settings does."""
+    if anchor != PROJECT_DIR and "CLAUDE_PROJECT_DIR" in command: return True
     launcher = command.strip().removesuffix(f" hook {OURS.search(command.strip()).group(1)}")
     try: return bool(relative_words(shlex.split(launcher), root))
     except ValueError: return False
@@ -336,20 +362,20 @@ def installed(settings, name):
     return [hook["command"] for _, hook in commands_of(settings, EVENTS[name][0]) if ours(hook) == name]
 
 
-def add_hook(settings, name, launcher, root=None):
+def add_hook(settings, name, launcher, root=None, anchor=PROJECT_DIR):
     """Add the hook name in settings unless one of ours is there already, anchoring one that an earlier setup wrote
     with a relative launcher. True when it changed settings."""
     changed = False
     for _, hook in commands_of(settings, EVENTS[name][0]):
-        if ours(hook) == name and unanchored(hook["command"], root):
+        if ours(hook) == name and unanchored(hook["command"], root, anchor):
             hook["command"] = hook_command(launcher, name)
             changed = True
     if installed(settings, name): return changed
     event, matcher = EVENTS[name]
     hooks = settings.setdefault("hooks", {})
-    if not isinstance(hooks, dict): raise ValueError("settings.json's hooks is not an object")
+    if not isinstance(hooks, dict): raise ValueError("its hooks is not an object")
     groups = hooks.setdefault(event, [])
-    if not isinstance(groups, list): raise ValueError(f"settings.json's hooks.{event} is not a list")
+    if not isinstance(groups, list): raise ValueError(f"its hooks.{event} is not a list")
     group = {"hooks": [{"type": "command", "command": hook_command(launcher, name), "timeout": TIMEOUT}]}
     if matcher: group = {"matcher": matcher, **group}
     groups.append(group)
@@ -379,6 +405,32 @@ def remove_hooks(settings):
     return removed
 
 
+def write_hooks(root, file, wanted, launcher):
+    """Put the hooks wanted in an agent's file, and anchor any of ours there already. Returns (status, lines)."""
+    path, lines = root / file.path, []
+    command = anchored(launcher, root, file.anchor)
+    try:
+        settings = read_settings(path)
+        before = {name: installed(settings, name) for name in EVENTS}
+        # A hook there already is anchored too, wanted or not.
+        added = [name for name in EVENTS if (name in wanted or before[name])
+                 and add_hook(settings, name, command, root, file.anchor)]
+        if added:
+            write_settings(path, settings)
+            if command != launcher:
+                lines.append(f"{file.agent}'s hooks run `{command}`, anchored on the project, since {file.agent} runs a "
+                             "hook wherever the session is")
+        for name in EVENTS:
+            if name in added and before[name]:
+                lines.append(f"{path}: anchored the {EVENTS[name][0]} hook on the project: `{installed(settings, name)[0]}`")
+            elif name in added: lines.append(f"{path}: added the {EVENTS[name][0]} hook `{hook_command(command, name)}`")
+            elif installed(settings, name): lines.append(f"{path}: the {EVENTS[name][0]} hook was there already")
+    except (OSError, ValueError) as error:
+        return 2, [f"{path}: left as it is: {error}"]
+    if file is CODEX and any(installed(settings, name) for name in EVENTS): lines.append(CODEX_TRUST)
+    return 0, lines
+
+
 def setup(root, args):
     mode = integration(root)
     try: rule_mode, rule = rule_for(root)
@@ -396,26 +448,10 @@ def setup(root, args):
             try: warnings.extend(conflicts(path, path.read_text(), mode))
             except OSError: pass
     warnings.extend(readme_conflicts(root, files, mode))
-    path = root / SETTINGS
-    launcher = anchored(args.launcher, root)
-    if launcher != args.launcher:
-        lines.append(f"the hooks run `{launcher}`, anchored on the project, since Claude Code runs a hook wherever "
-                     "the session has gone")
-    try:
-        settings = read_settings(path)
-        before = {name: installed(settings, name) for name in EVENTS}
-        # A guard there already is anchored too, with or without --guard.
-        added = [name for name in (SESSION_START, *([PRE_TOOL_USE] if args.guard or before[PRE_TOOL_USE] else ()))
-                 if add_hook(settings, name, launcher, root)]
-        if added: write_settings(path, settings)
-        for name in (SESSION_START, PRE_TOOL_USE):
-            if name in added and before[name]:
-                lines.append(f"{path}: anchored the {EVENTS[name][0]} hook on the project: `{installed(settings, name)[0]}`")
-            elif name in added: lines.append(f"{path}: added the {EVENTS[name][0]} hook `{hook_command(launcher, name)}`")
-            elif installed(settings, name): lines.append(f"{path}: the {EVENTS[name][0]} hook was there already")
-    except (OSError, ValueError) as error:
-        status = 2
-        lines.append(f"{path}: left as it is: {error}")
+    for file, wanted in ((CLAUDE, EVENTS if args.guard else (SESSION_START,)), (CODEX, EVENTS if args.guard else ())):
+        found, said = write_hooks(root, file, wanted, args.launcher)
+        status = max(status, found)
+        lines.extend(said)
     for line in lines: print(line)
     for warning in warnings: print(conflict_line(*warning))
     if status == 0 and mode == PULL_REQUEST_QUEUE and main_integration(root) != PULL_REQUEST_QUEUE:
@@ -440,19 +476,20 @@ def remove(root, args):
         found, said = remove_rule(path)
         status = max(status, found)
         if args.file or "absent" not in said: lines.append(said)
-    path = root / SETTINGS
-    try:
-        settings = read_settings(path)
-        removed = remove_hooks(settings)
-        if removed:
-            if settings: write_settings(path, settings)
-            else: path.unlink()
-            lines.append(f"{path}: removed the {' and '.join(EVENTS[name][0] for name in removed)} hook"
-                         + ("" if settings else ", and the file, now empty"))
-        elif path.exists(): lines.append(f"{path}: holds no Queuekeeper hook")
-    except (OSError, ValueError) as error:
-        status = 2
-        lines.append(f"{path}: left as it is: {error}")
+    for file in (CLAUDE, CODEX):
+        path = root / file.path
+        try:
+            settings = read_settings(path)
+            removed = remove_hooks(settings)
+            if removed:
+                if settings: write_settings(path, settings)
+                else: path.unlink()
+                lines.append(f"{path}: removed the {' and '.join(EVENTS[name][0] for name in removed)} hook"
+                             + ("" if settings else ", and the file, now empty"))
+            elif path.exists(): lines.append(f"{path}: holds no Queuekeeper hook")
+        except (OSError, ValueError) as error:
+            status = 2
+            lines.append(f"{path}: left as it is: {error}")
     for line in lines: print(line)
     return status
 
@@ -483,22 +520,26 @@ def check(root, args):
         print(f"{path}: the Queuekeeper rule, " + ("current" if current else "written by another version, which "
               "`qk agents setup` rewrites" if intact else "edited since it was written"))
     if not rule: print("no agent instructions hold the Queuekeeper rule: `qk agents setup` writes it")
-    path = root / SETTINGS
-    try: settings = read_settings(path)
-    except (OSError, ValueError) as error:
-        print(f"{path}: unreadable: {error}")
-        return 1
-    hooked, broken = {}, False
-    for name in (SESSION_START, PRE_TOOL_USE):
-        hooked[name] = installed(settings, name)
-        print(f"{path}: {EVENTS[name][0]} " + (f"hook `{hooked[name][0]}`" if hooked[name] else "hook absent"))
-        for command in hooked[name]:
-            if unanchored(command, root):
-                broken = True
-                print(f"{path}: the {EVENTS[name][0]} hook `{command}` runs its launcher by a path relative to the "
-                      "session's directory, so it fails once a session leaves the project root; `qk agents setup` "
-                      "anchors it on $CLAUDE_PROJECT_DIR")
-    return 0 if rule and hooked[SESSION_START] and not broken and not wrong else 1
+    started, broken = False, False
+    for file in (CLAUDE, CODEX):
+        path = root / file.path
+        try: settings = read_settings(path)
+        except (OSError, ValueError) as error:
+            print(f"{path}: unreadable: {error}")
+            broken = True
+            continue
+        hooked = {name: installed(settings, name) for name in EVENTS}
+        if file is CLAUDE: started = bool(hooked[SESSION_START])
+        for name in EVENTS:
+            print(f"{path}: {EVENTS[name][0]} " + (f"hook `{hooked[name][0]}`" if hooked[name] else "hook absent"))
+            for command in hooked[name]:
+                if unanchored(command, root, file.anchor):
+                    broken = True
+                    print(f"{path}: the {EVENTS[name][0]} hook `{command}` runs its launcher by a path that {file.agent} "
+                          "resolves relative to the session's directory, or not at all, so it fails once a session leaves "
+                          f"the project root; `qk agents setup` anchors it on {file.anchored_on}")
+        if file is CODEX and any(hooked.values()): print(CODEX_TRUST + ". This check does not see whether that was done")
+    return 0 if rule and started and not broken and not wrong else 1
 
 
 def main_integration(root):
@@ -553,11 +594,12 @@ def doctor_notes(root):
 
 def main(argv, project=None):
     parser = argparse.ArgumentParser(prog="qk agents", description="Wire a project's coding agents to the queue: the "
-                                     "rule in their instructions and Claude Code's hooks in .claude/settings.json.")
+                                     "rule in their instructions, and the hooks of Claude Code in .claude/settings.json "
+                                     "and of Codex in .codex/hooks.json.")
     actions = parser.add_subparsers(dest="action", required=True)
     for name, described in (("setup", "write the rule and merge the hooks; run again to bring them up to date"),
                             ("remove", "take out the rule, unless edited since, and the hooks setup added"),
-                            ("check", "say what is in place; exit 0 when the rule and the SessionStart hook are")):
+                            ("check", "say what is in place; exit 0 when the rule and Claude Code's SessionStart hook are")):
         action = actions.add_parser(name, help=described)
         action.add_argument("--file", action="append", metavar="PATH",
                             help="the agent instructions to change, relative to the project; repeat for more. Without "
@@ -565,10 +607,11 @@ def main(argv, project=None):
                                  "check read both")
         if name == "setup":
             action.add_argument("--guard", action="store_true", help="add the PreToolUse guard, which refuses git push "
-                                "to main, git merge on main, moving main with update-ref or branch -f, and gh pr merge")
+                                "to main, git merge on main, moving main with update-ref or branch -f, and gh pr merge, "
+                                "and both hooks for Codex, which skips them until a person reviews them with /hooks")
             action.add_argument("--launcher", default="qk", help="the command that runs Queuekeeper in the hooks "
                                 "(default qk; for example python3 scripts/qk). A path in it relative to the project is anchored "
-                                "on $CLAUDE_PROJECT_DIR, so that the hooks run wherever the session has gone")
+                                "on the project, so that the hooks run wherever the session has gone")
             action.add_argument("--force", action="store_true", help="replace a block edited since it was written")
     args = parser.parse_args(argv)
     if getattr(args, "launcher", "qk") and not shlex.split(getattr(args, "launcher", "qk")):

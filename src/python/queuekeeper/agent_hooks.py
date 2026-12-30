@@ -1,6 +1,9 @@
-"""`qk hook`: the Claude Code hooks `qk agents setup` installs.
+"""`qk hook`: the Claude Code and Codex hooks `qk agents setup` installs.
 
-Each reads the event's JSON on standard input and answers in Claude Code's hook JSON on standard output. Neither
+Each reads the event's JSON on standard input and answers in Claude Code's hook JSON on standard output. Codex gives and
+takes the same: its shell tool is called Bash, with the command in tool_input, and permissionDecision "deny" with a reason
+blocks it (codex-rs/hooks at 0.177.3, vocaro/queuekeeper#734). It rejects an
+answer with a field it does not know. Neither
 ever stops a session over its own failure: a hook that cannot read its input, the repository or the queue says
 nothing and exits 0.
 
@@ -762,7 +765,7 @@ def pre_tool_use(payload):
     if not isinstance(command, str): return None
     directory = Path(payload.get("cwd") or os.getcwd())
     denied = refusal(command, directory)
-    switch = f"A person can turn this guard off with {GUARD_SWITCH}=off in Claude Code's environment."
+    switch = f"A person can turn this guard off with {GUARD_SWITCH}=off in the environment Claude Code or Codex runs in."
     # Only a gh command that may name labels reads the project's mode for them, so that the guard stays quick: one
     # with "label" in it, or -l, gh pr create's short --label.
     if not denied and "gh" in command and ("label" in command.lower() or re.search(r"(?:^|\s)-l", command)):
@@ -820,7 +823,7 @@ def main(argv, project=None):
     name = argv[0] if argv else None
     if name not in ("session-start", "pre-tool-use") or len(argv) > 1:
         print("usage: qk hook {session-start,pre-tool-use} < the event's JSON\n"
-              "Claude Code's hooks, which qk agents setup installs.", file=sys.stderr)
+              "Claude Code's and Codex's hooks, which qk agents setup installs.", file=sys.stderr)
         return 2
     try:
         payload = event()

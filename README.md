@@ -62,8 +62,9 @@ tell whether the project should keep its pull requests.
 3. **Teach your agents.** Run `qk agents setup --guard` in each project. It writes the
    [agent instructions](doc/user_guide.md#tell-your-agents) into `AGENTS.md` or `CLAUDE.md`, so agents
    land work with `qk land --wait` instead of pushing to `main` and run builds and tests through
-   `qk run` or `qk admit`, and adds Claude Code hooks that report entries that came back when a
-   session starts and refuse pushes to `main`. In a pull-request project the instructions tell
+   `qk run` or `qk admit`, and adds Claude Code and Codex hooks that report entries that came back when a
+   session starts and refuse pushes to `main`. Codex runs them only
+   [once you trust them](doc/user_guide.md#codexs-hooks). In a pull-request project the instructions tell
    agents to open a pull request instead. Installing `qk` alone does not change how agents work.
 4. **Land the setup.** Commit the configuration and agent instructions on a branch, then run
    `qk land --wait` and follow it to its result, or merge them through a pull request in a
