@@ -125,7 +125,8 @@ def carrying(lease, root, host, work, name, send):
     try:
         return devices.watched_run(lease, list(lease.devices), send, {
             "host": host, "work": work, "results": str(Path(root) / ".build/queuekeeper/remote" / name)}, said)
-    except resources.Withdrawn:
+    except resources.Withdrawn as error:
+        said(f"remote: not run: {error}")
         return resources.BUSY
     except remote.Paused:
         said(f"remote: {' and '.join(lease.devices)} {'stays' if len(lease.devices) == 1 else 'stay'} reserved for "

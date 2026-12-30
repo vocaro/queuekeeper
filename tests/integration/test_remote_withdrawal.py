@@ -6,9 +6,11 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -869,6 +871,11 @@ class RemoteWithdrawalTests(RemoteCase):
         place.register_remote_wait("work")
         self.addCleanup(place.leave)
         place._offered(True)
+        # As an older Queuekeeper leaves the entry, which looks for no withdrawal before it sends the offer.
+        queue = resources.slot_directory() / resources.QUEUE
+        waiter, = json.loads(queue.read_text())["waiters"]
+        del waiter["offerPreparing"]
+        resources.record_queue(queue, [waiter])
         for withdraw_offer, phrase in ((False, "Repeating this during the offer cannot help"),
                                        (True, "repeat the withdrawal as the offer progresses")):
             with self.subTest(withdraw_offer=withdraw_offer):
@@ -877,6 +884,210 @@ class RemoteWithdrawalTests(RemoteCase):
                 status, output, error = self.qk("admissions", "withdraw", place.request)
                 self.assertEqual(status, 1, output + error)
                 self.assertIn(phrase, output)
+
+    def queued_here(self):
+        try: return json.loads((resources.slot_directory() / resources.QUEUE).read_text())["waiters"]
+        except FileNotFoundError: return []
+
+    def withdrawn_after_its_first_offer(self, *command, moment, receiver_wait=6, gap=None):
+        """Withdraw a request by the id its first offer printed, once that offer was declined and moment(journal, log)
+        says that the request has gone on to what is tested."""
+        # The first wait here is long enough that the request is still between two offers when it is withdrawn.
+        gap = stretched(20) if gap is None else gap
+        launch = self.quick_dispatcher(*command, first_wait=gap)
+        with patch.object(self, "quick_dispatcher", return_value=launch), \
+                self.declining_lane(receiver_wait=receiver_wait) as (dispatcher, journal, log):
+            self.wait_for(lambda: not (remote.dispatch_records() / f"{journal}.json").exists(), "the offer never ended")
+            self.wait_for(lambda: moment(journal, log), "the request never went on")
+            self.assertIsNone(dispatcher.poll(), log.read_text())
+            with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("is not owned by this session", output)
+            self.assertIsNone(dispatcher.poll(), log.read_text())
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 0, output + error)
+            self.assertIn(f"{journal} was an earlier offer of this request.", output)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertNotIn("withdrawal-test-work-ran", log.read_text())
+            self.assertEqual((self.queued_here(), self.waiting_there()), ([], []))
+            self.assertFalse((self.project / ".build/queuekeeper/check").exists())
+            # The request is over now, and the same id says so.
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("no request of it waits", output)
+
+    def test_the_first_offers_id_withdraws_the_request_between_two_offers(self):
+        with self.busy_here(), self.busy_mac(kind="--whole-host"):
+            self.withdrawn_after_its_first_offer(
+                "run", "check", moment=lambda journal, log: any(waiter.get("request") for waiter in self.queued_here()))
+
+    def test_the_first_offers_id_withdraws_the_request_during_its_second_offer(self):
+        def offered_again(journal, log):
+            return any(waiter.get("offerDispatch") not in (None, journal) for waiter in self.queued_here()) \
+                and self.waiting_there()
+        with self.busy_here(), self.busy_mac(kind="--whole-host"):
+            self.withdrawn_after_its_first_offer("run", "check", moment=offered_again, receiver_wait=stretched(20), gap=1)
+
+    @without_toolkit
+    def test_the_first_offers_id_leaves_a_request_admitted_here_alone(self):
+        place = resources.Place()
+        with remote.dispatch_coordination():
+            remote.settle_dispatch(remote.remember_dispatch(self.DISPATCH, "fake", decline=True, withdraw_offer=True,
+                                                            wait=place.identity))
+        with resources.Admission("work", place=place, timeout=stretched(30)):
+            status, output, error = self.qk("admissions", "withdraw", self.DISPATCH)
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("has since been admitted on this Mac. It was left alone.", output)
+
+    def test_exclusive_work_offered_in_turns_is_withdrawn_between_its_offers_by_its_first_offers_id(self):
+        path = self.toolkit / "src/python/queuekeeper/remote.py"
+        source, now = path.read_text(), f"OVERFLOW_WAIT, OVERFLOW_WAIT_MAX = {remote.OVERFLOW_WAIT}, {remote.OVERFLOW_WAIT_MAX}"
+        self.assertIn(now, source)
+        gap = stretched(15)
+        path.write_text(source.replace(now, f"OVERFLOW_WAIT, OVERFLOW_WAIT_MAX = {gap}, {gap}"))
+        free_wait(self.toolkit, 1, self.free_wait)
+        commit_all(self.toolkit)
+        with self.busy_mac(kind=None):
+            dispatcher, log = self.slot_dispatcher("remote", "admit", "--exclusive", "--", sys.executable, "-c",
+                                                   "print('exclusive', 'ran')")
+            self.until_said(log, "holding no place in its queue", dispatcher)
+            journal = re.search(r"qk admissions withdraw (\S+)`", log.read_text())[1]
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 0, output + error)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("was withdrawn before it was offered to another Mac; nothing ran", log.read_text())
+            self.assertEqual(log.read_text().count("qk admissions withdraw"), 1)
+            self.assertNotIn("exclusive ran", log.read_text())
+        self.assertEqual(self.queued_here(), [])
+
+    @without_toolkit
+    def test_a_withdrawal_accepted_while_an_offer_is_prepared_keeps_it_from_being_sent(self):
+        place = resources.Place()
+        place.register_remote_wait("work")
+        self.addCleanup(place.leave)
+        withdraw = lambda: self.qk("admissions", "withdraw", place.request)
+        # Once bound, only the dispatch decides; once that was declined, this Mac does again.
+        place._offered(True)
+        place.bind_offer(self.DISPATCH)
+        record = remote.remember_dispatch(self.DISPATCH, "fake", decline=True, withdraw_offer=True, wait=place.identity)
+        self.addCleanup(record.unlink, missing_ok=True)
+        with patch.object(remote, "ask_withdrawal", return_value=({"withdraw": "admitted"}, None)) as asked:
+            status, output, error = withdraw()
+        self.assertEqual((status, asked.call_count), (1, 1), output + error)
+        self.assertIn("has already been admitted on fake", output)
+        with remote.dispatch_coordination():
+            remote.settle_dispatch(record)
+            place.offer_settled()
+        with patch.object(remote, "ask_withdrawal", side_effect=AssertionError("asked another Mac")):
+            status, output, error = self.qk("admissions", "withdraw", self.DISPATCH)
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("Its next offer to another Mac has not been sent", output)
+        with self.assertRaisesRegex(resources.Withdrawn, "nothing ran"): place.bind_offer("20260101T000000Z-1-abcdef02")
+        self.assertEqual(self.queued_here(), [])
+
+    def declined_while_asked(self, by_request):
+        place = resources.Place()
+        place.register_remote_wait("work")
+        self.addCleanup(place.leave)
+        place._offered(True)
+        place.bind_offer(self.DISPATCH)
+        record = remote.remember_dispatch(self.DISPATCH, "fake", decline=True, withdraw_offer=True, wait=place.identity)
+        def declined_meanwhile(*_arguments, **_options):
+            with remote.dispatch_coordination():
+                remote.settle_dispatch(record)
+                place.offer_settled()
+            return {"withdraw": "ended"}, None
+        with patch.object(remote, "ask_withdrawal", side_effect=declined_meanwhile) as asked, \
+                patch.object(remote, "FOLLOW_PAUSE", 0.01):
+            status, output, error = self.qk("admissions", "withdraw", place.request if by_request else self.DISPATCH)
+        self.assertEqual((status, asked.call_count), (0, 1), output + error)
+        self.assertIn("nothing will run", output)
+        with self.assertRaises(resources.Withdrawn): place._offered(True)
+
+    @without_toolkit
+    def test_an_offer_declined_while_its_withdrawal_is_asked_is_followed_to_its_request(self):
+        self.declined_while_asked(by_request=False)
+
+    @without_toolkit
+    def test_a_request_whose_offer_is_declined_while_its_withdrawal_is_asked_is_withdrawn_here(self):
+        self.declined_while_asked(by_request=True)
+
+    @without_toolkit
+    def test_an_earlier_offers_id_never_reaches_another_request_and_says_that_its_own_goes_on(self):
+        other = resources.Place()
+        other.register_remote_wait("another request of the same process")
+        self.addCleanup(other.leave)
+        with remote.dispatch_coordination():
+            remote.settle_dispatch(remote.remember_dispatch(self.DISPATCH, "fake", decline=True, withdraw_offer=True,
+                                                            wait="1" * 32))
+        before = self.queued_here()
+        with patch.object(remote, "FOLLOW_SECONDS", 0.1), patch.object(remote, "FOLLOW_PAUSE", 0.05):
+            status, output, error = self.qk("admissions", "withdraw", self.DISPATCH)
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("the command that sent it goes on", output)
+        self.assertIn(f"Repeat `qk admissions withdraw {self.DISPATCH}`", output)
+        self.assertEqual(self.queued_here(), before)
+        # Its own request, whose withdrawal the other Mac refuses, is named by the id that works.
+        later = "20260101T000000Z-1-abcdef02"
+        record = remote.remember_dispatch(later, "second", decline=True, withdraw_offer=True, wait="1" * 32)
+        self.addCleanup(record.unlink, missing_ok=True)
+        with patch.object(remote, "ask_withdrawal", return_value=({"withdraw": "refused"}, None)) as asked:
+            status, output, error = self.qk("admissions", "withdraw", self.DISPATCH)
+        self.assertEqual((status, asked.call_args.args[:2]), (1, ("second", later)), output + error)
+        self.assertIn("The request has not been withdrawn and may still run", output)
+        self.assertIn(f"Repeat `qk admissions withdraw {later}`", output)
+        self.assertEqual(self.queued_here(), before)
+
+    def moving_screen_lane(self):
+        """The screen lane, on two names of the one stand-in Mac, whose screen another run holds: a pause of the first
+        moves the lane to the second."""
+        record = self.stand_in_foreground()
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"].pop("provision", None)
+        project["lanes"]["screen"]["command"] = [sys.executable, "-c", "print('work', 'ran')"]
+        settings.write_text(json.dumps(project))
+        _held, release = self.screen_holder(record)
+        self.addCleanup(release)
+        return lambda: devices.waiting(record.load(), devices.FOREGROUND)
+
+    def test_a_lane_that_a_pause_moved_is_withdrawn_by_the_id_of_its_first_dispatch(self):
+        line = self.moving_screen_lane()
+        with farm_fixture.only("fake", "second"), patch.dict(os.environ, {"FAKE_ALIASES": "second"}):
+            process, log = self.slot_dispatcher("run", "screen")
+            self.await_condition(process, log, lambda: bool(line()))
+            waiter = line()[0]["owner"]
+            first = re.search(r"qk admissions withdraw (\S+)`", log.read_text())[1]
+            farm.pause("fake", "going away")
+            self.await_condition(process, log, lambda: bool(line()) and line()[0]["owner"] != waiter)
+            status, output, error = self.qk("admissions", "withdraw", first)
+            self.assertEqual(status, 0, output + error)
+            self.assertIn("Withdrawn: second ended the request", output)
+            self.assertEqual(process.wait(stretched(120)), resources.BUSY, log.read_text())
+            self.assertNotIn("work ran", log.read_text())
+
+    def test_a_lane_withdrawn_as_a_pause_takes_it_back_goes_to_no_other_mac(self):
+        line, took_back = self.moving_screen_lane(), remote.PauseWatch.took_back
+        said = []
+        def withdrawn_too(watch, result):
+            # The pause has taken the run out of the queue there, and its session withdraws it before the lane moves.
+            said.append(self.qk("admissions", "withdraw", watch.journal)[:2])
+            return took_back(watch, result)
+        def pause_once_waiting():
+            limit = time.monotonic() + stretched(120)
+            while not line() and time.monotonic() < limit: time.sleep(0.1)
+            farm.pause("fake", "going away")
+        with farm_fixture.only("fake", "second"), patch.dict(os.environ, {"FAKE_ALIASES": "second"}), \
+                patch.object(remote, "PAUSE_LOOK", 0.2), patch.object(remote.PauseWatch, "took_back", withdrawn_too):
+            pausing = threading.Thread(target=pause_once_waiting)
+            pausing.start()
+            status, output, error = self.qk("run", "screen")
+            pausing.join()
+        self.assertEqual([answer[0] for answer in said], [0], said)
+        self.assertEqual(status, resources.BUSY, output + error)
+        self.assertNotIn("looks for another Mac", error)
+        self.assertNotIn("work ran", output + error)
 
     @without_toolkit
     def test_a_queue_wait_that_was_not_measured_is_not_said_to_be_none(self):

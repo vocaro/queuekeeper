@@ -2176,11 +2176,16 @@ def dispatch_records():
     return resources.log_path().parent / "dispatchers"
 
 
-def remember_dispatch(journal, host, decline=False, withdraw_offer=False, control_only=False):
+def remember_dispatch(journal, host, decline=False, withdraw_offer=False, control_only=False, wait=None):
     """Record this process as a remote run's dispatcher, and return the record's path, or None when it cannot be
     recorded: a run this Mac cannot then find again ends at its bound on another Mac, as any unattended run does.
     The record names who may withdraw the run's waiting request (withdraw_dispatch), and whether the run is an offer
-    that declines when it cannot start, which the dispatcher then offers elsewhere."""
+    that declines when it cannot start, which the dispatcher then offers elsewhere. wait is what every dispatch of
+    the same request shares: a later one, or the request's place in this Mac's queue, is found by it once this one has
+    settled (settle_dispatch)."""
+    # Settled records whose dispatcher is proved ended go here, not in settle_dispatch: that takes a process listing, which
+    # can be slow, and the lock held there is the one every admission on this Mac needs.
+    with contextlib.suppress(Exception): resources.sweep_waits(settled_dispatches())
     try:
         path, start = dispatch_records() / f"{journal}.json", resources.process_start(os.getpid())
         if start is None: raise OSError("this process's start time cannot be read")
@@ -2190,6 +2195,7 @@ def remember_dispatch(journal, host, decline=False, withdraw_offer=False, contro
                                        **resources.born_field(os.getpid()),
                                        "withdrawOwner": resources.withdrawal_owner(), "decline": bool(decline),
                                        **({"withdrawOffer": True} if withdraw_offer else {}),
+                                       **({"wait": wait} if wait else {}),
                                        **({"controlOnly": True} if control_only else {})}))
         partial.rename(path)
         return path
@@ -2337,6 +2343,31 @@ def withdrawal_intent(journal):
     return dispatch_records() / "withdrawals" / f"{journal}.json"
 
 
+def settled_dispatches():
+    """The records of dispatches that ended with nothing run, whose request may go on. Beside the running ones, which
+    alone crash recovery reads."""
+    return dispatch_records() / "settled"
+
+
+def settle_dispatch(record):
+    """Move the record of a dispatch that ended with nothing run among the settled ones, in one step, so that its id
+    goes on naming the request. The caller holds the coordination lock. One that cannot be kept is removed."""
+    try:
+        folder = settled_dispatches()
+        folder.mkdir(mode=0o700, exist_ok=True)
+        record.replace(folder / record.name)
+    except OSError:
+        with contextlib.suppress(OSError): record.unlink()
+
+
+def settled_dispatch(journal):
+    """The record of journal, a dispatch settled with nothing run, or None."""
+    try: record = offload_host.read_json(settled_dispatches() / f"{journal}.json", 64 << 10)
+    except (OSError, ValueError): return None
+    return record if (isinstance(record, dict) and record.get("journal") == journal
+                      and isinstance(record.get("host"), str) and isinstance(record.get("wait"), str)) else None
+
+
 def ask_withdrawal(host, journal, receipt_only, source=None, control_only=False):
     """Ask for this dispatch's withdrawal or just reconcile its durable receipt."""
     source = source or plan_program(Path(offload_host.__file__).read_text())
@@ -2425,7 +2456,91 @@ def unwithdrawable_offer(waiter):
     return False
 
 
+# Seconds `qk admissions withdraw` goes on asking about a request that is between two states, such as one whose offer was
+# just declined, and the pause between two tries.
+FOLLOW_SECONDS, FOLLOW_PAUSE = 30, 0.5
+
+
+def until_withdrawn(attempt, out=print):
+    """attempt(out, verdict)'s status, tried again for at most FOLLOW_SECONDS while its verdict says "again": the
+    request moved on, as from one offer to the next, while it was asked about. Only the last try is told."""
+    limit = time.monotonic() + FOLLOW_SECONDS
+    while True:
+        lines, verdict = [], {}
+        status = attempt(lines.append, verdict)
+        if status == 0 or not verdict.get("again") or time.monotonic() >= limit:
+            for line in lines: out(line)
+            return status
+        time.sleep(FOLLOW_PAUSE)
+
+
 def withdraw_dispatch(journal, out=print):
+    """Withdraw the request that the dispatch journal was sent for, by the id `qk remote` printed: through that dispatch
+    while it is the current one (withdraw_exact), and, once it has settled with nothing run, through whatever the same
+    request does now (withdraw_settled). Returns what `qk admissions withdraw` exits with."""
+    def attempt(out, verdict):
+        with dispatch_coordination():
+            # Settling moves the record under this lock, so a dispatch is never read as neither.
+            settled = None if (dispatch_records() / f"{journal}.json").exists() else settled_dispatch(journal)
+        if settled is not None: return withdraw_settled(settled, out, verdict)
+        status = withdraw_exact(journal, out, verdict)
+        # One not recorded here is worth following only if it settled since the look above.
+        if verdict.get("state") == "unknown": verdict["again"] = settled_dispatch(journal) is not None
+        return status
+    return until_withdrawn(attempt, out)
+
+
+def withdraw_settled(settled, out, verdict):
+    """Withdraw the request of a dispatch that ended with nothing run, by its record: its later dispatch, or its request
+    in this Mac's queue. Both are found by the identity that only this request has (wait) and the process that made
+    the offer, so an old id never reaches another request."""
+    journal, host, wait, pid = settled["journal"], settled["host"], settled["wait"], settled.get("pid")
+    owner = resources.withdrawal_owner()
+    if not owner or not resources.same_owner(settled.get("withdrawOwner"), owner):
+        out(f"Dispatch {journal} is not owned by this session. Nothing was changed.")
+        return 1
+    if dispatcher_dead(pid, settled.get("start"), settled.get("born")):
+        out(f"{journal} ended on {host} with nothing run, and the command that sent it has ended too: no request of it "
+            "waits. Nothing was changed.")
+        return 1
+    current = None
+    with resources.locked_guard(out) as opened:
+        if opened is None: return 1
+        admitted = any(entry.get("pid") == pid for entry in opened[2].values())
+        waiter = resources.queued_place(wait, pid)
+        for path in dispatch_records().glob("*.json"):
+            try: record = offload_host.read_json(path, 64 << 10)
+            except (OSError, ValueError): continue
+            if isinstance(record, dict) and record.get("wait") == wait and record.get("pid") == pid: current = path.stem
+    lines, found, name = [], {}, journal
+    if current is not None:
+        name = current
+        status = withdraw_exact(current, lines.append, found)
+    elif waiter is not None:
+        name = waiter["request"]
+        status = resources.withdraw(name, out=lines.append, verdict=found)
+    elif admitted:
+        out(f"{journal} was an earlier offer, and the command that sent it has since been admitted on this Mac. It was "
+            "left alone.")
+        return 1
+    else:
+        verdict["again"] = True
+        out(f"The offer {journal} ended on {host} with nothing run, but the command that sent it goes on. Its request is "
+            "in no queue at the moment, as while its next offer is prepared or while it waits for the screen or for disk "
+            f"space here. Nothing was changed. Repeat `qk admissions withdraw {journal}`, which goes on naming it.")
+        return 1
+    out(f"{journal} was an earlier offer of this request.")
+    for line in lines: out(line)
+    if status == 0: return 0
+    # The queue entry can have gone, or not say yet whose it is, since it was read.
+    verdict["again"] = bool(found.get("again")) or found.get("state") in ("absent", "unowned")
+    if found.get("state") != "admitted":
+        out(f"The request has not been withdrawn and may still run. Repeat `qk admissions withdraw {name}`, or the same "
+            f"with {journal}, which goes on naming it.")
+    return status
+
+
+def withdraw_exact(journal, out, verdict):
     """Withdraw the request a dispatch of this session waits with in another Mac's queue, by the id `qk remote`
     printed for it, and return what `qk admissions withdraw` exits with: 0 for a request withdrawn there before it was
     admitted, 1 for any other outcome.
@@ -2433,7 +2548,8 @@ def withdraw_dispatch(journal, out=print):
     The dispatch must belong to this session. Preserve its identity before asking, so the same session can
     recover an accepted withdrawal after the dispatcher ends. The receiving Mac decides under its admission lock, so
     a request admitted in the meantime is reported and left alone. If the reply is lost, the outcome is unknown
-    until a receipt is recovered or the dispatcher reports its result."""
+    until a receipt is recovered or the dispatcher reports its result. verdict gets "state", the receiving Mac's answer
+    or unknown for a dispatch not recorded here, and "again" when the dispatch settled and its request may go on."""
     with dispatch_coordination():
         path = dispatch_records() / f"{journal}.json"
         # Separate from the active-dispatch records that the dispatcher and crash recovery remove.
@@ -2448,7 +2564,9 @@ def withdraw_dispatch(journal, out=print):
             host = record["host"]
             if record["journal"] != journal or not isinstance(host, str) or not host: raise ValueError
         except (OSError, ValueError, KeyError, TypeError):
-            out(f"No dispatch {journal} of this Mac is known. Nothing was changed.")
+            verdict.update(state="unknown", again=True)
+            out(f"No dispatch {journal} of this Mac is known. Nothing was changed. That does not say that its request has "
+                "ended: `qk admissions now` lists the requests that still wait, with the id that withdraws each.")
             return 1
         owner = resources.withdrawal_owner()
         if not owner or not resources.same_owner(record.get("withdrawOwner"), owner):
@@ -2481,7 +2599,13 @@ def withdraw_dispatch(journal, out=print):
             f"{ending}")
         return 0
     said = answer.get("message") if isinstance(answer, dict) else None
-    if state == "admitted":
+    # An offer that is over there may have been declined, with its dispatcher about to record that and go on.
+    over = bool(record.get("decline")) and state in ("ended", "gone") and not receipt_only
+    verdict.update(state=state, again=over or settled_dispatch(journal) is not None)
+    if over:
+        out(f"The offer {journal} is over on {host}, or has not started there yet. Nothing was changed, and its request "
+            f"may go on. Repeat `qk admissions withdraw {journal}`, which goes on naming it.")
+    elif state == "admitted":
         out(f"{journal} has already been admitted on {host}. It was left alone.")
     elif state == "none" and said == offload_host.NOT_STARTED:
         # Only a run sent by a Queuekeeper from before offload_host.Start says so.
@@ -3114,7 +3238,8 @@ def toolchain_doctor(root, config, *, check_only=False):
 
 def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, decline=False, lease=None,
             serial=False, subdirectory=None, sent=None, changes=False, slot=None, slot_wait=None, explicit_run=False,
-            strict_offer=False, admission_deadline=None, provision=True, queue_gate=False, sender_place=None):
+            strict_offer=False, admission_deadline=None, provision=True, queue_gate=False, sender_place=None,
+            wait=None):
     """Run queuekeeper's work on another Mac and return its exit status, with the log and receipt kept here.
 
     work is another Mac's queuekeeper arguments: run [--serial] [--expect N] LANE [-- ARGUMENTS] or
@@ -3139,6 +3264,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     (`qk remote run`) can qualify a Mac before labeling it and says the load of that Mac over the run, as its receipt
     there keeps it (lane_report.load_said). An automatically placed lane checks its labels again there. An automatic
     offer of a raw `qk admit` command sets provision=False, so the receiving Mac runs only the requested command.
+    sender_place is the request's place in this Mac's queue, if it has one, and wait what all its dispatches share, by
+    which the id of one that ran nothing still withdraws the request (withdraw_dispatch).
 
     The receipt's preparation records what came before another Mac's queue: the seconds of
     staging the commits, the preparing connection and the pushes here, each push's record (send),
@@ -3363,10 +3490,19 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         plan["admissionOfferSeconds"] = left
     command = [*SSH, *moved(host), host, login(host_command(source, json.dumps(plan), announce=True))]
     stopping, watcher = None, None
-    record = remember_dispatch(journal, host, decline, withdraw_offer, control_only) \
+    record = remember_dispatch(journal, host, decline, withdraw_offer, control_only, wait) \
         if detached is not None or control_only else None
-    if withdraw_offer and record is not None and sender_place is not None:
-        with contextlib.suppress(OSError, ValueError): sender_place.bind_offer(journal)
+    if sender_place is not None:
+        # Nothing is sent once a withdrawal was accepted, nor while it cannot be told whether one was.
+        try: sender_place.bind_offer(journal if record is not None and withdrawable else None)
+        except BaseException as error:
+            if record is not None:
+                with contextlib.suppress(OSError): record.unlink()
+            shutil.rmtree(staging, ignore_errors=True)
+            if isinstance(error, OSError):
+                # Busy, so that a request that goes on waiting offers itself again.
+                raise Loaded(f"the dispatch to {host} could not be recorded on this Mac: {error}") from error
+            raise
     # A lane's log comes as it grows. An `qk admit` command's output comes on stdout, live, already.
     group = config.get("lanes", {}).get(lane, {}).get("parallel") or ()
     # Only a whole single lane's passing run measures its slowest step, so only one is judged against it.
@@ -3487,10 +3623,20 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     pending_withdrawal = False
     if record is not None:
         with dispatch_coordination():
-            pending_withdrawal = (withdraw_offer or control_only) and result is None and withdrawal_intent(journal).is_file()
+            asked = withdrawal_intent(journal).is_file()
+            pending_withdrawal = (withdraw_offer or control_only) and result is None and asked
+            # Taken back for a pause and withdrawn by its session at once: the session may have been told that nothing
+            # will run, so the work goes to no other Mac.
+            if asked: rested = None
             if result is not None or (not (strict_offer or pending_withdrawal)
                                       and (frames.gone or not frames.journaled)):
-                with contextlib.suppress(OSError): record.unlink()
+                idle = (bool(result.get("refused")) or rested is not None if result is not None
+                        else not framed and stopping is None)
+                if idle and wait is not None and can_withdraw: settle_dispatch(record)
+                else:
+                    with contextlib.suppress(OSError): record.unlink()
+                if idle and sender_place is not None:
+                    with contextlib.suppress(OSError, ValueError): sender_place.offer_settled()
     if pending_withdrawal:
         # The result frames may be lost even though the receiver published the binding cancellation. Query
         # only that receipt; this never asks the receiver to withdraw a newly admitted command.
@@ -3713,6 +3859,17 @@ def exclusive_offers(name, offer, park, park_after=None, clock=time.monotonic, s
     return park()
 
 
+@contextlib.contextmanager
+def farm_request(label):
+    """A request that waits only for other Macs, published on this one while the block runs, without a place here
+    (resources.Place.register_remote_wait): the place, and what each offer of the work runs inside. A withdrawal
+    accepted between two offers raises Withdrawn as the next begins."""
+    place = resources.Place()
+    place.register_remote_wait(label)
+    try: yield place, lambda: place.kept(lambda: False, every=0)
+    finally: place.leave()
+
+
 def not_run_if_busy(name, send, where="another Mac"):
     """send()'s status, or BUSY, after saying so, when a named slot's wait ran out: nothing ran, as with
     cli.admitted_here, and Busy raised would be queuekeeper's own error, exit 2."""
@@ -3858,22 +4015,34 @@ def main(root, config, args):
                                                     slot_wait=slot_wait, changes=True), products=False)
     if args.exclusive and not asked.foreground:
         # Offered while it can start at once, and only then queued there (exclusive_offers).
-        parked, by_name = send, host in farm.resting()
+        by_name = host in farm.resting()
         free = ["admit", *kind, "--if-free", "--", *command]
+        label = " ".join(command)
         def unless_paused(offer):
             # Paused between two offers, the Mac is asked no more. A leased command that ran there once and is run
             # again after a notification (carrying) stays.
             if not by_name and "ran" not in sent: not_paused(host)
             return offer()
-        send = lambda: exclusive_offers("the command", lambda: unless_paused(lambda: brought_back(root, sent, execute(
-            root, config, host, free, decline=True, lease=held, sent=sent, slot=slot, slot_wait=slot_wait,
-            changes=True), products=False)), lambda: unless_paused(parked), where=called(host))
+        def send():
+            # Its request is listed on this Mac between the offers too, so that it can be withdrawn there.
+            with farm_request(label) as (place, offering):
+                def sending(work, **options):
+                    with offering():
+                        return brought_back(root, sent, execute(
+                            root, config, host, work, lease=held, sent=sent, slot=slot, slot_wait=slot_wait,
+                            changes=True, sender_place=place, wait=place.identity, **options), products=False)
+                return exclusive_offers("the command", lambda: unless_paused(lambda: sending(free, decline=True)),
+                                        lambda: unless_paused(lambda: sending(work)), where=called(host))
     if slot is not None:
         sending = send
         send = lambda: not_run_if_busy("the command", sending, called(host))
-    with processes.forwarding_signals():
-        return plugins.DEVICES.carrying(held, root, host, work, "admit", lambda: offering_here(
-            f"{shlex.join(['qk', 'admit', *plugins.forwarded(args)])} -- COMMAND", send) if asked.foreground else send())
+    try:
+        with processes.forwarding_signals():
+            return plugins.DEVICES.carrying(held, root, host, work, "admit", lambda: offering_here(
+                f"{shlex.join(['qk', 'admit', *plugins.forwarded(args)])} -- COMMAND", send) if asked.foreground else send())
+    except resources.Withdrawn as error:
+        print(f"queuekeeper: the command not run: {error}", file=sys.stderr, flush=True)
+        return BUSY
 
 
 def foreground_lane(root, config, lane, arguments, expect, *, exclude=None, queue_gate=False):
@@ -3883,15 +4052,17 @@ def foreground_lane(root, config, lane, arguments, expect, *, exclude=None, queu
     and then `qk run --here`. It never falls back to that Mac: a Mac of the farm that is not configured or cannot
     be reached stops the lane. One paused while the lane waits there, for its screen or its heavy queue, gives the
     lane back, for another Mac that takes foreground work, where it joins the end of the line for the screen."""
+    wait = uuid.uuid4().hex
     while True:
         try:
-            return _foreground_lane(root, config, lane, arguments, expect, exclude=exclude, queue_gate=queue_gate)
+            return _foreground_lane(root, config, lane, arguments, expect, exclude=exclude, queue_gate=queue_gate,
+                                    wait=wait)
         except Paused as paused:
             print(f"queuekeeper: {lane} looks for another Mac: {paused}", file=sys.stderr, flush=True)
             if not foreground_hosts(exclude=exclude): raise
 
 
-def _foreground_lane(root, config, lane, arguments, expect, *, exclude, queue_gate):
+def _foreground_lane(root, config, lane, arguments, expect, *, exclude, queue_gate, wait=None):
     if "isolation" in config.get("lanes", {}).get(lane, {}):
         print(f"queuekeeper: {lane} requires isolation. No isolation executor is available. Nothing ran",
               file=sys.stderr, flush=True)
@@ -3922,7 +4093,7 @@ def _foreground_lane(root, config, lane, arguments, expect, *, exclude, queue_ga
     with processes.forwarding_signals():
         return offering_here(f"qk run --here {lane}",
                              lambda: execute(root, config, not_paused(host), work, lane=lane, arguments=arguments,
-                                             expect=expect, queue_gate=queue_gate))
+                                             expect=expect, queue_gate=queue_gate, wait=wait))
 
 
 def foreground_hosts(away=None, *, exclude=None):
@@ -4091,6 +4262,7 @@ def there_lane(root, config, lane, arguments, expect, why, hosts=None, *, queue_
     if not hosts: raise ValueError(f"{lane} runs only on another Mac of the farm ({why}), and {NO_MAC}")
     work = ["run", "--here", *(["--expect", str(expect)] if expect else []), lane,
             *(["--", *arguments] if arguments else [])]
+    wait = uuid.uuid4().hex
     while True:
         resting = farm.resting()
         said = "; ".join(resting[host] for host in hosts if host in resting)
@@ -4107,7 +4279,7 @@ def there_lane(root, config, lane, arguments, expect, why, hosts=None, *, queue_
         try:
             with processes.forwarding_signals():
                 return execute(root, config, not_paused(host), work, lane=lane, arguments=arguments, expect=expect,
-                               queue_gate=queue_gate)
+                               queue_gate=queue_gate, wait=wait)
         except Paused as paused:
             print(f"queuekeeper: {lane} looks for another Mac: {paused}", file=sys.stderr, flush=True)
 
@@ -4413,7 +4585,7 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
         options = {"strict_offer": True, "admission_deadline": offered.deadline} if strict else {}
         if offered.place is not None: options["sender_place"] = offered.place
         return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect, decline=True, sent=sent,
-                       queue_gate=queue_gate, **options)
+                       queue_gate=queue_gate, wait=offered.wait, **options)
     offered = Offer(lane, f"`qk run --here {lane}`", send, refused,
                     whole_host=bool(settings.get("wholeHost")), exclusive=settings.get("resource") == "exclusive",
                     screen=unlocked_screen(config.get("lanes", {}), lane), queue_gate=queue_gate, fallback=fallback,
@@ -4690,7 +4862,8 @@ def first_command(root, config, command, kind, *, labels=()):
         # What the command changed in the checkout there comes back and is applied here (brought_back).
         options = {"sender_place": offered.place} if offered.place is not None else {}
         status = execute(root, config, host, work, decline=True, provision=False,
-                         subdirectory=None if relative in (None, ".") else relative, sent=sent, changes=True, **options)
+                         subdirectory=None if relative in (None, ".") else relative, sent=sent, changes=True,
+                         wait=offered.wait, **options)
         applied = brought_back(root, sent, status)
         if status != 0 and sent.get("ran"):
             offered.lacks = lacked_there(sent)
@@ -4724,6 +4897,8 @@ class Offer:
                  queue_gate=False, hosts=None, exclude=None, fallback=True, model=False, labels=(), foreground=False,
                  width=0, environment=None, guest_gui=False):
         self.started = resources.request_started()
+        # What all its dispatches share, and its place in this Mac's queue once it has one (settle_dispatch).
+        self.wait = uuid.uuid4().hex
         self.name, self.instead, self.send, self.refused = name, instead, send, refused
         self.whole_host, self.exclusive, self.screen = whole_host, exclusive, screen
         # The guaranteed slots a lane that declares a width needs free (spare), or 0, and every slot of each other Mac
@@ -5359,7 +5534,7 @@ def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OV
     but only one offer sends the work at a time. Other lanes keep their arrival order across offers.
     """
     offered = lane_offer(root, config, lane, arguments, expect, False, queue_gate, None, hosts)
-    offered.place, offered.label = resources.Place(), label
+    offered.place, offered.label = resources.Place(offered.wait), label
     offered.place.started = offered.started
     deadline, window, said = time.monotonic() + timeout, OVERFLOW_WAIT, None
     places = None
@@ -5370,6 +5545,9 @@ def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OV
                 with offered.place.kept(lambda: False, every=0), \
                         (places.offering() if places else contextlib.nullcontext()):
                     return offered.attempt(skip_busy=places is not None)
+            except resources.Withdrawn as error:
+                print(f"queuekeeper: {lane} not run: {error}", file=sys.stderr, flush=True)
+                return BUSY
             except Paused:
                 # No Mac is left that could take it: it goes back to whoever sent it.
                 raise

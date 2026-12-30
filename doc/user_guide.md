@@ -3865,8 +3865,10 @@ between waits and offers to other Macs; the request id is the same throughout. A
 and can be withdrawn between offers. A withdrawal
 accepted before the next offer ends the request, and nothing runs. While the
 request is offered to another Mac, `qk admissions now` marks the request as offered. Use the same
-request ID to withdraw the active dispatch once it exists. If the offer is still being prepared or
-settled, repeat the command once its state changes. A merge-queue gate uses its own lifecycle.
+request ID to withdraw the active dispatch. While the next offer is still being prepared, the
+withdrawal is accepted here and that offer is never sent. `qk remote admit --exclusive`, which is offered
+repeatedly before it queues on the other Mac, has such a request here too. A merge-queue gate uses its own
+lifecycle.
 
 A run this session sent to another Mac, whether explicitly with `qk remote admit` or `qk remote run`
 or as a farm offer, is withdrawn until that Mac admits it by the dispatch id the dispatcher prints (`remote: until
@@ -3877,6 +3879,15 @@ runs, and the dispatch finishes with exit 75; if it was admitted first, the comm
 and leaves the run alone. A run that still waits for that Mac's screen, with no request in the queue yet, is
 withdrawn the same way. So is one that waits for a checkout there, or whose checkout is being prepared: a step
 already under way, such as placing a commit, is finished, nothing after it starts, and the checkout is free again.
+
+A dispatch ID goes on naming its request when that dispatch ends with nothing run and the request goes on:
+after a declined offer, or when a paused Mac hands the run back and it moves to another. The command then
+withdraws the request wherever it waits, in this Mac's queue, between two offers or in a later dispatch. If the
+request is moving from one to the next, the command follows it for up to 30 seconds. If it still cannot
+withdraw the request, it exits 1, says that the request has not been withdrawn and names the ID to repeat. A
+request in no queue, such as one waiting here for the screen or for disk space, is such a case. An ID
+printed by an older Queuekeeper's dispatcher stops working once its offer is declined: use the request ID instead.
+
 A run sent by an older Queuekeeper cannot be withdrawn before it reaches the queue, and an offer sent by one may
 not be withdrawable at all; the command then says so. It exits 1 and changes nothing when the id is unknown, belongs to another
 session, or when the other Mac cannot be reached

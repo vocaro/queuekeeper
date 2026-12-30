@@ -1197,8 +1197,10 @@ class Place:
     waits, its place holds nothing back once HEAVY_PLACE_SECONDS have passed since it last asked or last said that
     its work still waits (kept), and a place whose process has ended is dropped, as every queued request is."""
 
-    def __init__(self):
-        self.identity = uuid.uuid4().hex
+    def __init__(self, identity=None):
+        """identity is what the work's offers already call it (remote.Offer.wait), so that an offer made before the
+        work had a place here still leads to it."""
+        self.identity = identity or uuid.uuid4().hex
         self.started = request_started()
         # The request id its sender's `qk admissions withdraw` names, kept across this place's local waits (the first
         # wait's), and what a withdrawn line says of the work, both set by the Admission that waits in it.
@@ -1246,33 +1248,57 @@ class Place:
             if not offering:
                 if mine is not None and mine.pop("offer", None) is not None:
                     mine.pop("offerDispatch", None)
+                    mine.pop("offerPreparing", None)
                     record_queue(directory / QUEUE, waiters)
                 return
-            if ((self.request and withdrawal_requested(directory, self.request, self.identity))
-                    or (mine is not None and mine.get("withdrawRequested") is True)):
-                record_queue(directory / QUEUE, [waiter for waiter in waiters if waiter["identity"] != self.identity])
-                append_log({"event": "withdrawn", "identity": self.request or self.identity, "pid": os.getpid(),
-                            "outcome": "withdrawn", "waited": round(max(0.0, time.time() - self.started), 3),
-                            "holders": None, "load": None, "busy": None, **(self.profile or {"kind": "heavy", "label": ""})})
-                raise Withdrawn(f"admission request {self.request or self.identity} was withdrawn before it was "
-                                "offered to another Mac; nothing ran")
+            self._end_if_withdrawn(directory, waiters, mine)
             # A remote offer may take the gate. Its own admission time then ends the
             # wait, even if much later this sender finally leaves the local queue.
             self.gate_timeout = False
             if mine is None: return
             mine["offer"] = True
+            # Until bind_offer, this Mac alone decides a withdrawal (withdraw). An older Queuekeeper ignores the mark.
+            mine["offerPreparing"] = True
             record_queue(directory / QUEUE, waiters)
 
+    def _end_if_withdrawn(self, directory, waiters, mine):
+        """End the request, by raising Withdrawn, if a withdrawal of it was accepted. The caller holds the queue lock."""
+        if not ((self.request and withdrawal_requested(directory, self.request, self.identity))
+                or (mine is not None and mine.get("withdrawRequested") is True)): return
+        record_queue(directory / QUEUE, [waiter for waiter in waiters if waiter["identity"] != self.identity])
+        append_log({"event": "withdrawn", "identity": self.request or self.identity, "pid": os.getpid(),
+                    "outcome": "withdrawn", "waited": round(max(0.0, time.time() - self.started), 3),
+                    "holders": None, "load": None, "busy": None, **(self.profile or {"kind": "heavy", "label": ""})})
+        raise Withdrawn(f"admission request {self.request or self.identity} was withdrawn before it was "
+                        "offered to another Mac; nothing ran")
+
     def bind_offer(self, journal):
-        """Name the exact dispatch currently offered by this retained request, under its queue lock."""
+        """Commit the current offer to one dispatch under the queue lock, just before it is sent. A withdrawal accepted
+        while the offer was prepared raises Withdrawn, and the dispatch must not be sent. From here until
+        offer_settled, only the dispatch can be withdrawn: journal names it, or is None when it takes no withdrawal."""
         directory = slot_directory()
+        directory.mkdir(parents=True, exist_ok=True)
         with (directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = queued_requests(directory / QUEUE)
             mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
-            if mine is not None and mine.get("offer") is True and mine.get("request") == self.request:
-                mine["offerDispatch"] = journal
-                record_queue(directory / QUEUE, waiters)
+            self._end_if_withdrawn(directory, waiters, mine)
+            if mine is None or mine.get("offer") is not True: return
+            mine.pop("offerPreparing", None)
+            mine.pop("offerDispatch", None)
+            if journal is not None and mine.get("request") == self.request: mine["offerDispatch"] = journal
+            record_queue(directory / QUEUE, waiters)
+
+    def offer_settled(self):
+        """The bound dispatch ended with nothing run, so a withdrawal is this Mac's to decide again, until the next one
+        is bound. The caller holds the queue lock."""
+        queue = slot_directory() / QUEUE
+        waiters = queued_requests(queue)
+        mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
+        if mine is None or mine.get("offer") is not True: return
+        mine.pop("offerDispatch", None)
+        mine["offerPreparing"] = True
+        record_queue(queue, waiters)
 
     def still_waiting(self):
         """Say that the work still waits for this Mac though its process is not asking now: the place goes on holding
@@ -2460,7 +2486,7 @@ class Admission:
             self.queued = True
             # It asks now: what its caller said while it was away (Place.still_waiting) is over.
             mine.pop("asked", None)
-            mine.pop("offer", None)
+            for key in ("offer", "offerDispatch", "offerPreparing"): mine.pop(key, None)
             mine["request"] = self.request
             mine["seen"] = time.time()
             self._record(waiters)
@@ -4171,7 +4197,9 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
     session is a process ID whose session holds the request, for the Mac that received a dispatch to withdraw the
     request its run waits with (offload_host.Journal.withdraw): then request is None, and the observation must name the
     dispatch as well as belong to the session, and verdict, a dict, gets "state": withdrawn, admitted, none or refused. Its caller is the dispatcher's
-    own, which remote.withdraw_dispatch has proved owns the dispatch."""
+    own, which remote.withdraw_dispatch has proved owns the dispatch. For a request named here, "state" can also be
+    absent, for one that is not queued, or unowned, for one whose owner is not recorded; and "again" says that its offer
+    settled meanwhile, so that asking again reaches the request (remote.until_withdrawn)."""
     verdict = {} if verdict is None else verdict
     verdict["state"] = "refused"
     if session is None and not re.fullmatch(r"[0-9a-f]{32}", request):
@@ -4194,6 +4222,7 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
                 out("The run has already been admitted here. It was left alone.")
                 return 1
         elif request in owners:
+            verdict["state"] = "admitted"
             out(f"Admission request {request} has already been admitted. It was left alone.")
             return 1
         try:
@@ -4213,6 +4242,7 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
         else:
             matches = [waiter for waiter in waiters if waiter.get("request") == request]
         if len(matches) != 1:
+            verdict["state"] = "absent"
             out(f"No unique active admission request {request} on this Mac. Nothing was changed. A request whose wait "
                 "is placed on another Mac, with no place kept here, is withdrawn by the id `qk remote` printed for "
                 "its dispatch.")
@@ -4250,10 +4280,14 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
             out(f"Admission request {request} is not bound to this dispatch. Nothing was changed.")
             return 1
         if session is None and (not owner or not same_owner(stored, owner)):
+            if not stored: verdict["state"] = "unowned"
             out(f"Admission request {request} is not owned by this session or cannot be withdrawn here. "
                 "Nothing was changed.")
             return 1
-        if waiter.get("offer") is True:
+        # While an offer is prepared, nothing of it is sent: its dispatcher looks for the receipt below before it sends
+        # any (Place.bind_offer).
+        preparing = session is None and waiter.get("offer") is True and waiter.get("offerPreparing") is True
+        if waiter.get("offer") is True and not preparing:
             from . import remote
             journal = waiter.get("offerDispatch")
             if session is not None or not isinstance(journal, str) or not re.fullmatch(offload_host.DISPATCH_ID, journal):
@@ -4268,7 +4302,7 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
             # Never hold this Mac's admission lock while asking another Mac. The exact dispatch id is immutable;
             # the sender's record will refuse if the offer has already settled.
             stack.close()
-            return remote.withdraw_dispatch(journal, out=out)
+            return remote.withdraw_exact(journal, out, verdict)
         receipt = {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
                    "pid": pid, "start": start, "withdrawOwner": stored,
                    **({"born": waiter["born"]} if type(waiter.get("born")) is int else {})}
@@ -4296,12 +4330,25 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
                     "will stop at its next check and nothing will run. Only its queue record could not be updated "
                     f"({error}), so `qk admissions now` may still list it until then.")
                 return 0
-        if record is None:
+        if preparing:
+            out(f"Withdrawal requested for admission request {request}. Its next offer to another Mac has not been "
+                "sent: it will stop before that is sent or before its next wait here, and nothing will run.")
+        elif record is None:
             out(f"Withdrawal requested for admission request {request}. It is between waits here, with no offer to "
                 "another Mac in progress: it will stop before its next wait or offer, and nothing will run.")
         else:
             out(f"Withdrawal requested for admission request {request}. It will stop waiting on its next check.")
         return 0
+
+
+def queued_place(identity, pid):
+    """This Mac's queue entry of the place identity, held by process pid, or None. The caller holds the queue lock."""
+    try: waiters = json.loads((slot_directory() / QUEUE).read_text())["waiters"]
+    except FileNotFoundError: return None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("the admission queue is unreadable; nothing was changed") from None
+    return next((waiter for waiter in waiters if isinstance(waiter, dict) and waiter.get("identity") == identity
+                 and waiter.get("pid") == pid and isinstance(waiter.get("request"), str)), None)
 
 
 def session_of(pid):
@@ -4314,7 +4361,7 @@ def withdraw_main(argv=None):
     parser = argparse.ArgumentParser(prog="qk admissions withdraw", description="Withdraw a still-waiting "
                                      "admission request owned by this session: on this Mac by its request id, or, by "
                                      "the dispatch id `qk remote` printed, one that this session sent to another Mac "
-                                     "and that still waits in its queue there. A request already admitted is "
+                                     "and that still waits, there or for its next offer. A request already admitted is "
                                      "reported and left alone.")
     parser.add_argument("request", metavar="REQUEST", nargs="?", help="the request id shown by qk admissions now "
                         "--here, or the dispatch id `qk remote` printed")
@@ -4333,10 +4380,10 @@ def withdraw_main(argv=None):
             print(json.dumps({"withdraw": verdict["state"], "message": " ".join(lines)}))
             return status
         if not args.request: parser.error("give a request or dispatch id")
+        from queuekeeper import remote
         if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{8}", args.request):
-            from queuekeeper import remote
             return remote.withdraw_dispatch(args.request)
-        return withdraw(args.request)
+        return remote.until_withdrawn(lambda out, verdict: withdraw(args.request, out=out, verdict=verdict))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         return 2
