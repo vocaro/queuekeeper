@@ -578,9 +578,16 @@ class Panels(Fixture):
         detail = farm.present({"hosts": [], "deviceRecord": None, "admission": {"id": "qk2-beta", "state": "waiting", "host": "studio",
                                "waitedSeconds": 75, "wholeHost": True, "admissionKind": "wholeHost", "slots": [1, 2], "stale": True, "reason": "every slot is busy"}})["admission"]
         self.assertEqual([(one["label"], one["text"]) for one in detail["facts"]],
-                         [("Host", "studio"), ("Status", "Waiting"), ("Elapsed", "1m 15s"), ("Admission", "Whole host"), ("Slots", "1, 2")])
+                         [("Host", "studio"), ("Status", "Waiting"), ("Elapsed", "1m 15s"), ("Admission", "Whole host"), ("Why the whole Mac", "Unknown"),
+                          ("Slots", "1, 2")])
         self.assertEqual((detail["title"], detail["waitingWhy"]["text"], detail["waitingWhy"]["stale"]),
                          ("Unnamed work", "every slot is busy", "This observation is stale."))
+        # Why it takes the whole Mac and that it takes the foreground are two facts (vocaro/queuekeeper#735).
+        both = farm.present({"hosts": [], "deviceRecord": None, "admission": {"id": "x", "state": "running", "exclusive": True,
+                             "admissionKind": "exclusive", "slotReason": "asked for with `--exclusive`", "foreground": True}})["admission"]
+        self.assertEqual([(one["label"], one["text"]) for one in both["facts"]],
+                         [("Status", "Running"), ("Admission", "Exclusive"),
+                          ("Why the whole Mac", "Asked for with `--exclusive`"), ("Foreground", "Taken")])
         gone = farm.present({"hosts": [], "deviceRecord": None, "admission": {"id": "x", "state": "missing"}})["admission"]
         self.assertIn("no longer in the latest farm reading", gone["missing"])
 

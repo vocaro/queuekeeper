@@ -20,7 +20,7 @@ import re
 import stat
 import time
 
-from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, queue_order, readings, resources, \
+from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, queue_order, readings, resources, slot_sources, \
     round_feed, trends as figures
 
 SCHEMA = 1
@@ -47,7 +47,8 @@ def devices():
 def macs(read=None, read_conditions=None, *, previous=None, now=None):
     """The farm's Macs: each one's admission reading (resources.admissions_now: name, role, state, reasons, limits,
     slots, holders, waiters), with what the core judges of it. Each holder and waiter carries its admissionKind,
-    ordinary, wholeHost or exclusive (resources.admission_kind), and its slug, a short ref-safe name for it
+    ordinary, wholeHost or exclusive (resources.admission_kind), its slotReason, why it takes the whole Mac, None when
+    not known or it does not (slot_sources.words), and its slug, a short ref-safe name for it
     (merge_queue.admission_slug), and each waiter the brief of why it waits
     (resources.waiting_brief). condition is what admission judges it by
     (host_health.condition: CPU busy share and limit, load, memory, screen, health, shortage, hardware), or None when
@@ -87,10 +88,12 @@ def macs(read=None, read_conditions=None, *, previous=None, now=None):
             if found.get("paused"): continue
         found = {key: value for key, value in found.items() if key != "environmentInventory"}
         condition = (conditions or {}).get(found.get("role"))
-        holders = [{**one, "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one)}
+        holders = [{**one, "admissionKind": resources.admission_kind(one), "slotReason": slot_sources.words(one),
+                    "slug": merge_queue.admission_slug(one)}
                    for one in found.get("holders") or []]
         waiters = [{**{key: value for key, value in one.items() if key not in ("environment", "environmentJob")},
-                    **environment_views.waiter_fields(one), "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one),
+                    **environment_views.waiter_fields(one), "admissionKind": resources.admission_kind(one),
+                    "slotReason": slot_sources.words(one), "slug": merge_queue.admission_slug(one),
                     "brief": resources.waiting_brief(one["reason"]) if one.get("reason") else None}
                    for one in found.get("waiters") or []]
         hosts.append({**found, **({"holders": holders} if "holders" in found else {}),

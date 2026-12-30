@@ -21,11 +21,11 @@ import traceback
 
 from . import command_list, lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, load_peak, merge_queue, offload_host, \
     plugin_approval, direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
-from .config import asked_labels, lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
+from .config import asked_labels, lane_width as config_lane_width, slot_source as config_slot_source, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, needed_toolchains, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import interpreters, isolated_execution, isolation, packaged, parameters, views, visibility, toolchains, worktree_links
+from . import interpreters, isolated_execution, isolation, packaged, parameters, slot_sources, views, visibility, toolchains, worktree_links
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -878,7 +878,8 @@ def footprint_recorded(root, config, name, lane, footprint, receipt):
 
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
                   screen=False, placement=None, space=None, floor=None, *, beside=None, foreground=None, wait_lane=None,
-                  limit=None, on_timeout=None, timing_lane=None, width=1, queue_gate=False):
+                  limit=None, on_timeout=None, timing_lane=None, width=1, queue_gate=False, slot_source=None,
+                  takes_foreground=False):
     """This Mac's heavy-work admission of the work label names, entered in stack, or the work's status
     instead: its status on another Mac when another Mac took it after all, MISCONFIGURED, or
     BUSY when no admission came, after saying so. Work another Mac did not take (offered), declined
@@ -893,7 +894,8 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
     (space_wait). Its admission
     line says placement (admission_placement). limit is the seconds the work may run when its caller states a limit of
     its own, which its entry records for the work that waits behind it (resources.Admission). timing_lane is the
-    identity of the lane whose own work can be compared with earlier passes on this Mac."""
+    identity of the lane whose own work can be compared with earlier passes on this Mac. slot_source, what asked for
+    the whole Mac, and takes_foreground, whether the work asked for its foreground, are only recorded (slot_sources)."""
     refused, said = [], []
     place = resources.Place()
     place.screen = screen
@@ -933,6 +935,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                 context = resources.Admission(label, exclusive=exclusive, timeout=left,
                                               model=model, whole_host=whole_host, place=place, placement=placement,
                                               supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane, width=width,
+                                              slot_source=slot_source, foreground=takes_foreground,
                                               eligibility=eligible if screen or foreground_ready is not None else None,
                                               waiting_assertion=(plugins.FOREGROUND.waiting_display_awake
                                                                  if screen and queue_gate
@@ -1564,7 +1567,9 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
                                   args.exclusive, args.model, placement=admission_placement(offered, reason),
                                   foreground=take_foreground if second else None,
                                   limit=args.time_limit if args.time_limit != processes.DEFAULT_LIMIT else None,
-                                  on_timeout=timed_out if json_result is not None else None)
+                                  on_timeout=timed_out if json_result is not None else None,
+                                  slot_source=slot_sources.EXCLUSIVE_OPTION if args.exclusive else None,
+                                  takes_foreground=bool(work.foreground))
         if isinstance(admission, int): return plugins.DEVICES.not_admitted("the command", waiting, admission)
         closed = plugins.DEVICES.window_closed("the command", waiting)
         if closed is not None: return closed
@@ -3201,7 +3206,9 @@ def perform(argv, report, *, start_project=None):
                                                       # records for whoever waits behind it (#255). The 2-hour default
                                                       # is no stated limit.
                                                       limit=limit if "timeout" in lane else None, timing_lane=timing_lane,
-                                                      width=config_lane_width(lane) or 1, queue_gate=queue_gate)
+                                                      width=config_lane_width(lane) or 1, queue_gate=queue_gate,
+                                                      slot_source=config_slot_source(lane),
+                                                      takes_foreground=bool(lane.get("foreground")))
                             if isinstance(admission, int): return plugins.DEVICES.not_admitted(args.lane, waiting, admission)
                             if second: plugins.FOREGROUND.foreground_admitted(lane.get("timeout"))
                             if offer_id:

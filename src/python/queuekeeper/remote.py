@@ -75,7 +75,7 @@ import zlib
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
 from . import count_history, toolchains, toolchain_plan, toolchain_safety, worktree_links
-from . import placement
+from . import placement, slot_sources
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, load as load_config, needed_labels, needed_toolchains, queuekeeper_at, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
 from .resources import BUSY, FREE_WAIT
@@ -5143,9 +5143,12 @@ class Places:
     lane's admission there keeps only the slots of its width, and a whole-host place would keep them all
     (vocaro/queuekeeper#690)."""
 
-    def __init__(self, name, identity, label, started, hosts, every=None, screen=False, checkout_pool=None, whole=None):
+    def __init__(self, name, identity, label, started, hosts, every=None, screen=False, checkout_pool=None, whole=None,
+                 source=None):
         self.name, self.identity, self.started, self.hosts = name, identity, started, tuple(hosts)
         self.whole = whole
+        # Why the lane takes the whole Mac, as its place's record there says it (slot_sources).
+        self.source = source or {}
         self.screen = bool(screen)
         self.checkout_pool = checkout_pool
         self.label = f"{label} (waiting, sent by {offload_host.mac_name()})"
@@ -5204,7 +5207,8 @@ class Places:
                 pass
         if holder is not None: self._close(holder)
         request = {"identity": self.identity, "label": self.label, "from": offload_host.mac_name(),
-                   "age": max(0.0, time.time() - self.started), **({"unlockedScreen": True} if self.screen else {})}
+                   "age": max(0.0, time.time() - self.started), **({"unlockedScreen": True} if self.screen else {}),
+                   **self.source}
         if self.checkout_pool is not None: request["checkoutPool"] = self.checkout_pool
         # The holder's own file, sent by itself: it needs nothing of offload_host.py, which every dispatch carries.
         command = [*SSH, *moved(host), host, login(host_command(Path(place_holder.__file__).read_text(), json.dumps(request)))]
@@ -5343,7 +5347,9 @@ def places_for(offered, once, hosts=None):
         try: pool = {"project": checkout_name(root), "count": CHECKOUTS}
         except (OSError, RuntimeError): return None
     return Places(offered.name, place.identity, label, place.started, hosts, screen=offered.screen,
-                  checkout_pool=pool, whole=whole)
+                  checkout_pool=pool, whole=whole,
+                  source={"slotSource": slot_sources.WHOLE_HOST_LANE if offered.whole_host else slot_sources.LANE_WIDTH,
+                          **({} if offered.whole_host else {"askedWidth": offered.width}), "foreground": False})
 
 
 def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OVERFLOW_TIMEOUT, *, queue_gate=False):

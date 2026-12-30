@@ -1561,6 +1561,10 @@ class RoutingTests(unittest.TestCase):
                 status, error = self.qk("run", "--here", "voiceover-mac")
         self.assertEqual(status, 0, error)
         self.assertEqual(passed, ["gate"])
+        # The lane's admission records the foreground, which took it no whole Mac (vocaro/queuekeeper#735).
+        lane, = [entry for entry in resources.read_log()[0]
+                 if entry["event"] == "admitted" and entry["label"].endswith("voiceover-mac")]
+        self.assertEqual((lane["foreground"], "slotSource" in lane, len(lane["slots"])), (True, False, 1))
         self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
         self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
 

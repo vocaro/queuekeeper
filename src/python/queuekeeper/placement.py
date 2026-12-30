@@ -23,6 +23,7 @@ from .offload_host import (KINDS, STRICT_MODE, environment_doctor_detail, enviro
                            screen_line)
 from .resources import BUSY, judged, limit_source
 from .resources import limit_words as admission_limit_words
+from .slot_sources import LANE_WIDTH, beside, words
 
 # The status of work that no Mac takes by its own settings, as remote.MISCONFIGURED gives it.
 MISCONFIGURED = 78
@@ -163,8 +164,9 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
         if width == 1: width = 0
         # A guest needs neither permission to use the physical desktop nor its screen state.
         screen = foreground = False
-    slots_there = reading.get("slotsMax")
+    slots_there, reaches = reading.get("slotsMax"), ""
     if width and not (whole_host or exclusive) and type(slots_there) is int and width >= slots_there:
+        reaches = "; " + words({"slotSource": LANE_WIDTH, "askedWidth": width}) if environment is None else ""
         whole_host, width = True, 0
     declined = unfit(reading, mac, whole_host, exclusive, model, labels, foreground)
     if declined is not None: return declined
@@ -176,14 +178,19 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     # Each limit quoted with whose it is and where that Mac sets it; an older toolkit's reading says not where.
     said = lambda key, value: limit_words(reading, key, value, mac)
     running, holding = reading.get("wholeHost") or [], reading.get("exclusive") or []
+    # Why the work named takes the whole Mac, which an older toolkit's reading does not say (vocaro/queuekeeper#735).
+    sources = reading.get("sources") if isinstance(reading.get("sources"), dict) else {}
+    def because(key):
+        found = sources.get(key)
+        return beside(found[0] if isinstance(found, list) and found else found)
     if running:
-        return f"{mac} is running a whole-host lane: {running[0]}"
+        return f"{mac} is running a whole-host lane: {running[0]}{because('wholeHost')}"
     if holding:
-        return f"exclusive work holds {mac}: {holding[0]}"
+        return f"exclusive work holds {mac}: {holding[0]}{because('exclusive')}"
     # An older toolkit's reading has no queuedExclusive, and holds nothing back by it.
     queued = reading.get("queuedExclusive")
     if isinstance(queued, str) and queued:
-        return f"exclusive work is queued ahead on {mac}: {queued}"
+        return f"exclusive work is queued ahead on {mac}: {queued}{because('queuedExclusive')}"
     if exclusive and busy:
         return (f"exclusive work needs every slot of {mac} up to {said('slotsMax', maximum)} free, and {len(busy)} "
                 f"{'is' if len(busy) == 1 else 'are'} busy")
@@ -195,7 +202,7 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
         # the lane can start may still backfill one there (#533), which only that Mac's admission can judge, from the
         # work's history there: placement counts no room for it. An older toolkit's reading has no keptAll.
         if reading.get("keptAll") is True:
-            held = f"every slot of {mac} is kept for a whole-host lane queued ahead: {kept}"
+            held = f"every slot of {mac} is kept for a whole-host lane queued ahead: {kept}{because('kept')}"
             return f"{held}, which the lane would wait behind" if exclusive or whole_host or width else held
         held = f"the guaranteed slots of {mac} are kept for a whole-host lane queued ahead: {kept}"
         if exclusive or whole_host or width:
@@ -205,12 +212,12 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     taken = [slot for slot in busy if slot < slots]
     if whole_host and taken:
         return (f"a whole-host lane needs every guaranteed slot of {mac} (HEAVY_SLOTS={slots}) free, and {len(taken)} "
-                f"{'is' if len(taken) == 1 else 'are'} busy")
+                f"{'is' if len(taken) == 1 else 'are'} busy{reaches}")
     # A whole-host lane runs alone: it waits for the slots beyond the guaranteed ones too (vocaro/queuekeeper#536).
     if whole_host and len(busy) > len(taken):
         beyond = len(busy) - len(taken)
         return (f"a whole-host lane runs alone and needs every slot of {mac} up to {said('slotsMax', maximum)} free, "
-                f"and {beyond} beyond the guaranteed ones {'is' if beyond == 1 else 'are'} busy")
+                f"and {beyond} beyond the guaranteed ones {'is' if beyond == 1 else 'are'} busy{reaches}")
     if width and slots - len(taken) < min(width, slots):
         return (f"a lane {width} slots wide needs {min(width, slots)} of the guaranteed slots of {mac} "
                 f"(HEAVY_SLOTS={slots}) free, and {len(taken)} {'is' if len(taken) == 1 else 'are'} busy")

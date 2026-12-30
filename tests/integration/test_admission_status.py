@@ -1394,7 +1394,7 @@ class WaiterTests(Namespace):
         self.assertIsNotNone(waiter["waitedSeconds"])
         lines = resources.now_lines({"hosts": [{**reading, "name": "this Mac"}]})
         line, = [line for line in lines if "Exclusive benchmark:" in line]
-        self.assertIn("exclusive with the model, priority place 1", line)
+        self.assertIn("exclusive (source unknown) with the model, priority place 1", line)
         self.assertIn(waiter["reason"], line)
         self.assertIn("exclusive work needs every slot", line)
 

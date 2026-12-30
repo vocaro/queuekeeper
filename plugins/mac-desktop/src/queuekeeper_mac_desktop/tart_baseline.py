@@ -18,7 +18,7 @@ import time
 import uuid
 import sys
 
-from queuekeeper import farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
+from queuekeeper import farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources, slot_sources
 from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot, tart_probe
 
 
@@ -806,7 +806,8 @@ class Baselines:
         VM running, so it gives the Mac back at once. Raised inside the admission, its error would keep the Mac for
         inspection (vocaro/queuekeeper#649), as it still does while the journal charges this process."""
         failed = None
-        with resources.Admission("Tart baseline " + profile, exclusive=True) as admission, self.tool.locked():
+        with resources.Admission("Tart baseline " + profile, exclusive=True,
+                                 slot_source=slot_sources.VM_SETUP) as admission, self.tool.locked():
             try: yield admission
             except Exception as error:
                 if resources.ending(type(error)) != "uncertain" or self.charged(): raise

@@ -12,7 +12,7 @@ from collections import Counter, namedtuple
 from datetime import timedelta
 import re
 
-from . import backfill
+from . import backfill, slot_sources
 
 
 # spare(reading, mac, whole_host=False) and settings_reading(reading) are remote's, kinds is offload_host.KINDS,
@@ -62,6 +62,21 @@ def wait_scope(entry):
     if type(entry.get("width")) is int and entry["width"] > 1: return "wide"
     if entry["event"] == "admitted" or entry.get("wholeHost") is False: return "one-slot"
     return "scope unrecorded"
+
+
+# What a summary calls each source of a request for the whole Mac (slot_sources).
+SOURCE_WORDS = {slot_sources.EXCLUSIVE_OPTION: "`--exclusive`", slot_sources.EXCLUSIVE_LANE: "exclusive lane",
+                slot_sources.WHOLE_HOST_OPTION: "`--whole-host`", slot_sources.WHOLE_HOST_LANE: "whole-host lane",
+                slot_sources.LANE_WIDTH: "lane width at the slot limit",
+                slot_sources.ENVIRONMENT_WIDTH: "VM width at the slot limit", slot_sources.VM_SETUP: "VM setup"}
+
+
+def slot_source(entry):
+    """What the summary calls the source of a request for the whole Mac, unrecorded when its line names none this
+    version knows, or None for a request that takes less."""
+    if wait_scope(entry) not in ("exclusive", "whole-host"): return None
+    source = entry.get("slotSource")
+    return SOURCE_WORDS.get(source, "unrecorded") if isinstance(source, str) else "unrecorded"
 
 
 # A wait that places a request on other Macs is logged in slices: the request waits here for up to about 30 seconds,
@@ -134,7 +149,8 @@ def summarize(entries, since=None, until=None, *, percentile, wait_breakdown=Fal
 
     A request that waited counts behind each kind that refused it, and its wait is divided among those
     kinds in proportion to their refusals (#49). Where the log also has requests that say what they saw,
-    those an older toolkit logged count as unrecorded. With wait_breakdown, group by slot scope rather than by
+    those an older toolkit logged count as unrecorded, and so do the sources of requests for the whole Mac (slot_source).
+    Requests for the Mac's foreground are counted apart from both. With wait_breakdown, group by slot scope rather than by
     kind or label, except for each whole-host label within its scope, join a wait's slices (join_slices), and show
     admitted wait percentiles and the coverage of the more specific blocker counts. percentile(values, share) is
     the nearest-rank one those waits are read by; peers are other Macs' lines that end this Mac's gates.
@@ -196,7 +212,10 @@ def summarize(entries, since=None, until=None, *, percentile, wait_breakdown=Fal
                                             "behind": Counter(), "blockerCoverage": Counter(),
                                             "queued": Counter(), "loads": [], "peaks": [], "busies": [],
                                             "busyPeaks": [], "backfills": 0, "backfillRefused": Counter(),
-                                            "backfillWaited": Counter(), "overruns": [], "unmeasured": 0})
+                                            "backfillWaited": Counter(), "overruns": [], "unmeasured": 0,
+                                            "sources": Counter(), "foreground": 0})
+            if source := slot_source(first): group["sources"][source] += 1
+            if first.get("foreground") is True: group["foreground"] += 1
             group["waited"].append(first["waited"])
             saw(group, first)
             if first["event"] == "withdrawn":
@@ -224,6 +243,8 @@ def summarize(entries, since=None, until=None, *, percentile, wait_breakdown=Fal
         withdrawn, waited, held = sum(group["withdrawn"].values()), group["waited"], group["held"]
         text = f"{group['admitted']} admitted"
         if withdrawn: text += f", {withdrawn} withdrawn ({counts(group['withdrawn'])})"
+        if set(group["sources"]) - {"unrecorded"}: text += f"; whole Mac asked for by {counts(group['sources'])}"
+        if group["foreground"]: text += f"; {group['foreground']} asked for the foreground"
         text += f"; waited mean {duration(sum(waited) / len(waited))}, max {duration(max(waited))}"
         behind, loads, peaks = group["behind"], group["loads"], group["peaks"]
         if group["recorded"] and behind:

@@ -80,6 +80,28 @@ class RemoteAdmitTests(RemoteCase):
                          {"schemaVersion": 1, "operation": "admit", "exitStatus": resources.BUSY})
         self.assertIn("child stdout", done.stderr)
 
+    def test_each_way_to_ask_for_the_whole_mac_is_recorded_as_itself(self):
+        """vocaro/queuekeeper#735"""
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        command = [sys.executable, "-c", "print('ran')"]
+        project["lanes"].update({"timed": {"command": command, "resource": "exclusive"},
+                                 "suites": {"command": command, "wholeHost": True},
+                                 "wide": {"command": command, "width": 64}, "plain": {"command": command}})
+        settings.write_text(json.dumps(project))
+        for work, source, width in ((("admit", "--here", "--exclusive", "--", "true"), "exclusiveOption", None),
+                                    (("admit", "--here", "--", "true"), None, None),
+                                    (("run", "--here", "timed"), "exclusiveLane", None),
+                                    (("run", "--here", "suites"), "wholeHostLane", None),
+                                    (("run", "--here", "wide"), "laneWidth", 64),
+                                    (("run", "--here", "plain"), None, None)):
+            with self.subTest(work=work), patch.dict(os.environ, {"HEAVY_QUIET_SECONDS": "0"}):
+                status, output, error = self.qk(*work)
+                self.assertEqual(status, 0, output + error)
+                entry = [entry for entry in resources.read_log()[0] if entry["event"] == "admitted"][-1]
+                self.assertEqual((entry.get("slotSource"), entry.get("askedWidth"), entry["foreground"]),
+                                 (source, width, False))
+
     def test_remote_admit_timeout_bounds_its_admission_wait_there(self):
         # Provisioning has its own admission, before the command asks for a slot.
         settings = self.project / "queuekeeper.json"

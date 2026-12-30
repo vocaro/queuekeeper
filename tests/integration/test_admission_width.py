@@ -242,6 +242,8 @@ class WidthPlaceTests(unittest.TestCase):
             self.assertIsNotNone(places, "a lane that is a whole-host lane on mini by its width took no place")
             self.assertEqual((places.identity, places.started), (offered.place.identity, offered.place.started))
             self.assertEqual(self.turn(places), ["mini"])
+            # Its record there says that its width asks for the whole Mac (vocaro/queuekeeper#735).
+            self.assertEqual(places.source, {"slotSource": "laneWidth", "askedWidth": 8, "foreground": False})
             # The project's checkouts there go with the place, as with a "wholeHost" lane's (#635).
             self.assertEqual(places.checkout_pool["count"], remote.CHECKOUTS)
 
