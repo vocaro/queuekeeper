@@ -9,6 +9,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - `qk doctor`'s fixed-wait warning and `testLanes`, the citation check of `qk docs check`, and the placement of a `qk unittest` run by hand now read new files that are not in Git yet, except ignored ones. Before, they passed over them without saying so (vocaro/queuekeeper#737).
 - `qk unittest NAME` no longer fails because a module that no NAME is in cannot be imported. It prints a note instead, so the result no longer depends on which Mac has the packages of tests you did not ask for. A NAME in a module that cannot be imported now exits 1 with the import's error, where it exited 5. `--require-imports` fails a run by name for any module that cannot be imported, as before; the merge queue passes it to gates that `testMap` narrows (vocaro/queuekeeper#730).
 - `qk agents setup` now tells agents to take emulators from the project's pool when `queuekeeper.json` sets `emulatorPool`, as it already did for simulators. Run it again in such a project to add the rule (vocaro/queuekeeper#733).
+- `qk agents setup --guard` now writes the session-start hook and the command guard for Codex too, in `.codex/hooks.json`. To act on it: run it again, land the file, then trust the project in Codex and review each hook with `/hooks`. Codex skips the hooks until you do. The refusal follows Codex 0.177.3's source and has not been watched in a live session (vocaro/queuekeeper#734).
 
 ## 3.0.0 - 2026-12-29
 

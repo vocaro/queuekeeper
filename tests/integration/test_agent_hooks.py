@@ -520,6 +520,27 @@ class Guard(Repository):
         with patch.dict(os.environ, {agent_hooks.GUARD_SWITCH: "off"}):
             self.assertIsNone(self.decision("git push origin main"))
 
+    def test_what_codex_sends_is_read_and_refused_as_codex_honors(self):
+        # vocaro/queuekeeper#734: the fields of codex-rs/hooks/schema/generated at 0.177.3, whose output schemas allow no
+        # field but their own, and which blocks a command only for "deny" with a reason that is not empty.
+        common = {"session_id": "0199", "transcript_path": None, "cwd": str(self.linked), "model": "gpt",
+                  "permission_mode": "default"}
+        call = {**common, "hook_event_name": "PreToolUse", "turn_id": "1", "tool_use_id": "call-1", "tool_name": "Bash",
+                "tool_target_is_remote": False, "review_only": False}
+        found = self.hook("pre-tool-use", {**call, "tool_input": {"command": "git push origin main"}})
+        self.assertEqual(set(found), {"hookSpecificOutput"})
+        self.assertEqual(set(found["hookSpecificOutput"]), {"hookEventName", "permissionDecision", "permissionDecisionReason"})
+        self.assertEqual(found["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+        self.assertEqual(found["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("qk land --wait", found["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIsNone(self.hook("pre-tool-use", {**call, "tool_input": {"command": "git status"}}))
+        self.assertIsNone(self.hook("pre-tool-use", {**call, "tool_name": "apply_patch",
+                                                     "tool_input": {"command": "*** Begin Patch"}}))
+        (self.linked / "AGENTS.md").write_text(agent_setup.block("Never push to main.\n"))
+        found = self.hook("session-start", {**common, "hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(set(found), {"hookSpecificOutput"})
+        self.assertEqual(set(found["hookSpecificOutput"]), {"hookEventName", "additionalContext"})
+
     def test_an_unknown_hook_is_a_usage_error(self):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["hook", "stop"]), 2)

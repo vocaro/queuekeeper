@@ -1,4 +1,4 @@
-"""`qk agents`: the rule in a project's agent instructions and Claude Code's hooks, written, rewritten and undone without
+"""`qk agents`: the rule in a project's agent instructions and the hooks of Claude Code and Codex, written, rewritten and undone without
 touching anyone else's."""
 import contextlib
 import io
@@ -30,6 +30,7 @@ class Agents(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.root)], check=True)
         (self.root / "nested").mkdir()
         self.settings = self.root / ".claude" / "settings.json"
+        self.codex = self.root / ".codex" / "hooks.json"
 
     def qk(self, *words):
         output = io.StringIO()
@@ -216,6 +217,78 @@ class Agents(unittest.TestCase):
         status, said = self.qk("setup")
         self.assertEqual(status, 2)
         self.assertEqual(self.settings.read_text(), "{not json")
+
+    def test_the_guard_adds_codexs_hooks_beside_the_projects_own_and_remove_takes_only_ours(self):
+        # vocaro/queuekeeper#734
+        theirs = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "make hello"}]}],
+                            "PreToolUse": [{"matcher": "^Bash$", "hooks": [{"type": "command", "command": "make guard"}]}]}}
+        self.codex.parent.mkdir()
+        self.codex.write_text(json.dumps(theirs))
+        for run in ("first", "again"):
+            with self.subTest(run=run):
+                status, said = self.qk("setup", "--guard")
+                self.assertEqual(status, 0, said)
+                self.assertIn("reviewed each hook with /hooks", said)
+                hooks = json.loads(self.codex.read_text())["hooks"]
+                # The project's entries stay first: Codex records its trust in a hook by its position.
+                self.assertEqual(hooks["SessionStart"], [*theirs["hooks"]["SessionStart"], {"hooks": [
+                    {"type": "command", "command": "qk hook session-start", "timeout": 15}]}])
+                self.assertEqual(hooks["PreToolUse"], [*theirs["hooks"]["PreToolUse"], {"matcher": "Bash", "hooks": [
+                    {"type": "command", "command": "qk hook pre-tool-use", "timeout": 15}]}])
+        self.assertIn("was there already", said)
+        status, said = self.qk("check")
+        self.assertEqual(status, 0, said)
+        self.assertIn(f"{self.codex}: PreToolUse hook `qk hook pre-tool-use`", said)
+        self.assertIn("does not see whether that was done", said)
+        self.assertEqual(self.qk("remove")[0], 0)
+        self.assertEqual(json.loads(self.codex.read_text()), theirs)
+
+    def test_codexs_file_is_written_only_with_the_guard_and_goes_when_left_empty(self):
+        status, said = self.qk("setup")
+        self.assertEqual(status, 0, said)
+        self.assertFalse(self.codex.exists())
+        self.assertNotIn("Codex", said)
+        status, said = self.qk("check")
+        self.assertEqual(status, 0, said)
+        self.assertIn(f"{self.codex}: PreToolUse hook absent", said)
+        self.assertEqual(self.qk("setup", "--guard")[0], 0)
+        self.assertTrue(self.codex.exists())
+        self.assertEqual(self.qk("remove")[0], 0)
+        self.assertFalse(self.codex.exists())
+
+    def test_a_codex_hook_reaches_the_projects_launcher_from_any_folder(self):
+        # Codex sets no $CLAUDE_PROJECT_DIR, and runs a hook in the session's folder.
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/qk").write_text("import sys; print(sys.argv[1:])")
+        self.assertEqual(self.qk("setup")[0], 0)
+        # A hook copied from Claude Code's settings names a variable that is empty there.
+        self.codex.parent.mkdir()
+        self.codex.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR"/scripts/qk hook pre-tool-use'}]}]}}))
+        status, said = self.qk("check")
+        self.assertEqual(status, 1)
+        self.assertIn("anchors it on the checkout Git names", said)
+        status, said = self.qk("setup", "--guard", "--launcher", "python3 scripts/qk")
+        self.assertEqual(status, 0, said)
+        without = {name: value for name, value in os.environ.items() if name != "CLAUDE_PROJECT_DIR"}
+        for event, name in (("SessionStart", "session-start"), ("PreToolUse", "pre-tool-use")):
+            [group] = json.loads(self.codex.read_text())["hooks"][event]
+            command = group["hooks"][0]["command"]
+            self.assertEqual(command, f'python3 "$(git rev-parse --show-toplevel)"/scripts/qk hook {name}')
+            ran = subprocess.run(["/bin/sh", "-c", command], cwd=self.root / "nested", env=without, text=True,
+                                 capture_output=True)
+            self.assertEqual(ran.stdout.strip(), str(["hook", name]), ran.stderr)
+        self.assertEqual(self.qk("check")[0], 0)
+
+    def test_codex_hooks_that_are_not_json_are_left_as_they_are(self):
+        self.codex.parent.mkdir()
+        self.codex.write_text("{not json")
+        status, said = self.qk("setup", "--guard")
+        self.assertEqual(status, 2)
+        self.assertIn(f"{self.codex}: left as it is", said)
+        self.assertEqual(self.codex.read_text(), "{not json")
+        self.assertTrue(self.settings.exists())
+        self.assertEqual(self.qk("check")[0], 1)
 
     def integrate(self, mode):
         (self.root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "x", "integration": mode}))

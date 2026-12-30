@@ -75,7 +75,7 @@ tool's source and documentation showed in November 2026. None was installed or r
 | [sluice](https://github.com/boomdrivedev/sluice) | Merge queue for agents in worktrees, for macOS and Linux. Tests each submission on top of those queued ahead, several at once or in batches, and blames one culprit. A Git hook and a Claude Code hook stop sessions from moving protected branches. Optional Seatbelt sandbox, reuse of earlier results, and hosts that share one queue through the Git remote. MIT. |
 
 They are simpler to set up than Queuekeeper. Like several of them, Queuekeeper installs
-[Claude Code hooks](user_guide.md#claude-codes-hooks): `qk agents setup --guard` adds one that tells a
+hooks for [Claude Code](user_guide.md#claude-codes-hooks) and [Codex](user_guide.md#codexs-hooks): `qk agents setup --guard` adds one that tells a
 starting session what became of its entries and one that refuses pushes to `main`. Like merge-queue
 and mergetrain, it offers an [MCP server](../plugins/mcp/src/queuekeeper_mcp/README.md). Most of the
 others run on one machine and gate one change at a time. mergetrain bisects, and sluice tests several
