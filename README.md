@@ -6,8 +6,6 @@ Queuekeeper is a local merge queue and build coordinator for one developer worki
 agents. Like traditional merge queues, it shortens development time by batching changes and running
 them through the expensive test suites once, pushing to `main` only what passed. Unlike other merge queues, however, it understands how to manage local tools and devices efficiently, making it ideal for mobile app and video game developers.
 
-https://github.com/user-attachments/assets/82de4721-3cc8-42db-9d78-40847ad809f2
-
 ## Why another merge queue?
 
 When several agents work in parallel, their builds and tests can still compete for the same Mac,
@@ -173,7 +171,7 @@ Both conversation panes show your chat’s isolated work without a web server.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-queue-light.png">
-    <img src="assets/dashboard-queue.png" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, the Queues picture with each project's queue as a column of entries stacked over main and its last landings below, then a VM running the reader-ui profile on studio.local, a gate waiting for a VM and native gates and the entry it tests, and three entries waiting, each with when it may land." width="100%">
+    <img src="assets/dashboard-queue.png" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, and the Queues picture with each project's queue as a column of entries stacked over main, each with when it may land, and its last landings below." width="100%">
   </picture>
 </p>
 
@@ -187,7 +185,7 @@ VM slots, active guests and cleanup still awaiting confirmation.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-farm-light.svg">
-    <img src="assets/dashboard-farm.svg" alt="The dashboard's Farm tab: the Flow map with moving dots from agents through queues and gates to two physical Macs, including a gate routed to a VM guest and one waiting for VM capacity. Below, host cards show slots, CPU, memory, registered VM profiles and two guest attempts under the remote Mac, running and waiting work, and an iPhone reservation." width="100%">
+    <img src="assets/dashboard-farm.svg" alt="The dashboard's Farm tab: the Flow map with moving dots from agents through queues and gates to two physical Macs, including a gate routed to a VM guest and one waiting for VM capacity. Below, a card for each Mac shows its slots and how busy its CPU is, with a warning that the remote Mac is short of memory." width="100%">
   </picture>
 </p>
 
@@ -199,7 +197,7 @@ passing runs.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-history-light.png">
-    <img src="assets/dashboard-history.png" alt="The dashboard's Trends tab across four projects: landings per day, the share that came back, gate time against usual and flaky tests over the last 7 days against the 7 before; a row per project with today's landings, rounds and passing gate times; and a folded Details section for lane runs and timing on each Mac." width="100%">
+    <img src="assets/dashboard-history.png" alt="The dashboard's Trends tab across four projects: landings per day, the share that came back, gate time against usual and flaky tests over the last 7 days against the 7 before; a row per project with today's landings, rounds and passing gate times; and today's lane runs on each Mac along a timeline." width="100%">
   </picture>
 </p>
 
@@ -209,7 +207,7 @@ log, which opens in **Logs** with its failures marked.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-activity-light.png">
-    <img src="assets/dashboard-activity.png" alt="The dashboard's Activity tab across four projects: three rounds being tested with their lanes' time so far, a hold and its resume, an entry that came back with the test that failed it and a flaky test a rerun passed, and rounds that landed, one of them a batch of two entries, each with its lanes and the commit it landed as." width="100%">
+    <img src="assets/dashboard-activity.png" alt="The dashboard's Activity tab across four projects: three rounds being tested with their lanes' time so far, a hold and its resume, an entry that came back with the test that failed it and a flaky test a rerun passed, and the start of a round that landed." width="100%">
   </picture>
 </p>
 
