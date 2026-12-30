@@ -15,6 +15,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - `qk remote setup` no longer risks a half-finished install when the connection drops, as when the Mac that runs it goes to sleep. An install, toolchain or simulator runtime download that has started on another Mac now runs to its end there. Setup reconnects to collect the result, and a second install waits for the first.
 - A reserved device whose run on another Mac loses its connection stays marked in use until that Mac says that the run has ended. If it cannot be asked, the entry is left uncertain, for `qk devices recover`.
 - The ID that a farm offer prints for `qk admissions withdraw` goes on naming its request after the offer is declined, or after a paused Mac hands the run back. Before, it stopped working once the request was offered again, and the answer read as if the request had ended while it could still run. A withdrawal is now also accepted while the next offer is being prepared, and that offer is not sent. A request that could not be withdrawn is said to be still waiting, with the ID to repeat. An `--offload-wait` lane withdrawn this way exits 75 (vocaro/queuekeeper#411).
+- `qk apple simulator-tests --voiceover` says `Unmeasured:` once, not twice, when it names a test that waited for the host and only AXVerify's runner reported the wait (vocaro/queuekeeper#744).
 
 ## 3.0.0 - 2026-12-29
 
