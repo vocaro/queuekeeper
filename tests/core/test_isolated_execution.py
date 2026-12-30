@@ -8,6 +8,7 @@ import pickle
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import host_isolation
@@ -298,6 +299,7 @@ def register():
                 with patch.object(isolated_wire, 'read_input', return_value=json.loads(data)), \
                         patch.object(isolated_transport, 'watch_sender'), \
                         patch.object(execution, 'clean_tree', return_value=False), \
+                        patch.object(isolated_transport, 'landed_copy', return_value=(None, 'it has none')), \
                         contextlib.redirect_stdout(StringIO()) as output:
                     isolated_transport.main(str(self.base))
                 answer = json.loads(output.getvalue())
@@ -612,6 +614,122 @@ def register():
                 isolated_transport.send(self.root, mac, self.first, workload, 'e' * 32)
         self.assertEqual(seen['place'], place)
         self.assertAlmostEqual(seen['age'], 600, delta=60)
+
+    def landed_toolkit(self):
+        """(a Queuekeeper checkout whose receiver only reports what it is given, its commits: one that landed, one that
+        landed after it and is checked out, and one that never landed)."""
+        kit, package = self.base / 'queuekeeper', self.base / 'queuekeeper/src/python/queuekeeper'
+        package.mkdir(parents=True)
+        (package / '__init__.py').write_text('')
+        (package / 'checkout.py').write_text('def activate(root): pass\n')
+        (package / 'isolated_transport.py').write_text('''import json, os, sys
+from pathlib import Path
+def main(base):
+    data = sys.stdin.buffer.read(int.from_bytes(sys.stdin.buffer.read(8), "big"))
+    print(json.dumps({"ran": __file__, "base": base, "request": json.loads(data)}), flush=True)
+    if json.loads(data).get("wait"):
+        os.read(0, 1)
+        Path(base, "canceled").touch()
+    raise SystemExit(json.loads(data).get("exit"))
+''')
+        commits = []
+        for word in ('landed', 'later', 'never landed'):
+            (kit / 'word').write_text(word)
+            if not commits: toolkit.commit(kit)
+            else: self.commit(kit)
+            commits.append(self.git(kit, 'rev-parse', 'HEAD'))
+        self.git(kit, 'checkout', '-q', commits[1])
+        self.git(kit, 'update-ref', 'refs/remotes/origin/main', commits[1])
+        self.enterContext(patch.object(execution.config, 'TOOLKIT_ROOT', kit))
+        self.enterContext(patch.dict(os.environ, {host.PINS_DIRECTORY: str(self.base / 'pins')}))
+        return kit, commits
+
+    def test_a_receiver_that_moved_on_runs_only_a_landed_commit_from_its_own_copy(self):
+        """vocaro/queuekeeper#752."""
+        kit, (landed, _later, never) = self.landed_toolkit()
+        copy, why = isolated_transport.landed_copy(landed)
+        self.assertIsNone(why)
+        self.assertTrue(execution.clean_tree(copy, landed))
+        self.assertEqual((copy / 'word').read_text(), 'landed')
+        self.assertEqual((kit / 'word').read_text(), 'later', 'the shared checkout was moved')
+        for commit, reason in ((never, 'knows no landed commit'), ('0' * 40, 'knows no landed commit'),
+                               ('--all', 'names no commit'), ('origin/main', 'names no commit')):
+            with self.subTest(commit): self.assertRegex(str(isolated_transport.landed_copy(commit)), f'None, .*{reason}')
+        # A copy never hands over to another, so a run cannot go round.
+        with patch.object(execution.config, 'TOOLKIT_ROOT', copy):
+            self.assertIsNone(isolated_transport.landed_copy(landed)[0])
+
+    def test_a_request_from_an_earlier_landed_commit_is_answered_by_that_copy(self):
+        kit, (landed, later, _never) = self.landed_toolkit()
+        workload = SimpleNamespace(toolkit=SimpleNamespace(commit=landed))
+        request = {'version': isolated_transport.VERSION, 'parentId': host.hardware_id(), 'dispatch': 'e' * 32,
+                   'project': 'absent', 'ifFree': False, 'workload': {}, 'registration': {}}
+        handed = []
+        def receive():
+            with patch.object(isolated_wire, 'read_input', return_value=request), \
+                    patch.object(isolated_wire, 'decode', return_value=workload), \
+                    patch.object(isolated_transport, 'watch_sender'), \
+                    patch.object(isolated_transport, 'hand_over', side_effect=lambda *given: handed.append(given)), \
+                    patch.object(execution, 'receive', return_value=('here', {})), \
+                    contextlib.redirect_stdout(StringIO()) as output:
+                isolated_transport.main(str(self.base))
+            return output.getvalue()
+        self.assertEqual(receive(), '', 'both receivers answered')
+        self.assertEqual(handed, [(host.pin_path(kit.name, landed), str(self.base), request)])
+        workload.toolkit.commit = later
+        self.assertEqual(json.loads(receive())['attempt'], 'here')
+        self.assertEqual(len(handed), 1)
+
+    def test_a_handed_over_request_is_answered_there_and_canceled_when_the_sender_is_lost(self):
+        _kit, (landed, *_rest) = self.landed_toolkit()
+        copy, _why = isolated_transport.landed_copy(landed)
+        source = ('import sys; from queuekeeper import isolated_transport as transport, isolated_wire; '
+                  'request = isolated_wire.read_input(); transport.watch_sender(); '
+                  'transport.hand_over(sys.argv[1], sys.argv[2], request)')
+        env = host_isolation.reduced(os.environ, PYTHONPATH=str(cli.TOOLKIT_ROOT / 'src/python'))
+        for request, status in (({'word': 'x' * 200_000}, 0), ({'exit': 3}, 3), ({'wait': True}, -15)):
+            data = isolated_wire.pack(request)
+            with self.subTest(status), subprocess.Popen(
+                    [sys.executable, '-c', source, str(copy), str(self.base)], env=env, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                child.stdin.write(len(data).to_bytes(8, 'big') + data)
+                child.stdin.flush()
+                answer = json.loads(child.stdout.readline())
+                self.assertEqual(answer['request'], request)
+                self.assertTrue(Path(answer['ran']).is_relative_to(copy), answer['ran'])
+                if status == -15: child.stdin.close()
+                self.assertEqual(child.wait(timeout=host_isolation.stretched(20)), status, child.stderr.read())
+        deadline = time.monotonic() + host_isolation.stretched(20)
+        while not (self.base / 'canceled').exists():
+            self.assertLess(time.monotonic(), deadline, 'the copy never learned that the sender was lost')
+            time.sleep(0.02)
+
+    def test_a_waiting_run_keeps_its_place_while_a_mac_answers_late_but_not_for_long(self):
+        """vocaro/queuekeeper#736."""
+        busy = remote.EnvironmentPlacement([], [None], ['a whole-host lane runs'], places={None: {'width': 2}})
+        late = remote.EnvironmentPlacement([], [None], ['it did not answer in 10s'], unread=[None])
+        kept = []
+        def held():
+            self.await_queue(bool)
+            kept.append(self.queued()[0]['pid'])
+            return late
+        def still():
+            kept.extend(waiter['pid'] for waiter in self.queued())
+            return late
+        def lapse():
+            clock.append(remote.resources.PLACE_SECONDS + 1)
+            return late
+        def given_up():
+            self.await_queue(lambda waiters: not waiters)
+            raise OSError('the end of this test')
+        clock, monotonic = [0], time.monotonic
+        with patch.object(remote.time, 'monotonic', side_effect=lambda: monotonic() + clock[-1]):
+            status, said = self.waiting_run([late, busy, busy, held, late, still, lapse, given_up])
+        self.assertEqual(status, 78, said)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(kept[0], kept[1], 'the place was given up and taken again')
+        self.assertEqual(said.count('gives up its place'), 1, said)
+        self.assertIn("since that Mac's capacity could not be read for a while", said)
 
     def test_busy_provider_is_a_busy_result_and_never_allocates(self):
         found = remote.EnvironmentPlacement([], [None], ['full'])

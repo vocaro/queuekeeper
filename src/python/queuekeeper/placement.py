@@ -366,6 +366,8 @@ class EnvironmentPlacement:
     # For each Mac of waiting that only its slots, CPU or memory keep the lane off, by SSH destination (None for this
     # Mac), the place the lane may hold in its queue meanwhile (environment_place).
     places: dict = field(default_factory=dict)
+    # The Macs of waiting whose capacity could not be read, which may be only a slow answer.
+    unread: list = field(default_factory=list)
 
     @property
     def status(self):
@@ -424,7 +426,7 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
     (remote.environment_candidate) and judge its capacity (spare). wanted names what was asked for when no Mac
     matches."""
     if not parents: return EnvironmentPlacement([], [], [f"no configured physical Mac matches {wanted}"])
-    ready, waiting, refusals, contracts, observations, places = [], [], [], [], [], {}
+    ready, waiting, refusals, contracts, observations, places, unread = [], [], [], [], [], {}, []
     for order, mac in enumerate(parents):
         label, host = mac["name"], mac["ssh"]
         if not readable(mac):
@@ -435,6 +437,7 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
         if not isinstance(reading, dict) or reading.get("error"):
             refusals.append(f"{label}'s capacity cannot be read: {reading if not isinstance(reading, dict) else reading['error']}")
             waiting.append(host)
+            unread.append(host)
             if diagnostic: observations.append({"host": label, "state": "unknown", "reason": refusals[-1]})
             continue
         item, reason = candidate(reading, label, needs["environment"], needs["guest_gui"] or screen, mac["id"])
@@ -467,4 +470,4 @@ def isolated(lane, needs, parents, readings, *, wanted, screen=False, diagnostic
                 observation.update(state="unavailable", reason=conflict)
         return EnvironmentPlacement([], [], [*refusals, conflict], observations)
     ready.sort(key=most_headroom)
-    return EnvironmentPlacement(ready, waiting, refusals, observations, places)
+    return EnvironmentPlacement(ready, waiting, refusals, observations, places, unread)

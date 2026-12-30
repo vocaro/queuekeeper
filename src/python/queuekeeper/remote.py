@@ -5550,8 +5550,9 @@ class EnvironmentPlaces(Places):
     Such a lane is sent to a Mac only once a survey finds room there (wait_isolated), so until then nothing in that
     Mac's queue said that it waits, and whole-Mac work that arrived later was admitted first each time. Its place
     records what its own request there would, by width (placement.environment_place), so that it keeps back what that
-    request would and no more. The Macs are those the latest survey named (want): one whose VM itself has no room, one
-    that is paused and one that cannot be read have none. This Mac, None, is one of them when it has the VM.
+    request would and no more. The Macs are those the latest survey named (want): one whose VM itself has no room and
+    one that is paused have none. One that could not be read, often a busy Mac that answers late, keeps the place it
+    has for HEAVY_PLACE_SECONDS after its last reading. This Mac, None, is one of them when it has the VM.
 
     Once a Mac has room the lane is sent there. The place on it stays, no longer renewed, until the lane's own request
     takes over from it (hand_over): the receiver takes it out once it admits the lane, or the end of this process or of
@@ -5561,14 +5562,20 @@ class EnvironmentPlaces(Places):
 
     def __init__(self, name, identity, started):
         super().__init__(name, identity, name, started, ())
-        self.shapes = {}
+        self.shapes, self.named = {}, {}
 
-    def want(self, shapes):
-        """Hold a place on each Mac of shapes, by what it records there, and on no other."""
+    def want(self, shapes, unread=()):
+        """Hold a place on each Mac of shapes, by what it records there, and on no other but those of unread, the Macs
+        the survey could not read, that shapes named within the last HEAVY_PLACE_SECONDS."""
+        now = time.monotonic()
         with self.lock:
+            self.named.update(dict.fromkeys(shapes, now))
+            shapes = {**{host: self.shapes[host] for host in unread if host in self.shapes
+                         and now - self.named[host] < self.every * 3}, **shapes}
             for host in [host for host in self.hosts if shapes.get(host) != self.shapes.get(host)]:
-                self._drop(host, "since it cannot use that Mac's slots now" if host not in shapes else
-                           "to take one of another width")
+                self._drop(host, "to take one of another width" if host in shapes else
+                           "since that Mac's capacity could not be read for a while, and takes it again once it is"
+                           if host in unread else "since it cannot use that Mac's slots now")
             # A place dropped for another width is taken by the keeper's next turn, once its holder has left.
             new = [host for host in shapes if host not in self.shapes]
             self.shapes, self.hosts = dict(shapes), tuple(shapes)
@@ -6132,7 +6139,7 @@ def wait_isolated(survey, timeout, poll=30, tell=None, places=None):
             raise processes.Interrupted(processes.requested(), "while waiting for isolated placement")
         found = survey()
         if found.status != BUSY or time.monotonic() >= deadline: return found
-        if places is not None: places.want(found.places)
+        if places is not None: places.want(found.places, found.unread)
         if tell is not None and (reason := re.sub(r"\d+", "", words := found.words())) != told:
             told = reason
             tell(words)

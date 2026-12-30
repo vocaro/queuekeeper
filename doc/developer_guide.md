@@ -3887,7 +3887,9 @@ later doesn't start first ([#736](https://github.com/vocaro/queuekeeper/issues/7
   by the greater of the lane's width and its VM's slots: every slot, the guaranteed slots, or, for one
   slot, nothing from other one-slot work.
 - **No place** is taken on a Mac whose VM, memory or disk budget is full, since its slots would stand
-  idle until that ends, nor on one that is paused, about to restart or can't be read. The next survey
+  idle until that ends, nor on one that is paused or about to restart. A Mac that a survey can't read,
+  often a busy one that answers late, keeps the place it has for `HEAVY_PLACE_SECONDS` after its last
+  reading, and takes none until it is read. The next survey
   that finds only slots or CPU in the way takes the place again, at the lane's original arrival.
   Exclusive work, `--if-free` and a run waiting for its project's own VM limit take none.
 - **The hand-over.** The run carries its age and the place's identity to the receiver, whose request
@@ -3897,6 +3899,12 @@ later doesn't start first ([#736](https://github.com/vocaro/queuekeeper/issues/7
   for slots its own caller holds.
 
 The holder's file is sent with each place, so the VM's Mac may run an older Queuekeeper.
+
+The run itself needs the sender's exact revision there. A command keeps the landed copy it started from,
+while the shared checkouts follow `origin/main`, so after a wait the two can differ. The receiver then
+hands the request to its own copy of the sender's commit (`isolated_transport.landed_copy`), but only if
+its `origin/main` holds that commit. It refuses any other, and fetches nothing
+([#752](https://github.com/vocaro/queuekeeper/issues/752)).
 
 ### Nested admission
 
