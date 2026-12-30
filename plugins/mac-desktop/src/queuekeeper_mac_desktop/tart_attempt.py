@@ -256,9 +256,11 @@ class TartAttempts:
             # Serialize allocation against operator-managed baseline setup. The durable intent
             # precedes the CLI mutation, so a killed creator never grants ownership by name.
             with self.base.tool.locked(timeout=remaining(deadline)):
+                # The reservation has just read the original in full (inspect). Before and after the clone its files need only
+                # be the ones read then: by their stamps, or read again if those differ (vocaro/queuekeeper#736).
                 with self.measure(attempt, 'baselineBeforeClone', sample=True):
                     source_facts = incarnation(self.base.vm(source))
-                    if self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']:
+                    if self.base.inspect(install, source, timeout=remaining(deadline), reuse=True) != attempt['baselineId']:
                         raise ValueError('Tart baseline changed before cloning')
                     materials = None
                     if host.environment_mode(item['contract']) == host.FRESH_MODE:
@@ -299,7 +301,7 @@ class TartAttempts:
                 self.save(attempt, record)
                 with self.measure(attempt, 'baselineAfterClone', sample=True):
                     if (incarnation(self.base.vm(source)) != source_facts or
-                            self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']):
+                            self.base.inspect(install, source, timeout=remaining(deadline), reuse=True) != attempt['baselineId']):
                         raise ValueError('Tart baseline changed during cloning')
                     if materials:
                         current, _ = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])

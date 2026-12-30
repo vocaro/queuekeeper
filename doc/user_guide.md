@@ -5416,8 +5416,10 @@ clone operations; the physical admission budget remains in force. Tart's local A
 copy-on-write clone shares initial disk blocks, but each VM boot still costs
 time, CPU, RAM and private writes. The logical image size, actual physical growth
 and the conservative admission budget are different quantities. Queuekeeper's
-baseline verification fingerprints the full disk before and after clone creation;
-those reads may take significant time independently of Tart's clone operation.
+baseline verification fingerprints the full disk once for each start, when it reserves
+the VM, and that read may take significant time independently of Tart's clone operation.
+Before and after cloning it compares each file's inode, size and times of change with those
+of that read, and reads the disk again only if they differ.
 No per-job restore, download or installation is needed.
 
 For newly instrumented Tart attempts, the parent journal and the originating project's
@@ -5426,8 +5428,10 @@ Queue entries expose the originating result under `environmentAttempts` in
 `qk queue result ID --json`. Each `phases` entry gives monotonic elapsed seconds
 on the receiving host, a call count, and whether the last call returned normally.
 The encompassing `prepare` and `bootAndReadiness` durations overlap their component
-phases. `baselineBeforeClone` and `baselineAfterClone` include full fingerprint reads,
-state checks and any fresh-provisioning verification. `clone` covers the Tart clone
+phases. `baselineBeforeClone` and `baselineAfterClone` include state checks, any
+fresh-provisioning verification, and a full fingerprint read only when the original's
+files changed since the reservation read them. That first read counts in
+`receiverAdmissionSeconds`. `clone` covers the Tart clone
 command. `bootControlReady` covers polling for the challenged control response,
 and `guestReadiness` covers the subsequent guest identity and contract checks.
 `workloadTransport` includes guest command execution, guest RPC, output and artifact
