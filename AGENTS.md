@@ -77,6 +77,8 @@ that the commit is queued: `queued` in the JSON result does.
 Pieces that build on each other ride one gate: give each a branch holding the ones before it, land
 them all in order without waiting, and follow them with `python3 scripts/qk queue wait ID ID --json`
 ([Changes that build on each other](doc/user_guide.md#changes-that-build-on-each-other)).
+Stacking your own branches this way is allowed: the house rule below on building on the default branch
+bars only somebody else's unlanded branch.
 A commit the entry ahead holds is applied once, so queue a stacked branch at once. If that entry is
 sent back, withdrawn or replaced, yours comes back too: rebase it, or land it again to include them.
 Submit a change as soon as it is reviewed: do not wait for the entries ahead to land, or hold finished
@@ -195,3 +197,63 @@ See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operatio
 - Give the UDID that `take` printed to every tool that drives a simulator, one from an MCP server included, before it
   attaches to a device or picks one itself; never a name or `booted`.
 <!-- queuekeeper:agents end -->
+
+<!-- house-rules begin sha256=a3ccf113a4d843a0 -- generated, do not edit -->
+## House rules
+
+**Working**
+
+- Before testing or landing, read `AGENTS.md` on the current default branch. A worktree can
+  predate its rules.
+- Work in a branch or worktree of your own, in this repository only. Build on the default branch,
+  never on somebody else's unlanded branch.
+- Preserve other people's and sessions' files, commits and processes. Stage explicit paths,
+  never `git add .`, `git add -A` or `git commit -a`.
+- Keep unrelated formatting out of a change, and land a move or rename by itself. Resolve a conflict
+  hunk by hunk, never by taking one side's whole file.
+- When a hook, permission or guard refuses an action, report the refusal. Do not reach the same
+  result another way. A sandbox denial is not a refusal: request approval for that exact command
+  through the tool's own approval path. If that request is denied, stop and report it.
+- Carry an issue through to landing. Decide routine matters yourself, and ask a maintainer before
+  reversing a recorded decision, accepting a known gap or adding what the issue does not ask for.
+- Before building a reusable mechanism, look for a maintained open-source one. Keep the license and
+  notice of any code you copy.
+- Before doing a tool's job by hand, or saying it cannot do something, read its `--help`.
+- An agent you brief may not see these rules. Put the ones it needs in its brief. One that rewrites
+  text adds no fact its source lacks and no command it has not run.
+
+**Testing**
+
+- Run the smallest relevant tests first. Find them by searching the tests for the names, messages and
+  old values you changed, and check that the run executed the tests you meant.
+- Prove that a new regression test fails without its fix. Report failed, skipped and unmeasured
+  results as what they are, never as passes.
+- A test that fails on your branch and passes on the default branch is yours until shown otherwise.
+  File an issue for a flaky test, even when a rerun passes.
+- Take expected results from standards, independent implementations or recorded decisions, not from
+  what the code happens to do. Never weaken a test, or shrink what is tested, to get a pass or to
+  fit the machine.
+- Test a check that reads outside output, such as a web page or an API response, on a captured copy of
+  the real thing, not only on fixtures you wrote.
+- Give every test run and every wait a time limit.
+- Automate tests, and say what automation could not reach.
+
+**Issues and evidence**
+
+- Before starting on an issue, read all of it and look for somebody already working on it. Then
+  comment with your branch.
+- Record results on the issue: the commit on the default branch, what ran, the counts and what is
+  unverified. Mark a cause you have not checked as inferred, and never rewrite an old result.
+- Close an issue only when the default branch meets each of its acceptance criteria.
+- Write `owner/repo#N` for an issue in another repository; a bare `#N` links to this one. Attach images
+  to the issue, never commit them only to show them.
+- Keep private data, device identities, machine names and personal paths out of files and issues.
+
+**Writing**
+
+- Give the reason itself in a comment or document. Do not cite a private repository, issue or
+  path that a reader of this repository cannot open.
+- Documents and the README say how things are now, not how they changed.
+- Write an invisible character by its name or code point, never as itself: tests and
+  diffs do not show it.
+<!-- house-rules end -->
