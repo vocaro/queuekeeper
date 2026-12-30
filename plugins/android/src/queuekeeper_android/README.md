@@ -37,6 +37,8 @@ emulator another agent is using. The pool gives each run its own.
 - **Releasing.** `qk android emulator-pool release --serial emulator-5556 --outcome "..."` stops the emulator,
   confirms adb no longer lists it, and releases the reservation. An emulator that does not stop keeps its
   reservation for recovery.
+- **Agents take from the pool too.** `qk agents setup`
+  [tells them so](../../../../doc/user_guide.md#tell-your-agents) when the project sets `emulatorPool`.
 - **Stopped runs.** When Queuekeeper stops `qk android emulator-tests` or `qk android cargo`, for a stall, at a time
   limit or because you stopped it, the run ends its own adb commands and its build, then releases its emulators, for
   up to two minutes. A run that is killed before it can finish leaves its members reserved. The next run or

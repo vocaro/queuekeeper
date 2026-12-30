@@ -112,6 +112,7 @@
     "queuekeeper.worktree_ownership",
     "queuekeeper_android",
     "queuekeeper_android.adb",
+    "queuekeeper_android.agents",
     "queuekeeper_android.android_platform",
     "queuekeeper_android.cargo",
     "queuekeeper_android.cargo_runner",

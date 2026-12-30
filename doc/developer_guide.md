@@ -656,11 +656,12 @@ key with no declaration in the core; `parse` accepts it once the command has loa
 
 A plugin adds text to the end of the rule `qk agents setup` writes through `plugins.AGENT_RULES`, and refuses an
 agent's Bash command through `plugins.AGENT_GUARDS`, which is asked about each simple command's words. The Apple
-plugin uses both for a project with a `simulatorPool` (`queuekeeper_apple/agents.py`).
+plugin uses both for a project with a `simulatorPool` (`queuekeeper_apple/agents.py`). The Android plugin adds only a
+rule, for a project with an `emulatorPool` (`queuekeeper_android/agents.py`).
 
 The hooks and `qk agents` run before the project's plugins load, and the guard runs before every Bash command an
 agent gives. So the core declares, in `config.PLUGIN_AGENT_KEYS`, each top-level key whose plugin adds to either,
-with a pattern. The guard loads the key's owner, about 0.13 s, only when a command matches the pattern and the
+with a pattern, or `None` when the plugin adds only to the rule. The guard loads the key's owner, about 0.13 s, only when a command matches the pattern and the
 project sets the key; every other command costs one search of its text. `agent_hooks.agent_parts` loads that
 owner alone, so a project's own broken plugin changes nothing. When the owner does not load, the guard lets the
 command through, and `qk agents setup` writes nothing rather than a rule without its part.

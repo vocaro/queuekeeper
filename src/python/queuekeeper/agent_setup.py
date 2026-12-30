@@ -6,7 +6,8 @@ the pull request's (vocaro/queuekeeper#374). It merges Claude Code hooks into .c
 SessionStart that reports this worktree's entries that came back or wait (agent_hooks.session_start), and optionally
 a PreToolUse guard that refuses landing on main by hand and sleeping loops that poll for a run
 (agent_hooks.pre_tool_use). A plugin can add to both, as the Apple plugin does for a project with a simulator pool
-(plugins.AGENT_RULES and AGENT_GUARDS, vocaro/queuekeeper#676).
+(plugins.AGENT_RULES and AGENT_GUARDS, vocaro/queuekeeper#676), or to the rule alone, as the Android plugin does for one
+with an emulator pool (vocaro/queuekeeper#733).
 
 The begin marker records a hash of what was written. Setup run again rewrites a block that still matches it, so the
 rule follows Queuekeeper's and the project's integration; removal deletes only such a block, never one a person
@@ -118,10 +119,11 @@ TIMEOUT = 15
 
 def rule_for(root):
     """(mode, rule) for the project at root: its integration's key in RULES, and that rule with what the plugins of its
-    settings add to the end. Raises whatever a plugin that does not load raises."""
+    settings add to the end, sorted, so that the rule is the same whichever plugin loaded first. Raises whatever a plugin
+    that does not load raises."""
     mode, settings = HOSTED_QUEUE_MODE if hosted_queue(root) else integration(root), project_settings(root)
     added = [text for part in plugins.AGENT_RULES if (text := part(settings))] if agent_parts(settings) else []
-    return mode, "".join([RULES[mode], *added])
+    return mode, "".join([RULES[mode], *sorted(added)])
 
 
 def digest(body):

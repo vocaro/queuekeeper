@@ -8,6 +8,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - The isolation operator guide is part of the [user guide](doc/user_guide.md#setting-up-tart-on-a-vm-host) again, which also lists the [isolation setups tested on real Macs](doc/user_guide.md#tested-isolation-setups). The optional pilots and experiments are in the developer guide. `doc/isolation_operator_guide.md` and `doc/isolation_qualification.md` are gone.
 - `qk doctor`'s fixed-wait warning and `testLanes`, the citation check of `qk docs check`, and the placement of a `qk unittest` run by hand now read new files that are not in Git yet, except ignored ones. Before, they passed over them without saying so (vocaro/queuekeeper#737).
 - `qk unittest NAME` no longer fails because a module that no NAME is in cannot be imported. It prints a note instead, so the result no longer depends on which Mac has the packages of tests you did not ask for. A NAME in a module that cannot be imported now exits 1 with the import's error, where it exited 5. `--require-imports` fails a run by name for any module that cannot be imported, as before; the merge queue passes it to gates that `testMap` narrows (vocaro/queuekeeper#730).
+- `qk agents setup` now tells agents to take emulators from the project's pool when `queuekeeper.json` sets `emulatorPool`, as it already did for simulators. Run it again in such a project to add the rule (vocaro/queuekeeper#733).
 
 ## 3.0.0 - 2026-12-29
 
