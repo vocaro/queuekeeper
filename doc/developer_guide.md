@@ -3123,7 +3123,9 @@ warm or cold, and each Mac's `git --version`.
 `offload_host.py` travels compressed inside the ssh command, since it runs before the other Mac
 has the toolkit, and OpenSSH bounds a packet at 256 KiB. A plan, and a reconnection, carry only
 the functions they run, with blank lines where the rest stood so tracebacks keep line numbers
-(`remote.plan_program`); a question such as capacity or screen carries the whole file. Tests hold
+(`remote.plan_program`); a question such as capacity or screen carries the whole file. The
+program runs a request as a plan only when it has a top-level `root`, and passes any other to `answer()`, so a new
+question needs only its branch there and must hold any root it needs inside its own value. Tests hold
 a plan's command under two thirds of 128 KiB and a question's under 192 KiB. A part that needs
 nothing of the file, such as the holder of a waiting gate's place, is a file of its own
 (`place_holder.py`).

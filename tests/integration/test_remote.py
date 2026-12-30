@@ -176,6 +176,15 @@ class HostCommandTests(unittest.TestCase):
         self.assertEqual(program.splitlines()[3], "# script text")
         self.assertEqual(len(source.splitlines()), len(program.splitlines()))
 
+    def test_the_program_answers_every_request_that_is_not_a_plan(self):
+        # vocaro/queuekeeper#731: a list of requests at the entry point lacked one that answer() handled, which then ran
+        # as a plan. A request nothing knows stands for any that answer() learns.
+        done = subprocess.run([sys.executable, "-I", offload_host.__file__, json.dumps({"newRequest": True})],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=stretched(60))
+        self.assertEqual(done.returncode, 0, "offload_host.py ran a request with no root as a plan; its last statement "
+                                             f"must send every such request to answer():\n{done.stderr}")
+        self.assertIn("answers no request made of ['newRequest']", json.loads(done.stdout)["error"])
+
     def test_a_question_is_sent_the_whole_program_within_the_ssh_packet(self):
         # A question's request is short and has a fixed shape, so the whole file goes with it. Three quarters of
         # OpenSSH's 256 KiB packet is the bound: the rest is for the request and the channel's own fields.

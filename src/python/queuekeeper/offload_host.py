@@ -84,7 +84,7 @@ WORK_OBSERVATION_SECONDS = 30
 FILE_CHUNK = 48 << 10
 # Requests an earlier offload_host.py answered that a plugin's own host program now answers, by that plugin: the
 # Apple plugin's runtime images, their delete and their receive (queuekeeper_apple/simulators/runtime_host.py).
-# One sent here, by an older plugin, is refused (moved_request) rather than run as a plan.
+# One sent here, by an older plugin, is refused (refused_request) rather than run as a plan.
 MOVED_REQUESTS = {"images": "the Apple plugin", "deleteRuntime": "the Apple plugin", "receive": "the Apple plugin"}
 # Where heavy-work admission keeps its guard and its log, as resources.py names them, which this
 # file cannot import: the guard beside the legacy gate lock, and the log's two generations, older
@@ -5406,15 +5406,19 @@ def answer(request):
         return {"toolkitCheckout": guarded_update(request["toolkitCheckout"]),
                 **({"missingSiblings": missing_siblings(request["siblingFolders"]),
                     "bareSiblings": bare_siblings(request["siblingFolders"])} if "siblingFolders" in request else {})}
-    return moved_request(request)
+    return refused_request(request)
 
 
-def moved_request(request):
-    """The refusal of a request in MOVED_REQUESTS, which is never run as a plan: in the words each one's older caller
-    reads a failure from, its error, problem and failed."""
-    moved = next(key for key in MOVED_REQUESTS if key in request)
-    refusal = (f"this Mac's toolkit no longer answers {moved!r} in offload_host.py: {MOVED_REQUESTS[moved]} answers "
-               "it with a host program of its own; use the core and its plugins from the same Queuekeeper revision")
+def refused_request(request):
+    """The refusal of a request in MOVED_REQUESTS, or of one that answer() has no branch for: in the words each moved
+    one's older caller reads a failure from, its error, problem and failed."""
+    moved = next((key for key in MOVED_REQUESTS if key in request), None)
+    if moved is None:
+        refusal = (f"offload_host.py answers no request made of {sorted(request)}: use the core and its plugins from "
+                   "the same Queuekeeper revision, or, for a new request, add its branch to answer()")
+    else:
+        refusal = (f"this Mac's toolkit no longer answers {moved!r} in offload_host.py: {MOVED_REQUESTS[moved]} answers "
+                   "it with a host program of its own; use the core and its plugins from the same Queuekeeper revision")
     return {"error": refusal, "problem": refusal, "failed": refusal}
 
 
@@ -7015,10 +7019,9 @@ if __name__ == "__main__":
     request = json.loads(sys.argv[1])
     if "keepUnlocked" in request: sys.exit(keep_unlocked(request["keepUnlocked"]))
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
-    if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
-            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "exclude", "sandbox", "checkpointHold",
-            "keepRuntime", "zshLines", "activeLanding", "environments", *MOVED_REQUESTS} \
-            & request.keys():
+    # Only a plan names its root beside its other keys; a question that needs one holds it inside its own value. So
+    # whatever answer() learns to answer reaches it, with no list of requests here to keep (vocaro/queuekeeper#731).
+    if "root" not in request:
         print(json.dumps(answer(request)))
     else:
         main(request)
