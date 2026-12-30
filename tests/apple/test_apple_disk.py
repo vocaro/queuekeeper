@@ -7,7 +7,6 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -20,53 +19,14 @@ from queuekeeper_apple import disk as apple_disk
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
 import host_isolation
+from test_support import disk_home
+from test_support.disk_home import LATER, commit, git
 
 apple_disk.register()
-LATER = time.time() + 10 * 86400  # every fixture looks idle from here
-
-def git(cwd, *arguments):
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="Test",
-                       GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
-                       GIT_COMMITTER_EMAIL="test@example.com")
-    return subprocess.run(["git", "-C", str(cwd), *arguments], check=True, capture_output=True, text=True,
-                          env=environment).stdout.strip()
 
 
-def commit(cwd, name, text):
-    (Path(cwd) / name).write_text(text)
-    git(cwd, "add", name)
-    git(cwd, "commit", "-q", "-m", name)
-    return git(cwd, "rev-parse", "HEAD")
-
-
-class Fixture(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
-        self.home = self.root / "home"
-        self.development = self.home / "Development"
-        self.main = self.development / "Project"
-        self.main.mkdir(parents=True)
-        git(self.main, "init", "-q", "-b", "main")
-        commit(self.main, "README", "first\n")
-        self.publish()
-
-    def publish(self):
-        """Point origin/main at the main checkout's HEAD, as a fetch would."""
-        git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
-
-    def worktree(self, name, parent=None, branch=None):
-        path = (parent or self.main / ".claude/worktrees") / name
-        git(self.main, "worktree", "add", "-q", *(["-b", branch] if branch else ["--detach"]), str(path), "origin/main")
-        return path
-
-    def host(self, processes=(), now=LATER, **values):
-        return apple_disk.Host(home=self.home, development=self.development, now=now, min_idle=86400,
-                         processes=list(processes), **values)
-
-    def items(self, host, categories=None):
-        return {item.path: item for item in disk.inventory(host, disk.Sizes(measure=False), categories)}
+class Fixture(disk_home.Fixture):
+    HOST = apple_disk.Host
 
 
 def device(name, state="Shutdown", used="2026-01-01T00:00:00Z", **extra):
@@ -260,6 +220,7 @@ class SimulatorTests(Fixture):
         self.assertEqual(apple_disk.RUNTIME_IDLE_FLOOR, 86400.0)
 
     def test_the_pools_are_those_the_main_checkouts_name(self):
+        self.repository()
         (self.main / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Project"}))
         (self.development / "Unconfigured").mkdir()
         self.assertEqual(apple_disk.pools(self.development), frozenset({"Project"}))
@@ -691,6 +652,7 @@ class CacheTests(Fixture):
         self.assertEqual(items[str(project)].status, disk.CANDIDATE)
 
     def test_only_project_worktrees_and_app_source_folders_extend_the_inventory(self):
+        self.repository()
         (self.main / "queuekeeper.json").write_text("{}")
         codex = self.home / ".codex/worktrees"
         app = self.home / "Library/Application Support/queuekeeper/apps"
@@ -719,6 +681,7 @@ class CacheTests(Fixture):
         self.assertEqual(items[str(paths[3])].status, disk.CANDIDATE)
 
     def test_links_and_ambiguous_metadata_never_prove_absence(self):
+        self.repository()
         (self.main / "queuekeeper.json").write_text("{}")
         session = self.home / ".codex/worktrees/abcd"
         session.mkdir(parents=True)
@@ -740,6 +703,7 @@ class CacheTests(Fixture):
         self.assertNotIn(str(malformed), items)
 
     def test_only_clean_dependencies_at_the_recorded_revision_can_be_discarded(self):
+        self.repository()
         cache = self.derived("Gone-" + "z" * 28, self.main / "gone/App.xcodeproj")
         packages = cache / "SourcePackages"
         checkout = packages / "checkouts/Module"
@@ -812,6 +776,7 @@ class CacheTests(Fixture):
         self.assertEqual(candidates(warning="unreadable"), disk.KEPT)
 
     def test_only_derived_data_stays_scoped_under_pressure_and_at_removal(self):
+        self.repository()
         folder = self.derived("Cache-" + "e" * 28, self.main / "missing")
         os.utime(folder, (LATER - 7200, LATER - 7200))
         ledger = self.root / "ledger"
@@ -943,6 +908,7 @@ class PythonBytecodeTests(Fixture):
 
     def setUp(self):
         super().setUp()
+        self.repository()
         (self.main / "queuekeeper.json").write_text("{}\n")
         self.toolkit = self.root / "toolkit"
         self.toolkit.mkdir()
