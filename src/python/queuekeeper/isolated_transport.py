@@ -79,14 +79,22 @@ def landed_copy(commit):
     """(this Mac's copy of Queuekeeper at commit, None), made if there is none yet, or (None, why there is none).
 
     A command keeps the landed copy it started from (copies), while this Mac's shared checkout follows origin/main, so
-    a run that waited while Queuekeeper landed a change comes from an earlier commit (vocaro/queuekeeper#752). Only a
-    commit that this Mac's own origin/main holds is run: a sender cannot choose code that never landed. Nothing is
-    fetched."""
+    a run that waited while Queuekeeper landed a change comes from an earlier commit, and one sent before this Mac
+    followed a landing from a later one (vocaro/queuekeeper#752). Only a commit that this Mac's own origin/main holds is
+    run, fetched once when it does not hold it yet: a sender cannot choose code that never landed."""
     root = Path(execution.config.TOOLKIT_ROOT)
     if copies.is_copy(root): return None, 'this copy of it is not whole'
     if not re.fullmatch('[0-9a-f]{40}', commit): return None, 'the run names no commit of it'
-    try: execution.git(root, 'merge-base', '--is-ancestor', commit, copies.MAIN)
-    except isolation.Unavailable: return None, f'this Mac knows no landed commit {commit[:12]}'
+    def landed():
+        try: execution.git(root, 'merge-base', '--is-ancestor', commit, copies.MAIN)
+        except isolation.Unavailable: return False
+        return True
+    if not landed():
+        unread = ''
+        # A fetch moves only what this Mac knows of its origin, never the checkout.
+        try: host.pin_git(root, 'fetch', '--no-tags', '--quiet', 'origin', timeout=host.UPDATE_FETCH_SECONDS)
+        except (OSError, RuntimeError) as error: unread = f', and its origin could not be read: {error}'
+        if not landed(): return None, f'this Mac knows no landed commit {commit[:12]}{unread}'
     try: return Path(host.pinned_checkout(root, root.name, commit, fetch=False)), None
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         return None, f'no copy of {commit[:12]} could be made: {error}'
