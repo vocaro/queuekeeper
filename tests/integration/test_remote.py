@@ -2126,6 +2126,7 @@ prefix=$(cd "$(dirname "$0")/.." && pwd)
 case "$1" in
     shellenv) echo "export PATH=\\"$prefix/bin:\\$PATH\\"" ;;
     --prefix) echo "$prefix" ;;
+    --cellar) echo "$prefix/Cellar" ;;
     install)
         shift
         if [ "$1" = --dry-run ]; then shift; echo "==> Would install $# formulae"; echo "$*"; exit 0; fi
@@ -2338,6 +2339,47 @@ class RemoteSetupTests(unittest.TestCase):
                 patch.object(remote, "ssh", return_value=Mock(returncode=0, stdout=answer)):
             self.assertEqual(remote.setup("fake", [], True, missing_only=True), 1)
         self.assertIn("incomplete setup checks", errors.getvalue())
+
+    def older_python(self):
+        self.setup_version_checks()
+        # The fields Homebrew reported after the python alias moved, on a Mac still using 3.14.5.
+        for formula, entry in {
+            "python": {"name": "python@3.15", "aliases": ["python", "python3", "python@3"],
+                       "installed": [], "linked_keg": None},
+            "python@3.14": {"name": "python@3.14", "aliases": [], "installed": [{"version": "3.14.5"}],
+                            "linked_keg": "3.14.5"},
+        }.items():
+            (self.prefix / f"installed-{formula}").write_text(json.dumps({"formulae": [entry]}))
+        binary = self.prefix / "Cellar/python@3.14/3.14.5/bin/python3"
+        binary.parent.mkdir(parents=True)
+        host_isolation.executable(binary, '#!/bin/sh\nexec "$FAKE_PYTHON" "$@"\n')
+        link = self.brew.with_name("python3")
+        link.unlink()
+        link.symlink_to(binary)
+        return binary
+
+    def test_setup_keeps_a_supported_homebrew_python_when_the_alias_moves(self):
+        self.older_python()
+        with contextlib.redirect_stdout(StringIO()) as output:
+            plan = remote.setup("fake", [], True, missing_only=True)
+            install = remote.setup("fake", [], False, missing_only=True)
+        self.assertEqual((plan, install, self.installs()), (0, 0, []), output.getvalue())
+        status, report, error = self.qk("--check")
+        self.assertEqual(status, 0, report + error)
+        self.assertEqual(self.qk("--check", "python")[0], 1, "a requested formula still checks the alias")
+        status, report, error = self.qk()
+        self.assertEqual(status, 0, report + error)
+        self.assertNotIn("python", self.installs()[-1].split())
+        self.assertEqual(self.qk("python")[0], 0)
+        self.assertIn("python", self.installs()[-1].split())
+
+    def test_a_different_keg_or_an_unsupported_interpreter_does_not_satisfy_setup(self):
+        binary = self.older_python()
+        self.formula_inventory(self.prefix, **{"python@3.14": ["3.14.4"]})
+        self.assertEqual(self.qk("--check")[0], 1)
+        self.formula_inventory(self.prefix, **{"python@3.14": ["3.14.5"]})
+        host_isolation.executable(binary, "#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.qk("--check")[0], 1)
 
     def test_setup_before_adding_installs_only_missing_formulae_even_with_a_platform_mismatch(self):
         self.setup_version_checks()
