@@ -600,7 +600,11 @@ class TartAttempts:
             while (end := pending.find(b'\n')) >= 0:
                 frame = json.loads(pending[:end])
                 if desktop:
-                    frame = guest_desktop.signed_reply(record['recipe'], frame)
+                    try:
+                        frame = guest_desktop.signed_reply(record['recipe'], frame)
+                    except guest_desktop.WorkNotQuiescent as refusal:
+                        # The receiver prints only plain ValueError messages.
+                        raise ValueError(str(refusal)) from refusal
                 del pending[:end + 1]
                 if (final is not None or frame.get('challenge') != challenge or frame.get('attempt') != attempt['id']):
                     raise ValueError('Tart guest sent an unbound output frame')
@@ -616,6 +620,10 @@ class TartAttempts:
                     raise ValueError('Tart guest output exceeded its limit')
                 give(channel, redactor.feed(channel, chunk) if redactor else chunk)
 
+        def valid_result():
+            return (final is not None and final.get('workload') == workload.identity() and
+                    type(final.get('exitCode')) is int and 0 <= final['exitCode'] < 256)
+
         try:
             if len(payload) > INPUT_PART:
                 command = self.deliver(attempt, record, command, payload, deadline, canceled)
@@ -624,8 +632,7 @@ class TartAttempts:
                                data=payload, canceled=canceled, interactive=True, on_output=frames)
             if child.poll() is not None: raise ValueError('the Tart guest stopped while it ran the workload')
             if found.returncode: raise ValueError(f'Tart guest workload transport failed (exit {found.returncode})')
-            if (pending or final is None or final.get('workload') != workload.identity() or
-                    type(final.get('exitCode')) is not int or not 0 <= final['exitCode'] < 256):
+            if pending or not valid_result():
                 raise ValueError('Tart guest sent a stale or invalid result')
             guest_seconds = final.get('guestSeconds')
             if isinstance(guest_seconds, dict) and attempt['id'] in self.measurements:
@@ -657,12 +664,22 @@ class TartAttempts:
             # Retain the bytes before the journal's collecting transition, including
             # across a supervisor restart after the command has returned.
             execution.retain(attempt, workload.identity(), evidence)
-        except Exception:
+        except Exception as error:
+            # Only a signed cleanup refusal following a bound result can supply
+            # a lane log. Never retain the receipt from an abandoned command.
+            if isinstance(error.__cause__, guest_desktop.WorkNotQuiescent) and valid_result():
+                files = final.get('files')
+                if isinstance(files, dict) and isinstance(files.get('run.log'), str):
+                    with contextlib.suppress(ValueError):
+                        log = wire.bytes_in(files['run.log'])
+                        if redactor: log = redactor.clean(log)
+                        if log and len(log) <= execution.MAX_EXPORT:
+                            partial[:] = log
             if redactor:
                 for channel in decoders: partial.extend(redactor.rest(channel))
                 partial.extend(relay.proxy.summary().encode())
             if partial:
-                evidence = {'attempt': attempt['id'], 'workload': workload.identity(), 'files': {'run.log': bytes(partial)}}
+                evidence = {'attempt': attempt['id'], 'workload': workload.identity(), 'files': {'run.log': bytes(partial[:execution.MAX_EXPORT])}}
                 execution.retain(attempt, workload.identity(), evidence)
             raise
         return {'exitCode': final['exitCode']}

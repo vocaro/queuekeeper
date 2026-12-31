@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- When a desktop VM refuses cleanup because a process is still running, Queuekeeper keeps the authenticated `run.log` for diagnosis. The attempt still ends without a verdict (vocaro/queuekeeper#766).
+
 - Use `qk farm downtime NAME --remote` to list, add or remove rules on the receiving Mac over SSH.
 
 - Schedule one-time or weekly downtime with `qk farm downtime` for Macs and `qk devices downtime` for physical devices (vocaro/queuekeeper#765).

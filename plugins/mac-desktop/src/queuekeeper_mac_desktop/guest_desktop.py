@@ -234,6 +234,10 @@ def signed_request(recipe, request):
     return desktop_service.seal(service["key"], request) if service else request
 
 
+class WorkNotQuiescent(ValueError):
+    """The authenticated service refused cleanup after work."""
+
+
 def signed_reply(recipe, reply, operation="work"):
     service = recipe.get("desktopService")
     if not service: return reply
@@ -267,7 +271,8 @@ def signed_reply(recipe, reply, operation="work"):
         left = reply.get("left")
         named = ([re.sub(r"[^A-Za-z0-9 ._()?-]", "?", name)[:60] for name in left[:3] if isinstance(name, str)]
                  if isinstance(left, list) else [])
-        raise ValueError(f"guest desktop service refused the operation {operation}: " + reasons.get(code, code) +
+        refusal = WorkNotQuiescent if code == "work-not-quiescent" and operation == "work" else ValueError
+        raise refusal(f"guest desktop service refused the operation {operation}: " + reasons.get(code, code) +
                          (": " + ", ".join(named) if named else ""))
     return reply
 
