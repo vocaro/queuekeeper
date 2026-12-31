@@ -4386,7 +4386,11 @@ fi
 """
 
 
-def install_script(formulae, where="that Mac", *, missing_only=False, approved=False):
+def linked_python_probe():
+    return host_command(Path(toolchain_safety.__file__).read_text(), '{"linkedPython":true}', python="/usr/bin/python3")
+
+
+def install_script(formulae, where="that Mac", *, missing_only=False, approved=False, explicit_python=False):
     """Find Homebrew, put it first on the login shell's PATH in ~/.zprofile, and install formulae."""
     prepare = find_homebrew(where) + f"""\
 # Homebrew's bin must come before /usr/bin, or the system's python3 3.9 shadows Homebrew's, as it
@@ -4406,11 +4410,17 @@ fi
 """
     if missing_only:
         # Inventory under the detached installer's lock. Homebrew otherwise upgrades named tools on a retry.
-        request = json.dumps({"common": formulae, "approved": approved})
+        request = json.dumps({"common": formulae, "approved": approved, "explicitPython": explicit_python})
         return prepare + host_command(Path(toolchain_safety.__file__).read_text(), request, python="/usr/bin/python3")
-    return prepare + f"""\
-echo "setup: brew install {' '.join(formulae)}"
-"$brew" install {' '.join(shlex.quote(formula) for formula in formulae)}
+    prepare += f"set -- {shlex.join(formulae)}\n"
+    if not explicit_python and "python" in formulae:
+        others = shlex.join([name for name in formulae if name != "python"])
+        prepare += f"if {linked_python_probe()}; then set -- {others}; fi\n"
+    return prepare + """\
+if [ "$#" -gt 0 ]; then
+    echo "setup: brew install $*"
+    "$brew" install "$@"
+fi
 """
 
 
@@ -4447,7 +4457,7 @@ def report_formula_versions(host, formulae, there):
             print(f"setup: warning: {formula} versions differ (this Mac {local}, {mac} {distant})", file=sys.stderr)
 
 
-def verify_script(formulae, siblings=(), checks=(), versioned=()):
+def verify_script(formulae, siblings=(), checks=(), versioned=(), *, explicit_python=False):
     """One `ok` or `MISSING` line for each thing the gates need, read by a fresh login shell, as
     `qk remote` reads another Mac; exit 1 when anything is missing. checks are plugin probes whose
     output the caller checks. siblings are (name, clone) for each folder beside the project that its
@@ -4473,6 +4483,8 @@ def verify_script(formulae, siblings=(), checks=(), versioned=()):
             found += f"; {formula_version_record(formula)}"
         else:
             probe = f"{formula_info(formula)} | {installed}"
+            if formula == "python" and not explicit_python:
+                probe += f" || {linked_python_probe()}"
         lines.append(f'if {probe}; then {found}; else echo "MISSING {formula}"; fail=1; fi')
     lines.append('checkout_root=${QUEUEKEEPER_CHECKOUTS_DIR:-"$HOME/Development"}')
     lines.append('case "$checkout_root" in /*) ;; *) echo "MISSING: QUEUEKEEPER_CHECKOUTS_DIR must be absolute"; exit 1 ;; esac')
@@ -4560,7 +4572,8 @@ def setup(host, named, check, root=None, *, missing_only=False, approved=False):
         # Apart from the connection, so that this Mac's sleep cannot cut brew off partway (vocaro/queuekeeper#739).
         # Homebrew is looked for first, since a Mac without it may have no Python either.
         try:
-            script = install_script(wanted, called(host), missing_only=missing_only, approved=approved)
+            script = install_script(wanted, called(host), missing_only=missing_only, approved=approved,
+                                    explicit_python="python" in named)
             installed, _ = detached.run(host, ["/bin/sh", "-c", script], limit=SETUP_LIMIT,
                                         lock=SETUP_LOCK, show=lambda line: print(line, flush=True),
                                         before=find_homebrew(called(host)), refusal=NO_HOMEBREW)
@@ -4577,7 +4590,7 @@ def setup(host, named, check, root=None, *, missing_only=False, approved=False):
                 for name in sibling_folders(root)] if root else []
     versioned = tuple(dict.fromkeys(named)) if check else ()
     script = verify_script(wanted, siblings=siblings, checks=[probe for _, probe, _ in checks],
-                           versioned=versioned)
+                           versioned=versioned, explicit_python="python" in named)
     pending = {prefix for prefix, _, _ in checks}
     result = ssh(host, script, capture_output=True, text=True)
     status = 0 if result.returncode == 0 else 1

@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -466,7 +467,32 @@ def report(plan, env, *, run=brew):
             "approvals": approvals, "lastChecks": readings, "effectivePaths": paths}
 
 
-def common_tools(formulae, approved):
+def linked_python(env):
+    """Whether the active python3 belongs to an installed, supported Homebrew keg.
+
+    After the python alias moves, the formula that supplies bin/python3 may still be the previous one.
+    Check that exact keg before treating the implicit prerequisite as satisfied.
+    """
+    python = shutil.which("python3", path=env.get("PATH"))
+    if not python: return False
+    try:
+        prefix, cellar = brew(["--prefix"], env), brew(["--cellar"], env)
+        if prefix.returncode or cellar.returncode or not prefix.stdout.strip() or not cellar.stdout.strip(): return False
+        path = Path(python)
+        if not path.is_relative_to(prefix.stdout.strip()): return False
+        name, version, *_ = path.resolve().relative_to(Path(cellar.stdout.strip()).resolve()).parts
+        if not re.fullmatch(r"python@3\.\d+", name): return False
+        info = brew(["info", "--json=v2", name], env)
+        if info.returncode: return False
+        formula = json.loads(info.stdout)["formulae"][0]
+        if formula["name"] != name or not any(keg["version"] == version for keg in formula["installed"]): return False
+        return subprocess.run([python, "-c", "import sys; sys.exit(sys.version_info < (3, 14))"],
+                              env=env, timeout=15, stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.SubprocessError):
+        return False
+
+
+def common_tools(formulae, approved, *, explicit_python=False):
     """Run under the setup lock, using the system Python until Homebrew's is in place."""
     env = {**homebrew(os.environ), "HOMEBREW_NO_INSTALL_UPGRADE": "1"}
     missing = []
@@ -478,6 +504,9 @@ def common_tools(formulae, approved):
             if not isinstance(present, list): raise ValueError("missing Homebrew inventory")
         except (ValueError, TypeError, IndexError, KeyError) as error:
             sys.exit(f"setup: cannot check {name}, nothing installed: {error}")
+        if name == "python" and not present and not explicit_python and linked_python(env):
+            print("setup: python present through the active Homebrew python3", flush=True)
+            continue
         print(f"setup: {name} {'present' if present else 'absent'}", flush=True)
         if not present: missing.append(name)
     if not missing: return 0
@@ -495,6 +524,8 @@ def common_tools(formulae, approved):
 
 if __name__ == "__main__":
     request = json.loads(sys.argv[1])
-    if "common" in request: sys.exit(common_tools(request["common"], request["approved"]))
+    if "linkedPython" in request: sys.exit(not linked_python(os.environ))
+    if "common" in request:
+        sys.exit(common_tools(request["common"], request["approved"], explicit_python=request["explicitPython"]))
     print(json.dumps(upgrades(request["plan"], request["upgrade"], os.environ) if "upgrade" in request
                      else report(request["plan"], os.environ)))
