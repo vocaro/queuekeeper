@@ -3895,6 +3895,14 @@ exclusive one. One-slot work may start ahead of older whole-host or exclusive wo
 these messages is its project and lane, such as `ExampleLibrary gate`; a `qk admit` request's is its
 command line.
 
+For exceptional work such as a phone install whose prompt you are watching, run
+`qk admit --front --here -- COMMAND`. To move a request already waiting on this Mac to the front,
+copy its **request** id from `qk admissions now --here` and run `qk admissions front REQUEST` here.
+The last promotion goes first. Running work finishes normally and all capacity and device checks
+still apply. Priority applies to the local wait only. Without `--here`, another Mac can still take
+the command. Use priority only when the user asks for it, since repeated promotions can delay
+ordinary work indefinitely. Other requests keep their arrival order.
+
 To give up a request still waiting on this Mac, get its request id from `qk admissions now --here`
 (`request` in the JSON), then run `qk admissions withdraw REQUEST` from the same agent or shell
 session. The request stops on its next admission check and exits 75. If its slot was granted first,

@@ -95,7 +95,8 @@ def place_held(identity, record=None):
         if record is not None:
             dated = lambda waiter: waiter.get("queuedAt") if isinstance(waiter.get("queuedAt"), (int, float)) else float("-inf")
             # Before a later dated arrival, as admission inserts a request.
-            at = next((index for index, waiter in enumerate(waiters) if dated(waiter) > record["queuedAt"]), len(waiters))
+            at = next((index for index, waiter in enumerate(waiters)
+                       if not waiter.get("front") and dated(waiter) > record["queuedAt"]), len(waiters))
             waiters.insert(at, {**record, "seen": time.time()})
         if not waiters:
             path.unlink(missing_ok=True)
