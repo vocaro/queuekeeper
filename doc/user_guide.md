@@ -4441,18 +4441,29 @@ and `qk queue doctor` in the projects that use it. Work does not return to it un
 
 ### Scheduling downtime
 
-Use a farm name or `here` for this Mac. Set a named Mac’s schedule on each sender that offers it work.
-Set `here` on the receiving Mac to check admission there too. For a recorded physical device use its
-key on the Mac that keeps the device record. Its schedule follows its device identifier.
+**Set downtime once with `here` on the receiving Mac.** That covers the whole farm. During
+downtime the Mac reports itself as paused when senders check its capacity. It also checks the
+schedule before admitting work, even if the request was already waiting.
+
+If you plan to shut the Mac down or take it off the network, you can also set a rule on a sender
+using the receiving Mac’s farm name. That sender skips the Mac before trying to contact it for
+work. You can also start the sender’s rule earlier to give its jobs time to finish. Each sender
+keeps its own rules.
 
 ```sh
-qk farm downtime studio add office --days mon,tue,wed,thu,fri --start 09:00 --end 17:00 --zone America/New_York
+qk farm downtime here add office --days mon,tue,wed,thu,fri --start 09:00 --end 17:00 --zone America/New_York
 qk farm downtime here add trip --start 2027-01-05T00:00 --end 2027-01-12T00:00 --zone Europe/London
+qk farm downtime here list
+qk farm downtime here remove office
+```
+
+For a recorded physical device use its key on the Mac that keeps the device record.
+Its schedule follows its device identifier.
+
+```sh
 qk devices downtime iPad add class --days fri --start 00:00 --end 00:00 --zone America/New_York
 qk devices downtime iPad add meeting --start 2027-01-06T10:00 --end 2027-01-06T11:00 --zone UTC
-qk farm downtime studio list
 qk devices downtime iPad list
-qk farm downtime studio remove office
 qk devices downtime iPad remove class
 ```
 
