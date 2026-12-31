@@ -4438,8 +4438,30 @@ restart](#after-a-restart)). `qk admissions now` should read it again, still pau
 `qk farm resume NAME`, `qk doctor --check-only` to compare its tools with this Mac's, and `qk queue status`
 and `qk queue doctor` in the projects that use it. Work does not return to it until you resume it.
 
-Nothing pauses a Mac at a set time. For a deadline, pause early enough for its longest lane to end, with
-`--limit` set to the time you have, and decide yourself about whatever is still running at exit 75.
+### Scheduling downtime
+
+Use a farm name or `here` for this Mac. Set a named Mac’s schedule on each sender that offers it work.
+Set `here` on the receiving Mac to check admission there too. For a recorded physical device use its
+key on the Mac that keeps the device record. Its schedule follows its device identifier.
+
+```sh
+qk farm downtime studio add office --days mon,tue,wed,thu,fri --start 09:00 --end 17:00 --zone America/New_York
+qk farm downtime here add trip --start 2027-01-05T00:00 --end 2027-01-12T00:00 --zone Europe/London
+qk devices downtime iPad add class --days fri --start 00:00 --end 00:00 --zone America/New_York
+qk devices downtime iPad add meeting --start 2027-01-06T10:00 --end 2027-01-06T11:00 --zone UTC
+qk farm downtime studio list
+qk devices downtime iPad list
+qk farm downtime studio remove office
+qk devices downtime iPad remove class
+```
+
+Give each rule a name and optionally a `--reason`. Times follow the named zone’s clock. Weekly
+rules start on the listed days and end the next day when the end is earlier or equal.
+The first minute counts and the ending minute is free unless another rule covers it.
+Queuekeeper checks the time when choosing work or making a reservation. Running jobs finish
+and existing reservations keep their terms. For a firm deadline start downtime early enough
+for work to finish and check `qk admissions now` and `qk devices status`. A manual pause
+still needs a manual resume. A schedule ends automatically even if the Mac slept through it.
 
 ### Restarting a farm Mac
 

@@ -84,7 +84,7 @@ import sys
 import threading
 
 from . import platforms, reach
-from queuekeeper import offload_host, processes
+from queuekeeper import downtime, offload_host, processes
 from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop.reservations import (
     ABOUT,
@@ -442,12 +442,18 @@ class Record(reservations.Record):
                              "tools print it, never a name, 'booted' or a default")
 
     def check_placement(self, key, identifier, record):
+        self.check_downtime(record, identifier)
         deferred = record.get(DEFERRED)
         if deferred:
             current = record["devices"].get(key) or {}
             if physical(identifier) or (identifier == current.get("device") and
                                         offload_host.physical_device_entry(current)):
                 raise deferred_refusal(deferred, key)
+
+    def check_downtime(self, record, identifier):
+        rules = record.get("deviceDowntime", {}).get(identifier)
+        if why := offload_host.scheduled_downtime(rules):
+            raise Refused(why)
 
     def classify(self, current, entry):
         """Classify the device as part of the same write that changes its entry."""
@@ -463,6 +469,7 @@ class Record(reservations.Record):
     def takeable(self, value, key):
         if key == FOREGROUND: return super().takeable(value, key)
         entry = value["devices"].get(key) or {}
+        self.check_downtime(value, entry.get("device"))
         if not entry.get("device"):
             raise Refused(f"{key} records no physical device yet; its first reservation, `devices reserve "
                           f"{shlex.quote(key)} --device ID`, records the device. Nothing was changed")
@@ -1216,6 +1223,7 @@ def main(argv=None, project=None):
                              "first served, and reserve it; prints the entry")
     commands.choices["status"].add_argument("--json", action="store_true", help="print each device's key, declared use, "
                                             "declaration and readings as JSON, in place of the text")
+    downtime.arguments(commands)
     declare = commands.add_parser("declare", help="the owner's declaration of a physical device: the ways a Mac may "
                                   "reach it, in order, and what it means when no Mac does; it changes no entry")
     declare.add_argument("key")
@@ -1289,6 +1297,22 @@ def main(argv=None, project=None):
         record = Record()
         if args.action == "status":
             status(record, owner=reservations.status_owner(args), as_json=args.json)
+        elif args.action == "downtime":
+            with record.transaction() as (value, write):
+                if value.get(DEFERRED):
+                    raise Refused("use the Mac that keeps physical device reservations")
+                identifier = (value["devices"].get(args.target) or {}).get("device")
+                if not physical(identifier):
+                    raise Refused("choose a recorded physical device")
+                schedules = value.setdefault("deviceDowntime", {})
+                resource = {"downtime": schedules.get(identifier, {})}
+                downtime.edit(resource, args)
+                if args.change != "list":
+                    if resource:
+                        schedules[identifier] = resource["downtime"]
+                    else:
+                        schedules.pop(identifier, None)
+                    write()
         elif args.action == "declare":
             if args.clear and (args.reach or args.cable_on or args.absent or args.use):
                 raise ValueError("--clear removes the declaration, and takes no --reach, --cable-on, --absent or "

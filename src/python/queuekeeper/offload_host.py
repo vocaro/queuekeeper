@@ -46,7 +46,8 @@ with any other value only names them, for `qk farm setup` (add_zsh_lines).
 import base64
 import contextlib
 import ctypes
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import hashlib
 import fcntl
 import getpass
@@ -1995,11 +1996,70 @@ def local_pause():
     return admission_directory() / "local-pause"
 
 
+DAYS = "mon tue wed thu fri sat sun".split()
+
+
+def downtime_intervals(rule, now):
+    try:
+        zone = ZoneInfo(rule["zone"])
+    except ZoneInfoNotFoundError:
+        raise ValueError(f"unknown time zone {rule['zone']}") from None
+    days = rule["days"]
+    pattern = "%H:%M" if days else "%Y-%m-%dT%H:%M"
+    start, end = (datetime.strptime(rule[key], pattern) for key in ("start", "end"))
+    if not days:
+        if end <= start:
+            raise ValueError("end must follow start")
+        yield start.replace(tzinfo=zone).astimezone(timezone.utc), end.replace(tzinfo=zone).astimezone(timezone.utc)
+        return
+    if not set(days) <= set(DAYS):
+        raise ValueError("use comma-separated days from " + ",".join(DAYS))
+    today = now.astimezone(zone).date()
+    for offset in range(-1, 9):
+        day = today + timedelta(days=offset)
+        if DAYS[day.weekday()] in days:
+            first = datetime.combine(day, start.time(), zone)
+            last = datetime.combine(day + timedelta(days=int(end <= start)), end.time(), zone)
+            yield first.astimezone(timezone.utc), last.astimezone(timezone.utc)
+
+
+def scheduled_downtime(rules, now=None):
+    if not rules:
+        return None
+    now = now or datetime.now(timezone.utc)
+    until = now
+    continuous = False
+    reasons = []
+    windows = sorted((start, end, rule["reason"] or name) for name, rule in rules.items()
+                     for start, end in downtime_intervals(rule, now))
+    for start, end, reason in windows:
+        if start > until:
+            break
+        if end > until:
+            reasons.append(reason)
+            until = end
+            if start > now + timedelta(days=7) and all(rule["days"] for rule in rules.values()):
+                continuous = True
+    if reasons:
+        finish = "weekly without a break" if continuous else f"until {until.isoformat()}"
+        return f"scheduled downtime {finish} ({', '.join(dict.fromkeys(reasons))})"
+
+
+def local_downtime():
+    try:
+        rules = json.loads((admission_directory() / "farm.json").read_text()).get("downtime")
+    except FileNotFoundError:
+        return None
+    except (ValueError, AttributeError, OSError):
+        return "cannot read local downtime"
+    return scheduled_downtime(rules)
+
+
 def locally_paused():
     try:
         local_pause().stat()
     except FileNotFoundError:
-        return False
+        return bool(local_downtime())
     return True
 
 

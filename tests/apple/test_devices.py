@@ -87,6 +87,18 @@ class DeviceRecordTests(unittest.TestCase):
         return self.record.release("iPhone", owner="session-a", revision=entry["revision"], outcome="o",
                                    restoration="r")
 
+    def test_scheduled_device_refuses_take_and_direct_reservation(self):
+        entry = self.released_phone()
+        args = ("downtime", "iPhone")
+        self.assertEqual(self.cli(*args, "add", "work", "--zone", "UTC", "--days", "mon,tue,wed,thu,fri,sat,sun",
+                                  "--start", "00:00", "--end", "00:00")[0], 0)
+        with self.assertRaisesRegex(devices.Refused, "scheduled downtime"):
+            self.reserve(revision=entry["revision"])
+        with self.assertRaisesRegex(devices.Refused, "scheduled downtime"):
+            self.record.take("iPhone", owner="second", purpose="check", release_by=later(), timeout=1)
+        self.assertEqual(self.cli(*args, "remove", "work")[0], 0)
+        self.reserve(revision=entry["revision"])
+
     def test_the_iphone_is_taken_in_turn_as_the_ipad_is(self):
         # The owner's decision of 2026-11-06: neither take checks an approval; asking the owner before using
         # the iPhone, his personal phone, is between the session and the owner.

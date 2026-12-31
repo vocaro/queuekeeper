@@ -3318,6 +3318,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         raise ToolchainMisconfigured(reason, "repair the named toolchain on the Mac")
     # Work sent to a Mac paused by now was sent there by name. A pause from here on finds it waiting, while the
     # commits are still being sent too, which can take minutes.
+    if host:
+        for mac in farm.read():
+            if mac["ssh"] == host and (why := offload_host.scheduled_downtime(mac.get("downtime"))):
+                raise Paused(f"{mac['name']} {why}")
     sent_to_paused = host in farm.resting()
     preserve = preserve_results()
     toolkit = Path(TOOLKIT_ROOT).resolve()
