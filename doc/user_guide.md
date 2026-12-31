@@ -2641,15 +2641,17 @@ succeeds, and expires after `--hours` (2 unless you say otherwise, at most 24). 
 that Mac, and `--revoke ID` withdraws one. Then start the lane with `qk run LANE`, or
 `qk remote run --host NAME LANE` if several Macs have the profile.
 
-**What the run can reach.** The VM's Ethernet stays disconnected. Its only way out is a proxy on its Mac, which
+**What the run can reach.** The VM's Ethernet still leads to no network. Its only way out is a proxy on its Mac, which
 admits the named hosts and ports and nothing else. A name that leads to a private or local address is refused, so no host
 in the list opens the Mac or your local network. Only public IPv4 addresses are used. Before the lane's
 files or secrets are sent, Queuekeeper checks from inside the VM that it cannot connect directly and that the proxy
 refuses an unnamed host. If either check fails, nothing runs. A run
 without an approval ends with exit 78 before a VM is made. The merge queue refuses a lane that names hosts.
 
-**How programs use it.** The lane's command gets the proxy in `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, in
-both cases of letters. A program that ignores these reaches nothing.
+**How programs use it.** Programs that use TLS, Xcode among them, need no setting: in the VM a named host resolves to a
+relay there, which passes the connection on to that host. Any other name does not exist. Programs that take a proxy
+from the environment find it in `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, in both cases of letters, and can also use
+plain HTTP through it.
 
 **Secrets.** Each `--secret NAME=FILE` names a file on the VM's Mac that only your account can read (`chmod 600`).
 The approval records its path, not its contents. The run finds a copy named `NAME` in the folder that
@@ -2662,6 +2664,24 @@ host you allow: approve only a commit you have read.
 Queuekeeper cannot tell an upload from a download. Put an upload in a lane of its own, so that it needs an approval of its own.
 
 The run's log ends with a line that lists the hosts it reached and those it was refused.
+
+**Signing with Xcode.** To show that a team key alone signs an app, have the lane's command record the state of Xcode's accounts and the
+keychains before and after `xcodebuild`, whether or not it succeeds:
+
+```sh
+defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists
+security list-keychains
+security find-identity -v
+security find-certificate -a -c Distribution
+```
+
+No account is signed in if the first command cannot find its key, or prints a list with nothing in it. The other commands
+should list only the keychains you expect, no valid identity and no certificate. On a Mac with an account the first
+command prints the account's name, so run it in the VM and keep only whether it is empty. Give `xcodebuild` the key with
+`-authenticationKeyPath "$QUEUEKEEPER_GUEST_SECRETS/NAME"`. The run keeps the redacted output in its log, but nothing the lane exports.
+
+Run the export and the upload as two lanes. An upload can reach testers by itself when a TestFlight group has automatic
+distribution, so check that in App Store Connect before you approve the upload.
 
 #### Where each isolation decision is made
 
