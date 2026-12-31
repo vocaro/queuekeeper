@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 
 from . import offload_host, trial
@@ -231,6 +232,19 @@ def checked_name(name, macs, but=None):
     return name
 
 
+def candidate(ssh, name, found, here, macs):
+    """Check an inspected Mac before setup, and again under the farm lock before adding it."""
+    identity = found.get("id")
+    if not identity:
+        raise ValueError(f"{ssh} could not say which Mac it is: its hardware UUID cannot be read there")
+    if here is not None and identity == here:
+        raise ValueError(f"{ssh} reaches this Mac, which takes work already and is not added to its own farm")
+    for mac in macs:
+        if mac.get("id") == identity or mac["ssh"] == ssh:
+            raise ValueError(f"{ssh} reaches {mac['name']}, which the farm has already, reached at {mac['ssh']}")
+    return {"id": identity, "name": checked_name(name or found.get("name") or "", macs), "ssh": ssh}
+
+
 def add(ssh, name=None, *, join, here=None, now=None):
     """Add the Mac that the SSH destination reaches, last in the order, and return it with what join found.
 
@@ -241,16 +255,8 @@ def add(ssh, name=None, *, join, here=None, now=None):
     if not DESTINATION.fullmatch(ssh):
         raise ValueError(f"{ssh!r} is not an SSH destination: name a ~/.ssh/config alias, a host name or USER@HOST")
     found = join(ssh)
-    identity = found.get("id")
-    if not identity:
-        raise ValueError(f"{ssh} could not say which Mac it is: its hardware UUID cannot be read there")
-    if here is not None and identity == here:
-        raise ValueError(f"{ssh} reaches this Mac, which takes work already and is not added to its own farm")
     with changing() as macs:
-        for mac in macs:
-            if mac.get("id") == identity or mac["ssh"] == ssh:
-                raise ValueError(f"{ssh} reaches {mac['name']}, which the farm has already, reached at {mac['ssh']}")
-        mac = {"id": identity, "name": checked_name(name or found.get("name") or "", macs), "ssh": ssh,
+        mac = {**candidate(ssh, name, found, here, macs),
                "state": ACTIVE, "added": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")}
         macs.append(mac)
     return mac, found
@@ -584,9 +590,13 @@ def main(argv):
                                     "written into that Mac's own settings")
     marking.add_argument("name", help="a Mac of the farm, or `here` for the Mac this runs on")
     marking.add_argument("--off", action="store_true")
-    preparing = operations.add_parser("setup", help="show what a Mac needs for the toolchains of every project known "
-                                      "here, and which work it takes now; with --project or --toolchain, install those")
-    preparing.add_argument("name")
+    preparing = operations.add_parser("setup", help="check a Mac or install selected toolchains. With --add, prepare "
+                                      "an SSH destination and register it when ready")
+    preparing.add_argument("name", metavar="NAME_OR_DESTINATION")
+    preparing.add_argument("--add", action="store_true", help="prepare an SSH destination, then add it only after "
+                           "the common tools, selected toolchains and trials pass (all projects by default)")
+    preparing.add_argument("--name", dest="farm_name", help="with --add, the name to give the new Mac")
+    preparing.add_argument("--plan", action="store_true", help="with --add, show what is needed without installing or adding")
     preparing.add_argument("--project", action="append", default=[], help="install this project's toolchains (repeatable)")
     preparing.add_argument("--toolchain", action="append", default=[], metavar="LABEL",
                            help="install only this toolchain, of the projects named or of all (repeatable)")
@@ -682,6 +692,16 @@ def main(argv):
             print(f"Foreground lanes now go to: {', '.join(taken) or 'no Mac'}")
         elif args.operation == "setup":
             from . import mac_setup
+            if args.add:
+                if args.zsh_lines: raise ValueError("--zsh-lines goes alone")
+                if args.plan and args.allow_shared_changes: raise ValueError("--allow-shared-changes needs an install")
+                try:
+                    return mac_setup.onboard(args.name, args.farm_name, args.project, args.toolchain,
+                                             plan=args.plan, approved=args.allow_shared_changes)
+                except (OSError, subprocess.SubprocessError, ImportError) as error:
+                    print(f"qk farm setup: {args.name} not added: {error}", file=sys.stderr)
+                    return 1
+            if args.plan or args.farm_name is not None: raise ValueError("--plan and --name need --add")
             if args.zsh_lines:
                 if args.project or args.toolchain or args.allow_shared_changes: raise ValueError("--zsh-lines goes alone")
                 return mac_setup.add_zsh_lines(args.name)

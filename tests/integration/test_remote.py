@@ -36,7 +36,7 @@ from queuekeeper_apple import disk as apple_disk, doctor as apple_doctor, host_h
 from queuekeeper_apple.simulators import runtimes as simulator_runtimes
 from queuekeeper_apple.simulators import runtime_host
 from queuekeeper_mobile import devices
-from queuekeeper import disk as disk_module, plugins
+from queuekeeper import disk as disk_module, plugins, toolchain_install
 from queuekeeper import waiting
 import host_isolation
 from test_support import apple_host
@@ -708,6 +708,23 @@ class RemoteTests(RemoteCase):
             self.assertEqual(status, 0, output + error)
             self.assertNotIn(notice, error)
             self.assertIn("has runtime setting", (self.project / ".build/queuekeeper/purchases/run.log").read_text())
+
+    def test_setup_dispatches_a_landed_checkout_to_an_unregistered_mac_before_adding_it(self):
+        from queuekeeper import mac_setup
+        (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example"}))
+        commit_all(self.project)
+        landed = git(self.project, "rev-parse", "HEAD")
+        projects = {"Example": {"root": self.project, "revision": landed, "toolchains": {}, "lanes": {}}}
+        (self.project / "queuekeeper.json").write_text("a local edit")
+        with farm_fixture.only(), patch.object(config, "TOOLKIT_ROOT", self.toolkit), \
+                patch.object(mac_setup, "known", return_value=(projects, [])), \
+                patch.object(offload_host, "hardware_id", return_value="LOCAL"), \
+                patch.dict(os.environ, {offload_host.HARDWARE_VARIABLE: "OTHER"}), \
+                patch.object(remote, "setup", return_value=0):
+            status, output, error = self.qk("farm", "setup", "fake", "--add", "--name", "studio")
+            self.assertEqual(status, 0, output + error)
+            self.assertEqual(git(self.checkout(0), "rev-parse", "HEAD"), landed)
+            self.assertEqual(farm.find("studio")["id"], "OTHER")
 
     def test_a_lane_runs_at_the_commit_on_the_farm_mac_after_its_provision_lane(self):
         status, output, error = self.qk("remote", "run", "check")
@@ -2111,6 +2128,7 @@ case "$1" in
     --prefix) echo "$prefix" ;;
     install)
         shift
+        if [ "$1" = --dry-run ]; then shift; echo "==> Would install $# formulae"; echo "$*"; exit 0; fi
         echo "$*" >> "$prefix/installs.log"
         for formula in "$@"; do
             echo '{"formulae": [{"installed": [{"version": "1"}]}]}' > "$prefix/installed-$formula"
@@ -2292,6 +2310,45 @@ class RemoteSetupTests(unittest.TestCase):
         self.assertEqual(status, 1)
         for line in ["MISSING Homebrew's python3 first", "MISSING numpy"]:
             self.assertIn(line, output)
+
+    def test_a_mac_without_a_checkout_installs_with_temporary_admission(self):
+        self.setup_version_checks()
+        checkouts = self.home / "Development"
+        os.environ.update(FAKE_SLOTS=str(self.home / "slots"), FAKE_GATE=str(self.home / "gate"),
+                          QUEUEKEEPER_CHECKOUTS_DIR=str(checkouts))
+        host_isolation.executable(self.project / "prepare.sh", '#!/bin/sh\necho prepared > "$HOME/prepared"\n')
+        declaration = {"schemaVersion": 1, "name": "Example", "toolchains": {"demo": {"tools": {
+            "demo": {"provider": "script", "script": "prepare.sh", "verify": {"path": "~/prepared"}}
+        }}}}
+        (self.project / "queuekeeper.json").write_text(json.dumps(declaration))
+        git(self.project, "init", "-q", "-b", "main")
+        commit_all(self.project)
+        revision = git(self.project, "rev-parse", "HEAD")
+        with contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(output):
+            status = toolchain_install.install(self.project, "fake", ["demo"], revision, approved=True, bootstrap=True)
+        self.assertEqual(status, 0, output.getvalue())
+        self.assertEqual((self.home / "prepared").read_text(), "prepared\n")
+        self.assertFalse((checkouts / "queuekeeper").exists())
+
+    def test_a_partial_report_cannot_qualify_a_new_mac(self):
+        absent = lambda: ("platform ", ":", lambda _: ("ok", True))
+        answer = "\n".join(["ok      python3 is 3.14 or newer", *(f"ok      {name}" for name in remote.formulae())])
+        with patch.object(plugins, "REMOTE_SETUP_CHECKS", [absent]), contextlib.redirect_stdout(StringIO()), \
+                contextlib.redirect_stderr(StringIO()) as errors, \
+                patch.object(remote, "ssh", return_value=Mock(returncode=0, stdout=answer)):
+            self.assertEqual(remote.setup("fake", [], True, missing_only=True), 1)
+        self.assertIn("incomplete setup checks", errors.getvalue())
+
+    def test_setup_before_adding_installs_only_missing_formulae_even_with_a_platform_mismatch(self):
+        self.setup_version_checks()
+        (self.prefix / "installed-uv").unlink()
+        mismatch = lambda: ("platform ", 'echo "platform wrong"', lambda line: ("MISSING expected version", False))
+        with patch.object(plugins, "REMOTE_SETUP_CHECKS", [mismatch]), contextlib.redirect_stdout(StringIO()) as output:
+            for _ in range(2):
+                self.assertEqual(remote.setup("fake", [], False, missing_only=True), 1)
+        self.assertIn("MISSING expected version", output.getvalue())
+        self.assertEqual(self.installs(), ["uv"])
+        self.assertEqual(remote.setup("fake", [], True), 0)
 
     def test_check_reports_named_formula_versions_and_only_warns_when_they_differ(self):
         self.setup_version_checks()

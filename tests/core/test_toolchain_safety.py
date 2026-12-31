@@ -61,6 +61,23 @@ class Previews(unittest.TestCase):
             with self.subTest(answer=answer), self.assertRaises(ValueError):
                 safety.upgrades_in(answer)
 
+    def test_common_tools_review_homebrew_changes_before_installing_anything(self):
+        inventory = subprocess.CompletedProcess([], 0, '{"formulae":[{"installed":[]}]}', "")
+        # Homebrew's preview from a Mac that lacks all three.
+        fresh = "==> Would install 3 formulae:\nuv shellcheck xcodegen\n"
+        for preview, approved, runs in ((fresh, False, True), (UPGRADE, False, False), (UPGRADE, True, True),
+                                        ("", False, False)):
+            with self.subTest(preview=preview, approved=approved), \
+                    patch.object(safety, "brew", side_effect=[inventory] * 3 + [subprocess.CompletedProcess([], 0, preview, "")]), \
+                    patch.object(subprocess, "call", return_value=0) as install:
+                names = ["uv", "shellcheck", "xcodegen"]
+                if runs:
+                    self.assertEqual(safety.common_tools(names, approved), 0)
+                    self.assertEqual(install.call_args.args[0], ["brew", "install", *names])
+                else:
+                    with self.assertRaises(SystemExit): safety.common_tools(names, approved)
+                    install.assert_not_called()
+
     def test_what_an_install_would_download_is_named_by_kind(self):
         step = {"label": "rust", "tool": "rustc", "provider": "brew", "argv": ["brew", "install", "rust"]}
         self.assertEqual(safety.downloads(step, {}, run=self.brew(UPGRADE)),

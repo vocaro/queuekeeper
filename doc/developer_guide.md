@@ -2201,6 +2201,20 @@ covers placement and setup as a user sees them; this is the mechanism, in `remot
 `offload_host.py` and `farm.py`. `qk run`, `qk admit`, `qk remote run` and `qk remote admit` all
 send work the same way.
 
+### Checking a Mac before registration
+
+`mac_setup.onboard` uses the SSH destination directly. It asks `offload_host.join` for the hardware
+identity without moving any old checkouts. For the platform checks it loads only components of this
+toolkit selected by landed configurations. Project plugin paths stay out of the operator process.
+`remote.setup` inventories and installs missing formulae under the receiving Mac's setup lock.
+The toolchain installer can carry the committed core in its bounded request so a Mac with no checkout
+can still take exclusive admission for installation.
+
+The same lane trials and exclusions serve both new and registered Macs. A final admitted command
+from a landed checkout exercises dispatch even when there were no lanes to try. The receiver checks
+its identity again before adopting any old directory. `farm.add` checks for duplicates under the farm
+lock and publishes the Mac only at the end.
+
 ### Environment registrations
 
 The [farm commands](user_guide.md#registering-environments) run before project plugins load.

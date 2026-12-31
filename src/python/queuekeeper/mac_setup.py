@@ -12,7 +12,8 @@ import shlex
 import subprocess
 import sys
 
-from . import config, git_state, offload_host, remote, toolchain_install, toolchain_plan, toolchain_safety, toolchains, worktree_ownership
+from . import checkout, config, farm, git_state, offload_host, plugins, remote, toolchain_install, toolchain_plan
+from . import toolchain_safety, toolchains, worktree_ownership
 from .placement import lane_needs, settings_reading
 
 BY_HAND = ("Xcode and its Metal Toolchain, simulator runtimes, a GitHub token, keychains, plugin folders and power "
@@ -25,14 +26,17 @@ UNTRIED = "it has not passed there yet: `qk farm setup` tries it"
 
 def known():
     """(the landed configuration of each project with a main checkout here, freshly fetched, by name; what is wrong with
-    the others). Each is {"root", "revision", "toolchains", "lanes"}, its lanes with the project's labels given."""
+    the others). Each is {"root", "revision", "toolchains", "lanes", "plugins"}, with the project's labels given."""
     found, problems, roots = {}, [], toolchain_plan.checkouts()
     fetch = lambda root: git_state.git(root, "fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
     with ThreadPoolExecutor(8) as pool: fetches = list(pool.map(fetch, roots))
     for root, fetched in zip(roots, fetches):
         commit = git_state.git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
         source = git_state.git(root, "show", f"{commit}:queuekeeper.json") if commit else None
-        if not source: continue  # no Queuekeeper project
+        if source is None:
+            if fetched is None and (root / config.FILE).is_file():
+                problems.append(f"{root.name}: cannot fetch its landed configuration")
+            continue
         if fetched is None: problems.append(f"{root.name}: its main could not be fetched, so this is what it had landed before")
         try:
             declared = json.loads(source)
@@ -40,7 +44,11 @@ def known():
             toolchains.validate(tools)
             config.project_labels_given(declared.get("labels", []), lanes)
             config.toolchains_apart(tools, lanes)
-            found[declared["name"]] = {"root": root, "revision": commit, "toolchains": tools, "lanes": lanes}
+            if declared["name"] in found:
+                problems.append(f"{root.name}: more than one checkout declares {declared['name']}")
+                continue
+            found[declared["name"]] = {"root": root, "revision": commit, "toolchains": tools, "lanes": lanes,
+                                       "plugins": config.plugins(declared.get("plugins", []))}
         except (ValueError, KeyError, AttributeError, TypeError) as error:
             problems.append(f"{root.name}: its landed queuekeeper.json cannot be read: {error}")
     return found, problems
@@ -167,24 +175,113 @@ def add_zsh_lines(name):
     return 0
 
 
+def platform_tools(projects):
+    """Only load platform packages shipped with this toolkit. A project's own plugin must never run here."""
+    components = checkout.components()
+    wanted = set()
+    for project in projects.values():
+        for entry in project.get("plugins", []):
+            if isinstance(entry, dict) and "path" in entry: continue
+            name = entry.get("module") if isinstance(entry, dict) else entry
+            if name in components: wanted.add(name)
+    if wanted:
+        # The launcher activates the workspace. Check dependencies too, before importing any module.
+        pending, seen = list(wanted), set()
+        while pending:
+            name = pending.pop()
+            if name in seen: continue
+            seen.add(name)
+            component = components[name]
+            if checkout.import_paths(name) != [(checkout.ROOT / component["source"]).resolve()]:
+                raise ValueError(f"{name} must come from this Queuekeeper checkout for farm setup")
+            pending.extend(component.get("requires", ()))
+        plugins.load(sorted(wanted))
+
+
+def onboard(host, name, projects_named, labels, *, plan, approved):
+    """Keep the candidate out of placement until it passes. A retry never resumes an existing Mac."""
+    if not farm.DESTINATION.fullmatch(host) or host.lower() in farm.RESERVED:
+        raise ValueError(f"{host!r} is not an SSH destination for a new Mac")
+    offload_host.environment_operator()
+    here = offload_host.hardware_id()
+    if not here: raise ValueError("cannot identify this Mac, so setup cannot add another")
+    found = remote.join(host, inspect=True)
+    macs = farm.read()
+    for mac in macs:
+        if mac.get("id") and mac["id"] == found.get("id") and mac["ssh"] == host and (
+                name is None or name == mac["name"]):
+            print(f"Already registered: {farm.line(mac)}. Nothing changed.")
+            return 0
+        if mac["name"].lower() == host.lower():
+            raise ValueError(f"{host} already names a farm Mac, choose another SSH alias")
+    candidate = farm.candidate(host, name, found, here, macs)
+    projects, problems = known()
+    if problems or not projects:
+        for problem in problems: print(f"  problem: {problem}")
+        if not projects: print("No landed project found. Check QUEUEKEEPER_CHECKOUTS_DIR.")
+        print(f"{host} not added: cannot establish which tools are needed.")
+        return 1
+    wanted = chosen(projects, projects_named, labels)
+    platform_tools(projects)
+    print(f"Checking {host} before adding it as {candidate['name']}", flush=True)
+    status = prepare(host, projects, wanted, [], install=not plan, approved=approved, adding=True)
+    if plan:
+        print("Plan only. Repeat without --plan to install missing formulae and selected toolchains, then test and add the Mac.")
+        print(f"Owner steps as needed: {BY_HAND}.")
+        return status
+    if status:
+        print(f"{host} not added. Resolve the reported problems and repeat the same setup command.")
+        return status
+    trial = next(iter(projects_named or wanted or projects))
+    project = projects[trial]
+    print(f"Testing admission on {host} with {trial} at {project['revision'][:12]}", flush=True)
+    with worktree_ownership.scratch(project["root"], project["revision"], "setup", "qk farm setup tests admission",
+                                    project["root"].name) as tree:
+        smoke = subprocess.run([sys.executable, str(config.TOOLKIT_ROOT / "bin/qk"), "--project", str(tree),
+                                "remote", "admit", "--host", host, "--timeout", "300", "--time-limit", "60",
+                                "--", "python3", "--version"])
+    if smoke.returncode:
+        print(f"{host} not added: the admission trial exited {smoke.returncode}. Repeat setup after fixing it.")
+        return 1
+
+    mac, _ = farm.add(host, candidate["name"], join=lambda ssh: remote.join(ssh, expected=candidate["id"]), here=here)
+    print(f"Added {farm.line(mac)}")
+    return 0
+
+
 def main(name, projects_named=(), labels=(), *, approved=False):
     host = remote.farm.find(name)["ssh"]
-    mac = remote.called(host)
     install = bool(projects_named or labels)
     if approved and not install:
         raise ValueError(f"{toolchain_safety.APPROVE} goes with an install: name what to install with --project or --toolchain")
     projects, problems = known()
     wanted = chosen(projects, projects_named, labels)
-    print(f"{mac}: {'installing for' if install else 'plan for'} {', '.join(wanted) or 'no project, as none declares a toolchain'}")
+    return prepare(host, projects, wanted, problems, install=install, approved=approved)
+
+
+def prepare(host, projects, wanted, problems, *, install, approved, adding=False):
+    mac = remote.called(host)
+    if adding:
+        print(f"{mac}: {'installing' if install else 'plan for'} common tools"
+              + (f" and toolchains for {', '.join(wanted)}" if wanted else ""))
+    else:
+        print(f"{mac}: {'installing for' if install else 'plan for'} {', '.join(wanted) or 'no project, as none declares a toolchain'}")
     for problem in problems: print(f"  problem: {problem}")
     print("\nTools every project's gates use:", flush=True)
-    common = remote.setup(host, [], True)
-    if common: print(f"  To install them: `{shlex.join(['qk', 'remote', 'setup', '--host', mac])}`")
-    show_zsh_lines(host)
+    if adding:
+        common = remote.setup(host, [], not install, missing_only=True, approved=approved)
+        if common and install:
+            print("Setup installs missing Homebrew tools. The owner handles platform requirements such as Xcode.")
+            print("No project installation or trial started.")
+            return 1
+    else:
+        common = remote.setup(host, [], True)
+        if common: print(f"  To install them: `{shlex.join(['qk', 'remote', 'setup', '--host', mac])}`")
+        show_zsh_lines(host)
     failed, stopped, waiting = [], None, {}
     if install:
         before = remote.capacity_there(host)
-        if why := settings_reading(before): raise ValueError(f"{mac}'s settings cannot be read, so nothing was installed: {why}")
+        if why := settings_reading(before): raise ValueError(f"{mac}'s settings cannot be read, so no toolchains were installed: {why}")
     for project, wants in wanted.items():
         print(flush=True)
         root, revision = projects[project]["root"], projects[project]["revision"]
@@ -194,7 +291,8 @@ def main(name, projects_named=(), labels=(), *, approved=False):
                 # Before the tools pass, so that no lane goes there untried. An install that stops leaves this in place.
                 lanes = untried(host, project, projects[project], wants, before)
                 for lane in lanes: remote.exclude(host, "lanes", f"{project}/{lane}", UNTRIED)
-            status = (toolchain_install.install(root, host, wants, revision, approved=approved, kept=report) if install
+            status = (toolchain_install.install(root, host, wants, revision, approved=approved, kept=report,
+                                                bootstrap=adding) if install
                       else remote.plan_declared_toolchains(root, host, wants, revision))
         except (OSError, ValueError, remote.Unavailable) as error:
             print(f"{project}: {error}", file=sys.stderr)
@@ -211,17 +309,30 @@ def main(name, projects_named=(), labels=(), *, approved=False):
         if report.get("broken"):
             stopped = project
             break  # The Mac's shared tools are damaged: nothing more is changed until they are repaired.
+    if adding and not install: return int(bool(failed or common))
     try: reading = remote.capacity_there(host)
     except remote.Unavailable as error: reading = str(error)
-    takes(host, projects, reading)
+    if not adding:
+        takes(host, projects, reading)
+    elif not failed:
+        if why := settings_reading(reading):
+            print(f"Cannot verify {mac}'s settings: {why}")
+            return 1
+        for name, wants in wanted.items():
+            if why := check(host, name, projects[name], wants):
+                print(f"Final check of {name} failed: {why}")
+                return 1
+        if remote.setup(host, [], True, missing_only=True): return 1
     if waiting:
         print(f"\nKept off {mac} until they pass there:")
         for lane, why in waiting.items(): print(f"  {lane}: {why}")
-        print("Repair the Mac and run the same command again, which tries them again, or give your own reason to keep one "
-              f"off: `qk farm exclude {mac} --lane {next(iter(waiting))} --reason WHY`")
+        if not adding:
+            print("Repair the Mac and run the same command again, which tries them again, or give your own reason to keep one "
+                  f"off: `qk farm exclude {mac} --lane {next(iter(waiting))} --reason WHY`")
     if failed:
         print(f"\nNeeds you: {', '.join(failed)}, for the reasons above."
               + (f" Setup stopped at {stopped}, since an install broke a tool of another project." if stopped else ""))
+    if adding: return int(bool(failed))
     print(f"\nNot checked here, and done by hand on {mac}: {BY_HAND}.")
     if install: print("To go on, run the same command again: it skips what passes its check.")
     elif wanted:

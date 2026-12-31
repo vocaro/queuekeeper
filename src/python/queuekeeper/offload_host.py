@@ -983,7 +983,9 @@ def link(old, new):
 def join(request):
     """What `qk farm add` asks of a Mac it adds: its hardware UUID and its own name, and its earlier directory moved
     to request["root"] (adopt_root)."""
-    return {"id": hardware_id(), "name": mac_name(), **adopt_root(request["root"])}
+    found = {"id": hardware_id(), "name": mac_name()}
+    if request.get("inspect") or request.get("expected", found["id"]) != found["id"]: return found
+    return {**found, **adopt_root(request["root"])}
 
 
 SCREEN_KEYS = ("CGSSessionScreenIsLocked", "IOConsoleLocked")
