@@ -468,21 +468,27 @@ redaction, and `tart_relay` in the Mac desktop package carries the VM's connecti
 - **Approval.** `execution.receive` looks for a covering approval before admission, so that an unapproved run takes no
   place, and uses it up once admitted, before the VM is made. The registration's contract still says `network: none`: the
   approval belongs to a run, not to a profile.
-- **Relay.** The VM keeps the disconnected socket as its Ethernet. A front process in it listens on localhost and passes each
+- **Ethernet.** Xcode and `URLSession` take no proxy from the environment, and report that they are offline on a Mac without
+  a default route. The VM's test account cannot set a system proxy. So `tart_ethernet` answers at the Mac's end of the VM's Ethernet, which
+  otherwise nobody reads. It gives the VM an address by DHCP and answers DNS: a named host is `127.0.0.1`, where the VM's
+  relay listens on that port, and any other name does not exist. It forwards no packet. It starts only after `verify_guest`
+  has checked the VM without a network, as for every other run.
+- **Relay.** A front process in the VM listens on localhost and passes each
   connection's descriptor to a waiting carrier, a `tart exec -i` of its own whose input and output end on the Mac. One
   exec for each connection avoids a multiplexing protocol, and keeps Tart's limit of about 32 MB sent to the guest on one
   exec ([openai/tart#1492](https://github.com/openai/tart/issues/1492)) to a single connection. A download
   larger than that on one connection fails.
 - **Policy.** `PublicProxy` is the [sandbox](user_guide.md#sandboxing-a-lane)'s proxy with one more rule: it resolves a name
-  itself, refuses it if any address is not public IPv4, and connects to the address it checked. Everything in the VM is
-  untrusted, so no decision is made there.
+  itself, refuses it if any address is not public IPv4, and connects to the address it checked. For a connection made
+  without a proxy it reads the host from the TLS client's first message, and it closes one that names none. Everything in
+  the VM is untrusted, so no decision is made there.
 - **Proof before work.** `Relay.open` has the VM try public addresses and each of the Mac's own directly, and ask the proxy
   for an unnamed host. Any answer to the first, or anything but a refusal of the second, ends the attempt before the
   workload or a secret is sent. If the front process ends during the run, the run is canceled without a verdict.
 - **Secrets** are read when the approval is used, held in memory, and sent in the bootstrap's request, never in the workload,
   whose identity is journaled. `Redactor` cleans the output before it is printed or retained.
 
-`core.test_guest_network` and `mac_desktop.test_tart_relay` cover these on this Mac, with both of the VM's processes run
+`core.test_guest_network`, `mac_desktop.test_tart_relay` and `mac_desktop.test_tart_ethernet` cover these on this Mac, with both of the VM's processes run
 locally. `mac_desktop.test_tart_attempt` covers the whole attempt with a synthetic Tart.
 
 ### Trusted providers
