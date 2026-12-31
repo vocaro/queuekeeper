@@ -490,6 +490,8 @@ def environment_arguments(operations):
     listing = actions.add_parser("list", help="read the physical Macs without starting an environment")
     listing.add_argument("--host", help="only this farm Mac or here (default: all)")
     listing.add_argument("--json", action="store_true")
+    from . import guest_network
+    guest_network.arguments(actions)
     for action, help_text in (("add", "register a local source"), ("pause", "drain existing reservations"),
                               ("resume", "lift a pause"), ("verify", "validate using a disposable copy"),
                               ("remove", "unregister without deleting the source")):
@@ -513,6 +515,9 @@ def environment_arguments(operations):
 def change_environment(args):
     from . import remote
     offload_host.environment_operator()
+    if args.action == "network":
+        from . import guest_network
+        return guest_network.main(args)
     provider, profile = offload_host.environment_key(args.provider, args.profile)
     parent = environment_parent(args.host)
     if args.action == "setup":

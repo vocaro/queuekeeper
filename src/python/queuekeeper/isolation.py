@@ -20,15 +20,18 @@ class Requirement:
     profile: str
     mode: str = offload_host.STRICT_MODE
     system_keychain: str | None = None
+    network: tuple = ()  # HOST:PORT, each reached only by a run that the VM's operator approved (guest_network)
 
     def _asdict(self):
         return {"kind": self.kind, "profile": self.profile, **(
             {"mode": self.mode} if self.mode != offload_host.STRICT_MODE else {}), **(
-            {"systemKeychain": self.system_keychain} if self.system_keychain else {})}
+            {"systemKeychain": self.system_keychain} if self.system_keychain else {}), **(
+            {"network": list(self.network)} if self.network else {})}
 
     def __str__(self):
         suffix = ":" + self.mode if self.mode != offload_host.STRICT_MODE else ""
-        return f"{self.kind}:{self.profile}{suffix}" + (":" + self.system_keychain if self.system_keychain else "")
+        return (f"{self.kind}:{self.profile}{suffix}" + (":" + self.system_keychain if self.system_keychain else "")
+                + (" network " + ",".join(self.network) if self.network else ""))
 
     def matches(self, contract):
         # Historical strict receipts may predate the recorded contract.
@@ -63,8 +66,19 @@ def declared(project):
     return isinstance(lanes, dict) and any(isinstance(lane, dict) and "isolation" in lane for lane in lanes.values())
 
 
+def endpoints(where, value):
+    """The hosts a VM's lane names, as HOST:PORT or *.DOMAIN:PORT, in one order. An address or any host is refused."""
+    from . import sandbox
+    if (not isinstance(value, (list, tuple)) or not value or any(
+            not isinstance(entry, str) or len(sandbox.hosts([entry])) != 1 or sandbox.is_address(entry.rpartition(":")[0])
+            or int(entry.rpartition(":")[2]) > 65535 for entry in value)):
+        raise Invalid(f"{where} must list hosts by name, each as HOST:PORT or *.DOMAIN:PORT")
+    return tuple(sorted({entry.lower() for entry in value}))
+
+
 def requirement(where, value):
-    if (not isinstance(value, dict) or not {"kind", "profile"} <= set(value) <= {"kind", "profile", "mode", "systemKeychain"}
+    if (not isinstance(value, dict)
+            or not {"kind", "profile"} <= set(value) <= {"kind", "profile", "mode", "systemKeychain", "network"}
             or value["kind"] not in KINDS):
         raise Invalid(f"{where} needs kind (clean-vm), profile and an optional verification mode")
     mode = value.get("mode", offload_host.STRICT_MODE)
@@ -77,16 +91,19 @@ def requirement(where, value):
     system_keychain = value.get("systemKeychain")
     if "systemKeychain" in value and (system_keychain != offload_host.SYSTEM_KEYCHAIN_POLICY or mode != offload_host.FRESH_MODE):
         raise Invalid(f"{where}.systemKeychain requires explicit fresh-provisioning CLI approval")
-    return Requirement(value["kind"], profile, mode, system_keychain)
+    network = endpoints(f"{where}.network", value["network"]) if "network" in value else ()
+    return Requirement(value["kind"], profile, mode, system_keychain, network)
 
 
 def addition(word):
+    word, named, network = word.partition(" network ")  # as str(Requirement) gives it
     parts = word.split(":")
     if len(parts) not in (2, 3, 4):
         raise Invalid("--isolation needs KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]")
     return requirement("--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]", {"kind": parts[0], "profile": parts[1], **(
         {"mode": parts[2]} if len(parts) >= 3 else {}), **(
-        {"systemKeychain": parts[3]} if len(parts) == 4 else {})})
+        {"systemKeychain": parts[3]} if len(parts) == 4 else {}), **(
+        {"network": network.split(",")} if named else {})})
 
 
 def resolve(name, *requests):
@@ -139,6 +156,9 @@ def compatible(project, name, request, *, screen=False):
     if request.system_keychain and (screen or any(lane.get(key) for key in
                                                   ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):
         raise Invalid(f"{where} cannot use systemKeychain for GUI work. {SPLIT}")
+    if request.network and (screen or any(lane.get(key) for key in
+                                          ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):
+        raise Invalid(f"{where} cannot use network for GUI work. {SPLIT}")
     # The worker also runs a short light docs command and the toolkit docs check unadmitted, even
     # when queue.quick doesn't list them. Judge that route without the isolation key itself.
     ordinary = {key: value for key, value in lane.items() if key != "isolation"}

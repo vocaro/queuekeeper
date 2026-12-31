@@ -525,6 +525,10 @@ def doctor_warnings(config, read_there=None, limit=None):
     return warnings
 
 
+class Refused(OSError):
+    """A host that a proxy admits by name and may not reach where the name leads."""
+
+
 class Proxy:
     """An HTTP proxy on localhost for a sandboxed lane that names hosts (hosts): it admits a CONNECT, or a plain request
     in absolute form, to a host and port the lane names, and answers any other 403, recording it (refused). The
@@ -582,6 +586,10 @@ class Proxy:
                 self.open.add(client)
             threading.Thread(target=self.handle, args=(client,), daemon=True).start()
 
+    def connect(self, host, port):
+        """A connection to an admitted host; Refused if it leads somewhere the proxy may not go."""
+        return socket.create_connection((host.strip("[]"), port), timeout=PROXY_TIMEOUT)
+
     def refuse(self, client, target, status="403 Forbidden"):
         if target is not None:
             with self.lock:
@@ -606,7 +614,8 @@ class Proxy:
             if method.upper() == "CONNECT":
                 host, _, port = target.rpartition(":")
                 if not port.isdigit() or not self.admits(host, int(port)): return self.refuse(client, target)
-                upstream = socket.create_connection((host.strip("[]"), int(port)), timeout=PROXY_TIMEOUT)
+                try: upstream = self.connect(host, int(port))
+                except Refused: return self.refuse(client, target)
                 client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 if rest: upstream.sendall(rest)
             else:
@@ -614,7 +623,8 @@ class Proxy:
                 if match is None: return self.refuse(client, None, "400 Bad Request")
                 host, port, path = match.group(1), int(match.group(2) or 80), match.group(3) or "/"
                 if not self.admits(host, port): return self.refuse(client, f"{host}:{port}")
-                upstream = socket.create_connection((host.strip("[]"), port), timeout=PROXY_TIMEOUT)
+                try: upstream = self.connect(host, port)
+                except Refused: return self.refuse(client, f"{host}:{port}")
                 kept = [line for line in lines[1:] if not line.lower().startswith(("proxy-connection:", "proxy-authorization:"))]
                 upstream.sendall("\r\n".join([f"{method} {path} {version}", *kept]).encode("latin-1") + b"\r\n\r\n" + rest)
             with self.lock:

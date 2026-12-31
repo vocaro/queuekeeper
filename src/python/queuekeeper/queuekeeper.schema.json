@@ -411,6 +411,11 @@
               "kind": {"enum": ["clean-vm"]},
               "mode": {"enum": ["strict", "fresh-provisioning"]},
               "systemKeychain": {"const": "allow-system-records"},
+              "network": {
+                "description": "Hosts the VM reaches through a proxy on its Mac, each HOST:PORT or *.DOMAIN:PORT, in a run that the VM's operator approved with qk farm vm network. Without it a VM has no network. Not for the merge queue or GUI work.",
+                "type": "array", "minItems": 1, "uniqueItems": true,
+                "items": {"type": "string", "pattern": "^(?:\\*\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+:[1-9][0-9]{0,4}$"}
+              },
               "profile": {
                 "type": "string",
                 "maxLength": 63,

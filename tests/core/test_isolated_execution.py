@@ -335,6 +335,20 @@ def register():
         self.assertEqual(self.backend.events, [])
         self.assertFalse((self.root / 'seen').exists())
 
+    def test_a_networked_lane_needs_its_own_approval_and_never_enters_the_queue(self):
+        named = isolation.requirement('lane', {**REQUIREMENT, 'network': ['example.com:443']})
+        with self.assertRaisesRegex(isolation.Unavailable, 'cannot run in the merge queue'):
+            execution.check_queue(self.project, {'install': named})
+        self.project['lanes']['install']['isolation'] = named._asdict()
+        (self.root / 'queuekeeper.json').write_text(json.dumps(self.project))
+        self.commit(self.root)
+        workload = execution.package(self.root, execution.config.TOOLKIT_ROOT, self.project, 'install', named, [], None)
+        def receive(): return execution.receive(self.root, self.mac, self.first, workload, os.urandom(16).hex())
+        with self.assertRaisesRegex(isolation.Unavailable, 'cannot limit a VM'): receive()
+        self.backend.allow_network = lambda grant: self.fail('nobody approved it')
+        with self.assertRaisesRegex(isolation.Unavailable, 'no approval'): receive()
+        self.assertEqual(self.backend.events, [], 'nothing was made')
+
     def test_queue_executes_the_whole_lane_and_keeps_parent_receipt(self):
         dispatch = 'a' * 32
         with patch.object(remote, 'isolated_placement', return_value=self.place(self.mac)),                 contextlib.redirect_stdout(StringIO()), host_isolation.unrecorded():

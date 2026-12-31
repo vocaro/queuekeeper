@@ -52,6 +52,18 @@ def main():
             python_bin.mkdir(mode=0o700)
             (python_bin / 'python3').symlink_to(sys.executable)
             environment['PATH'] = str(python_bin) + ':' + environment['PATH']
+        if network := request.get('network'):
+            # The host proxies the hosts the operator approved, on this port (tart_relay). The secrets stay outside
+            # the project and its artifacts, in this guest alone.
+            proxy = f"http://127.0.0.1:{network['port']}"
+            for name in ('HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'): environment[name] = environment[name.lower()] = proxy
+            environment['NO_PROXY'] = environment['no_proxy'] = 'localhost,127.0.0.1,::1'
+            secrets = root / 'secrets'
+            secrets.mkdir(mode=0o700)
+            for name, value in network['secrets'].items():
+                with open(os.open(secrets / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+                    stream.write(base64.b64decode(value, validate=True))
+            environment['QUEUEKEEPER_GUEST_SECRETS'] = str(secrets)
         # Run the selected staged toolkit as a fresh process in the standard guest identity.
         selected = directory / 'toolkit'
         code = '''import json, sys
