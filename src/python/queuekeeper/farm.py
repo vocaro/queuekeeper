@@ -24,7 +24,7 @@ import os
 import re
 import sys
 
-from . import offload_host, trial
+from . import downtime, offload_host, trial
 
 FILE = "farm.json"
 VERSION = 1
@@ -66,7 +66,8 @@ def read(found=UNREAD):
     """The farm's Macs, in the order they are tried: each {"id", "name", "ssh", "state", "added"}, and
     "pausedBecause" and PAUSE while paused. No file is no Mac. A file that is not a farm stops whatever reads it, with what is
     wrong, rather than sending work past the Macs it names. A trial's farm has no Mac (trial.py)."""
-    found = contents() if found is UNREAD else found
+    effective = found is UNREAD
+    found = contents() if effective else found
     if found is None: return []
     macs = found.get("macs")
     if not isinstance(macs, list) or found.get("version") != VERSION:
@@ -80,6 +81,8 @@ def read(found=UNREAD):
         raise ValueError(f"{path()} names two Macs alike")
     for mac in macs:
         if PAUSE in mac and not believed(mac): del mac[PAUSE]
+        if effective and mac["state"] == ACTIVE and (why := offload_host.scheduled_downtime(mac.get("downtime"))):
+            mac.update(state=PAUSED, pausedBecause=why)
     return macs
 
 
@@ -563,6 +566,7 @@ def main(argv):
     listing = operations.add_parser("list", help="the farm's Macs, in the order work is offered to them")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--environments", action="store_true", help="include here and read each Mac's environment registry")
+    downtime.arguments(operations)
     environment_arguments(operations)
     adding = operations.add_parser("add", help="add the Mac an SSH destination reaches, after reaching it")
     adding.add_argument("ssh", metavar="DESTINATION", help="a ~/.ssh/config alias, a host name or USER@HOST")
@@ -625,7 +629,7 @@ def main(argv):
             keeper = device_record()
             paused_here = offload_host.locally_paused()
             if paused_here and not getattr(args, "json", False):
-                print("here  paused  resume with `qk farm resume here`")
+                print("here  paused  " + (offload_host.local_downtime() or "resume with `qk farm resume here`"))
             if getattr(args, "json", False):
                 report = {"macs": macs, DEVICE_RECORD: keeper and keeper["name"]}
                 if paused_here: report["localPause"] = True
@@ -640,6 +644,11 @@ def main(argv):
             print(keeper_line())
             return 0
         if trial.active(): raise ValueError(trial.refusal(f"qk farm {args.operation}"))
+        if args.operation == "downtime":
+            with changing() as macs:
+                resource = macs.settings if args.target.lower() in THIS_MAC else find(args.target, macs)
+                downtime.edit(resource, args)
+            return 0
         if args.operation == "restart": return farm_restart.main(args)
         if args.operation == "_restart-receiver": return farm_restart.receive_main(args.request)
         if args.operation == "vm": return change_environment(args)

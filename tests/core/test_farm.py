@@ -40,6 +40,36 @@ class FarmCase(unittest.TestCase):
         return farm.add(ssh, name, join=self.join, here=here)[0]
 
 
+class DowntimeTests(FarmCase):
+    def test_manual_pause_survives_schedule_and_removal(self):
+        self.add("studio.local")
+        args = ["downtime", "Studio"]
+        window = ["add", "holiday", "--start", "2020-01-01T00:00", "--end", "2100-01-01T00:00", "--zone", "UTC"]
+        self.assertEqual(farm.main(args + window), 0)
+        self.assertFalse(farm.destinations())
+        self.assertIn("holiday", farm.resting()["studio.local"])
+        farm.pause("Studio", "repair")
+        self.assertEqual(farm.main(args + ["remove", "holiday"]), 0)
+        self.assertIn("repair", farm.resting()["studio.local"])
+        farm.resume("Studio")
+        self.assertTrue(farm.destinations())
+        self.assertEqual(farm.main(["downtime", "here", *window]), 0)
+        self.assertTrue(offload_host.locally_paused())
+        self.assertEqual(farm.main(["downtime", "here", "remove", "holiday"]), 0)
+        self.assertFalse(offload_host.locally_paused())
+
+    def test_spring_forward_and_overlap(self):
+        weekly = dict(days=["sun"], start="01:00", end="04:00", zone="America/New_York", reason=None)
+        once = dict(days=[], start="2026-03-08T07:30", end="2026-03-08T09:00", zone="UTC", reason=None)
+        rules = {"weekly": weekly, "once": once}
+        def at(hour):
+            return offload_host.scheduled_downtime(rules, datetime(2026, 3, 8, hour, tzinfo=timezone.utc))
+        self.assertIsNone(at(5))
+        self.assertIn("09:00", at(6))
+        self.assertIn("once", at(8))
+        self.assertIsNone(at(9))
+
+
 class RegistryTests(FarmCase):
     def test_no_file_is_a_farm_with_no_mac(self):
         self.assertEqual((farm.read(), farm.destinations(), remote.configured()), ([], (), None))
