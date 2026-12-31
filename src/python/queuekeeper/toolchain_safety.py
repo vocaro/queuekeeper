@@ -466,7 +466,35 @@ def report(plan, env, *, run=brew):
             "approvals": approvals, "lastChecks": readings, "effectivePaths": paths}
 
 
+def common_tools(formulae, approved):
+    """Run under the setup lock, using the system Python until Homebrew's is in place."""
+    env = {**homebrew(os.environ), "HOMEBREW_NO_INSTALL_UPGRADE": "1"}
+    missing = []
+    for name in formulae:
+        info = brew(["info", "--json=v2", name], env)
+        try:
+            if info.returncode: raise ValueError(info.stderr.strip())
+            present = json.loads(info.stdout)["formulae"][0]["installed"]
+            if not isinstance(present, list): raise ValueError("missing Homebrew inventory")
+        except (ValueError, TypeError, IndexError, KeyError) as error:
+            sys.exit(f"setup: cannot check {name}, nothing installed: {error}")
+        print(f"setup: {name} {'present' if present else 'absent'}", flush=True)
+        if not present: missing.append(name)
+    if not missing: return 0
+    command = ["brew", "install", *missing]
+    try:
+        changes = upgrades_in(dry_run({"argv": command}, env, brew))
+        if changes and not approved:
+            packages = ", ".join(change["name"] for change in changes)
+            sys.exit(f"setup: installing {' '.join(missing)} would change {packages}. Review before using {APPROVE}.")
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        sys.exit(f"setup: Homebrew could not preview the install: {error}")
+    print(f"setup: {' '.join(command)}", flush=True)
+    return subprocess.call(command, env=env)
+
+
 if __name__ == "__main__":
     request = json.loads(sys.argv[1])
+    if "common" in request: sys.exit(common_tools(request["common"], request["approved"]))
     print(json.dumps(upgrades(request["plan"], request["upgrade"], os.environ) if "upgrade" in request
                      else report(request["plan"], os.environ)))

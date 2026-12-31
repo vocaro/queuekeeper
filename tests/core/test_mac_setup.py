@@ -2,11 +2,13 @@ import host_isolation  # noqa: F401
 
 import contextlib
 import io
+import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from queuekeeper import config, mac_setup, offload_host, remote, toolchain_install
+from queuekeeper import config, farm, mac_setup, offload_host, remote, toolchain_install
 
 
 def project(name, tools, lanes):
@@ -47,7 +49,8 @@ class MacSetup(unittest.TestCase):
         self.trials.append(lane)
         return Mock(returncode=self.ends.get(lane, 0))
 
-    def install(self, root, host, names, revision, *, approved, kept):
+    def install(self, root, host, names, revision, *, approved, kept, bootstrap):
+        self.assertFalse(bootstrap)
         self.excluded_before = dict(self.said)
         if root.name not in self.reports:
             for name in names: self.failing.pop(name, None)
@@ -172,3 +175,145 @@ class MacSetup(unittest.TestCase):
         self.failing["metal"] = "studio: metal: compiler: missing"
         self.run_setup()
         self.assertEqual((self.trials, self.said), ([], {}))
+
+
+class NewMac(unittest.TestCase):
+    """Use the real farm file, with the two SSH endpoints and the trial process replaced."""
+
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"HEAVY_SLOT_DIR": folder}))
+        self.projects = {"book": project("book", {"tools": {"tools": {}}}, {"render": lane("tools")})}
+        self.problems = []
+        self.machine = {"id": "NEW", "name": "Studio"}
+        self.reading = {"takes": {}, "labels": [], "excludes": {"lanes": {}}}
+        self.events = []
+        self.tools = False
+        self.fail = None
+        self.stub(mac_setup, "known", return_value=(self.projects, self.problems))
+        self.stub(offload_host, "hardware_id", return_value="HERE")
+        self.probe = self.stub(remote, "ask", return_value=self.machine)
+        self.stub(remote, "capacity_there", return_value=self.reading)
+        self.stub(remote, "zsh_lines", return_value=[])
+        self.stub(remote, "plan_declared_toolchains", return_value=0)
+        self.stub(remote, "toolchain_refusal", side_effect=lambda *a, **k: None if self.tools else "missing")
+        self.stub(remote, "setup", side_effect=self.common)
+        self.stub(toolchain_install, "install", side_effect=self.install)
+        self.stub(remote, "exclude", side_effect=self.exclude)
+        self.stub(mac_setup.worktree_ownership, "scratch", side_effect=lambda root, *_: contextlib.nullcontext(root))
+        self.stub(mac_setup.subprocess, "run", side_effect=self.run_there)
+
+    def stub(self, module, name, **kwargs):
+        return self.enterContext(patch.object(module, name, **kwargs))
+
+    def common(self, host, named, check, **kwargs):
+        self.assertEqual(host, "new.local")
+        self.events.append("check" if check else "common")
+        return int(self.fail == "common")
+
+    def exclude(self, host, kind, name, reason):
+        lanes = self.reading["excludes"]["lanes"]
+        if reason: lanes[name] = reason
+        else: del lanes[name]
+
+    def install(self, *args, **kwargs):
+        self.assertTrue(kwargs["bootstrap"])
+        self.assertFalse(farm.read())
+        self.assertIn("book/render", self.reading["excludes"]["lanes"])
+        self.events.append("install")
+        self.tools = self.fail != "install"
+        return int(not self.tools)
+
+    def run_there(self, command, **options):
+        self.assertFalse(farm.read())
+        self.assertEqual(command[command.index("--host") + 1], "new.local")
+        self.events.append("trial" if "run" in command else "smoke")
+        return Mock(returncode=int(self.events[-1] == self.fail))
+
+    def setup_mac(self, *opts):
+        with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(output):
+            status = farm.main(["setup", "new.local", "--add", "--name", "worker", *opts])
+        return status, output.getvalue()
+
+    def test_the_mac_joins_only_after_its_tools_and_trial_pass_and_a_repeat_keeps_its_pause(self):
+        status, output = self.setup_mac()
+        self.assertEqual(status, 0, output)
+        self.assertLess(self.events.index("common"), self.events.index("install"))
+        self.assertLess(self.events.index("install"), self.events.index("trial"))
+        self.assertEqual(farm.find("worker")["id"], "NEW")
+        farm.pause("worker")
+        self.events.clear()
+        self.assertEqual(self.setup_mac()[0], 0)
+        self.assertEqual((self.events, farm.destinations()), ([], ()))
+
+    def test_a_plan_does_not_install_try_or_join(self):
+        status, output = self.setup_mac("--plan", "--project", "book")
+        self.assertEqual(status, 0, output)
+        self.assertEqual((self.events, farm.read()), (["check"], []))
+        self.assertEqual(self.probe.call_args_list[0].args[1], {"join": {"inspect": True}})
+        self.probe.assert_called_once()
+
+    def test_setup_uses_the_toolkits_platform_checks_and_never_loads_a_project_plugin(self):
+        self.projects["book"]["plugins"] = ["queuekeeper_apple", "custom_plugin",
+                                             {"module": "queuekeeper_android", "path": "../project"}]
+        with patch.object(mac_setup.plugins, "load") as load:
+            status, output = self.setup_mac("--plan")
+        self.assertEqual(status, 0, output)
+        load.assert_called_once_with(["queuekeeper_apple"])
+
+    def test_the_operator_cannot_install_from_a_lane_or_mix_a_plan_with_an_install(self):
+        with patch.dict(os.environ, {"QUEUEKEEPER_LANE": "gate"}):
+            self.assertEqual(self.setup_mac()[0], 2)
+        self.assertEqual(self.setup_mac("--plan", "--allow-shared-changes")[0], 2)
+        self.assertEqual(self.setup_mac("--zsh-lines")[0], 2)
+        self.probe.assert_not_called()
+
+    def test_a_failed_common_check_never_reaches_project_installs(self):
+        self.fail = "common"
+        status, output = self.setup_mac()
+        self.assertEqual(status, 1, output)
+        self.assertNotIn("install", self.events)
+        self.assertIn("not added", output)
+        self.assertFalse(farm.read())
+
+    def test_repeating_after_a_failed_install_then_trial_retries_that_lane(self):
+        for failure in ("install", "trial", None):
+            self.fail = failure
+            status, output = self.setup_mac("--project", "book")
+            self.assertEqual(status, int(bool(failure)), output)
+            self.assertEqual(bool(farm.read()), failure is None)
+        self.assertEqual(self.events.count("trial"), 2)
+
+    def test_a_mac_with_no_declared_tools_still_has_to_run_an_admitted_command(self):
+        self.projects.clear()
+        self.projects["plain"] = project("plain", {}, {"gate": lane()})
+        self.fail = "smoke"
+        self.assertEqual(self.setup_mac()[0], 1)
+        self.assertIn("smoke", self.events)
+        self.assertFalse(farm.read())
+
+    def test_a_final_tool_check_can_still_keep_the_mac_out(self):
+        results = iter(["missing", None, "no longer works"])
+        with patch.object(remote, "toolchain_refusal", side_effect=lambda *a, **kw: next(results)):
+            status, output = self.setup_mac()
+        self.assertEqual(status, 1, output)
+        self.assertIn("Final check of book failed: no longer works", output)
+        self.assertNotIn("smoke", self.events)
+        self.assertFalse(farm.read())
+
+    def test_a_changed_identity_or_an_unreadable_inventory_cannot_join(self):
+        self.problems.append("book: cannot fetch")
+        self.assertEqual(self.setup_mac()[0], 1)
+        self.assertFalse(farm.read())
+        self.problems.clear()
+        self.probe.side_effect = [self.machine, {"id": "OTHER", "name": "Studio"}]
+        self.assertNotEqual(self.setup_mac()[0], 0)
+        self.assertFalse(farm.read())
+
+    def test_local_and_duplicate_macs_never_reach_installation(self):
+        self.machine["id"] = "HERE"
+        self.assertEqual(self.setup_mac()[0], 2)
+        self.machine["id"] = "NEW"
+        farm.add("other", "other", join=lambda _: self.machine)
+        self.assertEqual(self.setup_mac()[0], 2)
+        self.assertEqual(self.events, [])

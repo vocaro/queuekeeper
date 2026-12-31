@@ -841,21 +841,21 @@ Have your agent commit the configuration and agent instructions on its branch, t
 
 Once changes land on one Mac, you can add more:
 
-1. On the new Mac, turn on Remote Login and add the first Mac's public key to
+1. On the new Mac, install Homebrew, turn on Remote Login and add the first Mac's public key to
    `~/.ssh/authorized_keys`.
-2. On the first Mac, add the new one by any SSH destination that reaches it without a prompt,
-   a host name or an alias in `~/.ssh/config`. It is called by its own name unless you pass
-   `--name`:
+2. On the first Mac, use a host name or SSH alias that reaches the new Mac without a prompt.
+   Review the plan, then install the tools and register the Mac. It takes its own name unless
+   you pass `--name NAME`.
 
    ```sh
-   qk farm add NAME.local
+   qk farm setup NAME.local --add --plan
+   qk farm setup NAME.local --add
    ```
 
-3. Install the tools it needs, then check every Mac:
+3. If a check fails, such as the Xcode build match, fix it and repeat the second command.
+   Once the Mac joins, check every Mac.
 
    ```sh
-   qk remote setup --host NAME
-   qk farm setup NAME
    qk doctor
    ```
 
@@ -4206,7 +4206,8 @@ The build farm is the Mac you work on plus any other Mac you can reach over SSH.
 ### Adding and removing Macs
 
 ```sh
-qk farm add DESTINATION [--name NAME]   # add a Mac, last in the order
+qk farm setup DESTINATION --add [--name NAME]  # prepare and check a Mac before adding it
+qk farm add DESTINATION [--name NAME]   # add a Mac immediately, last in the order
 qk farm pause here                      # let running work finish on this Mac
 qk farm resume here                     # take new work here again
 qk farm list                            # the Macs, in the order work is offered to them
@@ -5864,7 +5865,7 @@ The owner prepares each added Mac once:
 1. **Remote Login and SSH.** Turn on Remote Login (System Settings, General, Sharing) and add this
    Mac's public key to that Mac's `~/.ssh/authorized_keys`.
 2. **An SSH alias** in this Mac's `~/.ssh/config`, so that `ssh ALIAS true` succeeds without a
-   prompt, then `qk farm add ALIAS`:
+   prompt. For example, use this entry in the SSH configuration.
 
    ```
    Host ALIAS
@@ -5878,7 +5879,7 @@ The owner prepares each added Mac once:
 3. **Xcode.** Install the same Xcode build this Mac uses, at the same path. A Mac with a different
    Xcode at this Mac's developer directory refuses work.
 4. **Homebrew and tools.** Install Homebrew there yourself (its installer asks for that Mac's
-   password), then run `qk remote setup` from this Mac (see Tools, below).
+   password), then run [`qk farm setup ALIAS --add`](#set-up-a-mac-for-your-projects) from this Mac.
 5. **Simulator runtimes**, for Apple projects: `qk remote setup --runtimes` (below).
 6. **Power.** Keep it on power and awake. A sleeping Mac leaves its run unmeasured, and its
    `.local` name resolves only while it is awake on this Mac's network
@@ -5889,8 +5890,8 @@ The owner prepares each added Mac once:
    ([Keychains on another Mac](#keychains-on-another-mac)).
 9. **Plugin folders.** Clone each folder the project's plugins load from beside it
    ([Plugin folders beside a project](#plugin-folders-beside-a-project)).
-10. **Project toolchains.** Install the [toolchains](#declared-toolchains) that projects declare with
-    [`qk farm setup NAME`](#set-up-a-mac-for-your-projects). The Mac needs no label for them, and gets the work of
+10. **Project toolchains.** Setup includes the [toolchains](#declared-toolchains) that projects declare.
+    The Mac needs no label for them, and gets the work of
     their lanes once the tools pass the check. Setup first tries each such lane there once. If one fails on this Mac
     alone, repair the Mac or [exclude the lane](#what-a-mac-takes). A toolchain
     that every command of the project needs, including those no lane selects, such as a render run
@@ -5917,6 +5918,29 @@ folder without first inspecting what it holds. The farm's own working and pinned
 `~/Development/queuekeeper-farm` and `~/Development/queuekeeper-pins`.
 
 #### Set up a Mac for your projects
+
+For a new Mac, start with its SSH destination. The first command checks it without installing or
+registering anything. The second makes the changes.
+
+```sh
+qk farm setup ALIAS --add --name NAME --plan
+qk farm setup ALIAS --add --name NAME
+```
+
+Setup checks the common tools and the platform tools that Queuekeeper supplies for the projects
+known here. It puts Homebrew first on the login path if needed and installs only missing formulae.
+If Homebrew would upgrade an installed package, review the changes before you approve them with
+`--allow-shared-changes`. The Apple check requires the same Xcode build at the same path.
+Setup leaves Xcode, simulator runtimes, credentials and power settings to the owner.
+
+By default `--add` includes every known project's landed toolchains. Use `--project` and
+`--toolchain` to narrow those installs. This choice does not restrict which projects can use the
+Mac once it joins. Setup runs the lane trials below and also sends a short command through
+admission, even when no project declares a toolchain. A failed check or trial leaves the Mac out
+of the farm. Fix the reported problem and repeat the command. A repeat after registration leaves
+the entry and any pause in place. Use `qk farm add` for immediate registration without these checks.
+
+For a registered Mac, use its farm name.
 
 ```sh
 qk farm setup NAME                       # read only: what every project needs there, and what the Mac can take now

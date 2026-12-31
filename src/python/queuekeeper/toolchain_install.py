@@ -407,7 +407,7 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
     return {'passed': toolchains.passed(result), 'toolchains': result}
 
 
-def install(root, there, names, revision, *, json_output=False, approved=False, kept=None, upgrade=()):
+def install(root, there, names, revision, *, json_output=False, approved=False, kept=None, upgrade=(), bootstrap=False):
     """Install the toolchains names as project root has landed them at revision, on the Mac at there or with None on this
     one, and return the exit status. kept, a dict, receives the report. upgrade names each LABEL/TOOL that Homebrew
     brings to its current version although it passes its check, and then nothing else is installed: the caller has shown
@@ -433,6 +433,14 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
                            'toolchain_install': source},
                'request': {'plan': toolchain_plan.for_target(plan), 'scripts': script_bytes(root, plan),
                            'approved': approved}, **({} if there else {'toolkit': str(TOOLKIT_ROOT)})}
+    if bootstrap:
+        # A new Mac can have Homebrew and Python but no checkout to take admission with. Carry just
+        # the launcher's own committed core, never a project's plugin, in the bounded setup request.
+        from . import git_state
+        archive = subprocess.run(['git', '-C', str(TOOLKIT_ROOT), 'archive', '--format=tar.gz', 'HEAD',
+                                  'bin/qk', 'src/python'], env=git_state.environment(), check=True,
+                                 stdout=subprocess.PIPE, timeout=120)
+        request['admission'] = base64.b64encode(archive.stdout).decode()
     data = json.dumps(request)
     if len(data.encode()) > TRANSFER_LIMIT:
         raise ValueError('Toolchain installation request is too large')
@@ -516,6 +524,11 @@ def receiver():
                         Path(os.environ.get('QUEUEKEEPER_CHECKOUTS_DIR', str(Path.home() / 'Development'))) / 'queuekeeper')
         if not checkout.is_absolute():
             raise ValueError('Queuekeeper checkouts directory must be absolute')
+        if 'admission' in request and not (checkout / 'bin/qk').is_file():
+            import io
+            checkout = stage / 'admission'
+            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(request['admission'])), mode='r:gz') as archive:
+                archive.extractall(checkout, filter='data')
         project = checkout
         if not (project / 'queuekeeper.json').is_file():  # As a package manager installs it. Admission needs a project.
             project = stage

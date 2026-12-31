@@ -658,10 +658,16 @@ def chosen(host=None):
     return found
 
 
-def join(host):
+def join(host, *, inspect=False, expected=None):
     """What the Mac at the SSH destination host says of itself as it joins the farm, its earlier directory moved to
-    ROOT (offload_host.join). One that cannot be reached, or cannot run the toolkit, raises as ask does."""
-    return ask(host, {"join": {"root": ROOT}}, timeout=CENSUS_TIMEOUT)
+    ROOT (offload_host.join). Inspection reads only its identity and name. With expected, a different identity
+    stops the move as well as registration. One that cannot be reached raises as ask does."""
+    request = {"inspect": True} if inspect else {"root": ROOT}
+    if expected: request["expected"] = expected
+    found = ask(host, {"join": request}, timeout=CENSUS_TIMEOUT)
+    if expected and found.get("id") != expected:
+        raise ValueError(f"{host} now reaches a different Mac, so it was not added")
+    return found
 
 
 def running_on(host):
@@ -4380,9 +4386,9 @@ fi
 """
 
 
-def install_script(formulae, where="that Mac"):
+def install_script(formulae, where="that Mac", *, missing_only=False, approved=False):
     """Find Homebrew, put it first on the login shell's PATH in ~/.zprofile, and install formulae."""
-    return find_homebrew(where) + f"""\
+    prepare = find_homebrew(where) + f"""\
 # Homebrew's bin must come before /usr/bin, or the system's python3 3.9 shadows Homebrew's, as it
 # did in the build host's login shell, which found brew after /usr/bin (2026-10-26).
 prefix=$("$brew" --prefix)
@@ -4397,6 +4403,12 @@ if [ "$first" = no ]; then
     eval "$("$brew" shellenv)"
     echo "setup: put Homebrew first on the login shell's PATH in ~/.zprofile"
 fi
+"""
+    if missing_only:
+        # Inventory under the detached installer's lock. Homebrew otherwise upgrades named tools on a retry.
+        request = json.dumps({"common": formulae, "approved": approved})
+        return prepare + host_command(Path(toolchain_safety.__file__).read_text(), request, python="/usr/bin/python3")
+    return prepare + f"""\
 echo "setup: brew install {' '.join(formulae)}"
 "$brew" install {' '.join(shlex.quote(formula) for formula in formulae)}
 """
@@ -4534,7 +4546,7 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
     return 0 if ready else 1
 
 
-def setup(host, named, check, root=None):
+def setup(host, named, check, root=None, *, missing_only=False, approved=False):
     """Install what the gates use on another Mac, then check it as `qk remote` will see it.
     With check, also report installed versions of named formulae on both Macs and warn on differences.
     With root, it also checks that
@@ -4548,7 +4560,8 @@ def setup(host, named, check, root=None):
         # Apart from the connection, so that this Mac's sleep cannot cut brew off partway (vocaro/queuekeeper#739).
         # Homebrew is looked for first, since a Mac without it may have no Python either.
         try:
-            installed, _ = detached.run(host, ["/bin/sh", "-c", install_script(wanted, called(host))], limit=SETUP_LIMIT,
+            script = install_script(wanted, called(host), missing_only=missing_only, approved=approved)
+            installed, _ = detached.run(host, ["/bin/sh", "-c", script], limit=SETUP_LIMIT,
                                         lock=SETUP_LOCK, show=lambda line: print(line, flush=True),
                                         before=find_homebrew(called(host)), refusal=NO_HOMEBREW)
         except (Lost, Unavailable) as error:
@@ -4565,20 +4578,26 @@ def setup(host, named, check, root=None):
     versioned = tuple(dict.fromkeys(named)) if check else ()
     script = verify_script(wanted, siblings=siblings, checks=[probe for _, probe, _ in checks],
                            versioned=versioned)
+    pending = {prefix for prefix, _, _ in checks}
     result = ssh(host, script, capture_output=True, text=True)
     status = 0 if result.returncode == 0 else 1
-    versions = {}
-    for line in result.stdout.splitlines():
+    versions, lines = {}, result.stdout.splitlines()
+    for line in lines:
         if versioned and line.startswith(FORMULA_VERSION_RECORD):
             formula, version = line.removeprefix(FORMULA_VERSION_RECORD).split("\t", 1)
             versions[formula] = version
             continue
         for prefix, _probe, report in checks:
             if line.startswith(prefix):
+                pending.discard(prefix)
                 line, passed = report(line.removeprefix(prefix))
                 if not passed: status = 1
                 break
         print(line)
+    required = {"ok      python3 is 3.14 or newer", *(f"ok      {formula}" for formula in wanted)}
+    if missing_only and not status and (pending or not required.issubset(lines)):
+        print(f"queuekeeper: incomplete setup checks from {host}", file=sys.stderr)
+        status = 1
     if result.returncode not in (0, 1):
         print(f"queuekeeper: could not check {host} (ssh exited {result.returncode}): {result.stderr.strip()}", file=sys.stderr)
     if versioned:
