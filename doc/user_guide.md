@@ -2675,7 +2675,7 @@ security find-identity -v
 security find-certificate -a -c Distribution
 ```
 
-No account is signed in if the first command cannot find its key, or prints a list with nothing in it. The other commands
+No account is signed in if the first command finds no such key or domain, or prints a list with nothing in it. The other commands
 should list only the keychains you expect, no valid identity and no certificate. On a Mac with an account the first
 command prints the account's name, so run it in the VM and keep only whether it is empty. Give `xcodebuild` the key with
 `-authenticationKeyPath "$QUEUEKEEPER_GUEST_SECRETS/NAME"`. The run keeps the redacted output in its log, but nothing the lane exports.
