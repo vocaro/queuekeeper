@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import signal
+import socket
 import subprocess
 import time
 from unittest.mock import patch
@@ -286,17 +287,22 @@ class Clones(AdmissionMac):
         key = self.base / 'key.p8'
         key.write_bytes(secret)
         key.chmod(0o600)
+        with socket.create_server(('127.0.0.1', 0)) as free: host_named = f'api.example.com:{free.getsockname()[1]}'
         self.workload = dataclasses.replace(self.workload, requirement=isolation.requirement('lane', {
-            **self.workload.requirement._asdict(), 'network': ['api.example.com:443']}))
+            **self.workload.requirement._asdict(), 'network': [host_named]}))
         project, workload = self.packaged_project()
         mac = {'id': self.registry.parent, 'name': 'here', 'ssh': None}
         registration = host.environment_registration(self.registration, self.registry.read()['revision'], 0, 0)
         self.enterContext(patch.object(execution, 'provider_for', return_value=self.backend))
         self.enterContext(patch.object(tart_relay, 'OUTSIDE', ()))
+        # The VM's processes run on this Mac, which has a network of its own and needs no address.
+        real, links = tart_relay.Relay, []
+        self.enterContext(patch.object(tart_relay, 'Relay', side_effect=lambda network, start, link: (
+            links.append(link.type), real(network, start))[1]))
         addresses = self.enterContext(patch.object(tart_relay, 'own_addresses', return_value=[]))
 
         def receive():
-            guest_network.approve(VM[1], workload.project.commit, 'install', ['api.example.com:443'], {'KEY': key}, 60)
+            guest_network.approve(VM[1], workload.project.commit, 'install', [host_named], {'KEY': key}, 60)
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as errors:
                 result, evidence = execution.receive(project, mac, registration, workload, os.urandom(16).hex())
             self.assertTrue(result['absenceConfirmed'])
@@ -321,6 +327,7 @@ class Clones(AdmissionMac):
         self.assertIsNone(result['result'])
         self.assertIn('without the relay', said)
         self.assertIsNone(self.backend.grant)
+        self.assertEqual(links, [socket.SOCK_DGRAM] * 4)
 
     def test_a_run_without_named_hosts_starts_no_relay(self):
         with patch.object(tart_relay, 'Relay', side_effect=AssertionError('a relay')):

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
 import tempfile
 import time
 from types import SimpleNamespace
@@ -142,6 +143,64 @@ class Proxy(unittest.TestCase):
         self.assertIn(b" 403 ", self.ask(proxy, "93.184.216.34:443"))
         self.assertEqual(proxy.summary(), "queuekeeper: guest network: reached api.example.com:443 (1); "
                                           "refused 93.184.216.34:443, other.example.com:443\n")
+
+
+def hello(name, version=None):
+    """The first message of a TLS connection to name, by Python's own TLS."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    if version: context.maximum_version = version
+    out = ssl.MemoryBIO()
+    with contextlib.suppress(ssl.SSLWantReadError): context.wrap_bio(ssl.MemoryBIO(), out, server_hostname=name).do_handshake()
+    return out.read()
+
+
+class ServerNames(unittest.TestCase):
+    def test_the_host_is_read_once_the_message_is_whole(self):
+        for version in (None, ssl.TLSVersion.TLSv1_2):
+            data = hello("API.example.com", version)
+            self.assertEqual(guest_network.server_name(data + b"more"), "api.example.com")
+            for size in range(len(data)): self.assertIsNone(guest_network.server_name(data[:size]), size)
+        # The same message in two records.
+        body = data[5:]
+        split = b"".join(b"\x16\x03\x01" + len(part).to_bytes(2, "big") + part for part in (body[:50], body[50:]))
+        self.assertEqual(guest_network.server_name(split), "api.example.com")
+
+    def test_no_name_and_no_tls_give_nothing(self):
+        self.assertEqual(guest_network.server_name(hello(None)), "")
+        self.assertEqual(guest_network.server_name(b"GET / HTTP/1.1\r\n\r\n"), "")
+        whole = hello("api.example.com")
+        for at in range(5, len(whole)):  # none of these may raise
+            found = guest_network.server_name(whole[:at] + b"\xff" + whole[at + 1:])
+            self.assertTrue(found is None or isinstance(found, str))
+
+    def connection(self, proxy, first, port=443):
+        near, far = socket.socketpair()
+        self.addCleanup(near.close)
+        near.settimeout(20)
+        near.sendall(first)
+        with contextlib.suppress(OSError): near.shutdown(socket.SHUT_WR)
+        proxy.handle_tls(far, port)
+        return near.recv(65536)
+
+    def test_a_direct_connection_reaches_only_the_named_host_and_port(self):
+        proxy = guest_network.PublicProxy(HOSTS)
+        with patch.object(proxy, "connect", side_effect=AssertionError("connected")):
+            for first, port in ((hello("evil.example.com"), 443), (hello("api.example.com"), 8443), (hello(None), 443),
+                                (b"GET / HTTP/1.1\r\n\r\n", 443), (b"", 443)):
+                self.assertEqual(self.connection(proxy, first, port), b"")
+        self.assertEqual(proxy.refused, ["evil.example.com:443", "api.example.com:8443", "no name:443"])
+        server, upstream = socket.socketpair()
+        self.addCleanup(server.close)
+        first = hello("api.example.com")
+        server.sendall(b"its answer")
+        server.shutdown(socket.SHUT_WR)
+        near, far = socket.socketpair()
+        self.addCleanup(near.close)
+        near.sendall(first)
+        with patch.object(proxy, "connect", return_value=upstream) as connected: proxy.handle_tls(far, 443)
+        connected.assert_called_once_with("api.example.com", 443)
+        self.assertEqual((near.recv(100), server.recv(65536)), (b"its answer", first), "passed on whole, still encrypted")
 
 
 class Redaction(unittest.TestCase):
