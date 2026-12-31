@@ -363,6 +363,16 @@ class Clones(AdmissionMac):
                 self.assertIn('guest_main', request['bootstrap'])
                 self.assertEqual(login.calls[-1], 'before-work')
                 login.calls.append('work')
+                if fault == 'lingering':
+                    key = 'ab' * 32
+                    frame = dict(challenge=request['challenge'], attempt=attempt['id'], workload=workload.identity(),
+                                 exitCode=0, files={'run.log': isolated_wire.bytes_out(b'phase swift test'),
+                                                    'source.json': isolated_wire.bytes_out(b'{"outcome":"passed","tests":{"executed":1}}')})
+                    with patch.dict(record['recipe'], desktopService={'key': key}):
+                        for message in (frame, {'error': 'work-not-quiescent', 'left': ['child']}):
+                            envelope = guest_desktop.desktop_service.seal(key, message)
+                            options['on_output']('stdout', isolated_wire.pack(envelope) + b'\n')
+                    self.fail('accepted lingering child')
                 # Only the synthetic guest executable sees a workload.
                 return transport(attempt, record, ['/usr/bin/env', 'fixture'], **options)
             return transport(attempt, record, args, **options)
@@ -372,11 +382,17 @@ class Clones(AdmissionMac):
                 patch.object(tart_attempt, 'INPUT_PART', 1 << 30), contextlib.redirect_stdout(io.StringIO()):
             for fault, change in [(None, {}), ('inspect', {'prompt': 'automation'}),
                                   ('after-work', {'held': False}), ('restore', {'voiceRestored': False}),
-                                  ('interrupted', {})]:
+                                  ('interrupted', {}), ('lingering', {})]:
                 login = Login('books', fault, **change)
                 self.mode('lost-connection' if fault == 'interrupted' else 'ok')
                 with self.subTest(fault=fault), contextlib.redirect_stderr(io.StringIO()) as errors:
-                    result, _ = execution.receive(project, mac, registration, workload, os.urandom(16).hex())
+                    result, evidence = execution.receive(project, mac, registration, workload, os.urandom(16).hex())
+                    if fault == 'lingering':
+                        self.assertIn('still running when it ended: child', errors.getvalue())
+                        directory = Path(evidence['directory'])
+                        self.assertNotIn('source', evidence)
+                        self.assertFalse((directory / 'source.json').exists())
+                        self.assertEqual((directory / 'run.log').read_bytes(), b'phase swift test')
                     self.assertTrue(result['absenceConfirmed'])
                     self.assertEqual(result['result'], None if fault else {'exitCode': 0})
                     self.assertEqual(login.calls[-1], 'restore')
