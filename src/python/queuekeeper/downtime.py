@@ -4,8 +4,11 @@ from datetime import datetime, timezone
 from .offload_host import downtime_intervals, scheduled_downtime
 
 
-def arguments(commands):
+def arguments(commands, *, farm=False):
     parser = commands.add_parser("downtime", help="list, add or remove scheduled downtime")
+    if farm:
+        parser.add_argument("--remote", action="store_true",
+                            help="manage the named Mac's own here schedule over SSH")
     parser.add_argument("target")
     parser.add_argument("change", choices=("list", "add", "remove"), nargs="?", default="list")
     parser.add_argument("name", nargs="?", help="unique rule name on this resource")
@@ -14,6 +17,18 @@ def arguments(commands):
     parser.add_argument("--end", help="exclusive end in the same format, equal times mean a full day")
     parser.add_argument("--days", help="weekly start days, such as mon,tue,wed,thu,fri")
     parser.add_argument("--reason")
+
+
+def receiver_arguments(args):
+    """Forward only schedule arguments to the receiving Mac's local command."""
+    words = ["farm", "downtime", "here", args.change]
+    if args.name is not None:
+        words.append(args.name)
+    for option in ("zone", "start", "end", "days", "reason"):
+        value = getattr(args, option)
+        if value is not None:
+            words.append(f"--{option}={value}")
+    return words
 
 
 def edit(resource, args):

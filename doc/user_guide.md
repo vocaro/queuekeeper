@@ -4510,8 +4510,18 @@ and `qk queue doctor` in the projects that use it. Work does not return to it un
 downtime the Mac reports itself as paused when senders check its capacity. It also checks the
 schedule before admitting work, even if the request was already waiting.
 
+From any sender, use the Mac’s farm name with `--remote` to manage that same `here` schedule.
+Queuekeeper connects over SSH and runs the receiving Mac’s copy of Queuekeeper. The Mac must
+be reachable. For example, run these on a sender that knows the Mac as `studio`.
+
+```sh
+qk farm downtime studio add class --remote --days fri --start 09:00 --end 17:00 --zone America/New_York
+qk farm downtime studio list --remote
+qk farm downtime studio remove class --remote
+```
+
 If you plan to shut the Mac down or take it off the network, you can also set a rule on a sender
-using the receiving Mac’s farm name. That sender skips the Mac before trying to contact it for
+using the receiving Mac’s farm name without `--remote`. That sender skips the Mac before trying to contact it for
 work. You can also start the sender’s rule earlier to give its jobs time to finish. Each sender
 keeps its own rules.
 
