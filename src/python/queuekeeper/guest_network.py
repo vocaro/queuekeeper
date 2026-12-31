@@ -96,7 +96,7 @@ def approve(profile, commit, lane, network, files, seconds):
 
 
 def revoke(identity):
-    if not re.fullmatch("[0-9a-f]{16}", identity): raise ValueError("give the approval's ID as --list shows it")
+    if not re.fullmatch("[0-9a-f]{16}", identity): raise ValueError("give the approval's ID as `qk farm vm network` lists it")
     with locked() as folder:
         try: (folder / f"{identity}.json").unlink()
         except FileNotFoundError: raise ValueError(f"no approval {identity}: it was used, revoked or has expired") from None
