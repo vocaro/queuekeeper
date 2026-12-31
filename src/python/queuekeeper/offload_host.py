@@ -5457,8 +5457,14 @@ def refused_request(request):
     return {"error": refusal, "problem": refusal, "failed": refusal}
 
 
-def git(*arguments, cwd=None):
-    result = subprocess.run(["git", *arguments], cwd=cwd, capture_output=True, text=True)
+def checkout_environment(environment):
+    """A post-checkout hook can run before admission, even from a revision older than the sender.
+    Decline automatic editor opening for Git alone, leaving the command's environment to the caller."""
+    return {**environment, "QUEUEKEEPER_UNITY_OPEN": "0"}
+
+
+def git(*arguments, cwd=None, env=None):
+    result = subprocess.run(["git", *arguments], cwd=cwd, capture_output=True, text=True, env=env)
     if result.returncode:
         raise RuntimeError(f"git {' '.join(arguments)} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -6114,10 +6120,11 @@ def place(repository, checkout, commit, ref, origin=None):
         output(["git", "--git-dir", str(repository), "update-ref", "-d", ref])
         raise
     if checkout.exists():
-        git("checkout", "--detach", "--quiet", commit, cwd=checkout)
+        git("checkout", "--detach", "--quiet", commit, cwd=checkout, env=checkout_environment(os.environ))
     else:
         git("--git-dir", str(repository), "worktree", "prune")
-        git("--git-dir", str(repository), "worktree", "add", "--detach", "--quiet", str(checkout), commit)
+        git("--git-dir", str(repository), "worktree", "add", "--detach", "--quiet", str(checkout), commit,
+            env=checkout_environment(os.environ))
     if git("rev-parse", "HEAD", cwd=checkout) != commit:
         raise RuntimeError(f"{checkout} is not at {commit}")
     # The detached worktree keeps the commit reachable; the pushed ref only carried it here. The
