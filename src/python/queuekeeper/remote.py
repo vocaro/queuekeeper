@@ -816,7 +816,8 @@ SENT_TREE_PREFIX = "eng-sent-"
 
 def add_worktree(repository, path, commit):
     """A detached worktree of repository at commit, made at path: (repository, path, its private Git directory)."""
-    git(repository, "worktree", "add", "--detach", "--quiet", str(path), commit)
+    git(repository, "worktree", "add", "--detach", "--quiet", str(path), commit,
+        variables=offload_host.checkout_environment(environment()))
     return repository, path, Path(git(path, "rev-parse", "--absolute-git-dir"))
 
 

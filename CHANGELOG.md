@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Farm checkouts and temporary local copies of sent trees set `QUEUEKEEPER_UNITY_OPEN=0` for Git so checkout hooks can run without opening Unity before admission (vocaro/queuekeeper#764).
+
 - Use `qk farm pause here` to let running work finish and keep new heavy work off this Mac across projects. `qk farm resume here` lets it take work again (vocaro/queuekeeper#763).
 
 - When a project leaves out the plugin that provides a command such as `qk devices`, `qk` now names the plugin and explains how to select another project with `--project PATH`. An unavailable command and a typo both still exit 2 (vocaro/queuekeeper#750).

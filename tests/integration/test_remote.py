@@ -4388,9 +4388,9 @@ class SharedOriginTests(unittest.TestCase):
             real_git, real_flock = offload_host.git, fcntl.flock
             writes = []
 
-            def run_git(*arguments, cwd=None):
+            def run_git(*arguments, cwd=None, env=None):
                 if arguments[2:4] != ("config", "remote.origin.url"):
-                    return real_git(*arguments, cwd=cwd)
+                    return real_git(*arguments, cwd=cwd, env=env)
                 writes.append(arguments[-1])
                 if writing.is_set():
                     # Without the placement lock, the second writer meets Git's live config lock.
@@ -4459,6 +4459,24 @@ class SharedNameTests(unittest.TestCase):
 
     def origin(self):
         return git(self.repository, "config", "--get", "remote.origin.url")
+
+    def test_checkout_hooks_decline_automatic_open_only_during_placement(self):
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        hook = hooks / "post-checkout"
+        host_isolation.executable(hook, '#!/bin/sh\necho "$QUEUEKEEPER_UNITY_OPEN" >> "$0.log"\n')
+        for repository in (self.repository, self.first):
+            git(repository, "config", "core.hooksPath", str(hooks))
+        with patch.dict(os.environ, QUEUEKEEPER_UNITY_OPEN="1"):
+            git(self.first, "checkout", "--detach", "HEAD")
+            self.place(self.first, 0, self.ORIGIN)
+            (self.first / "Script.cs").write_text("// snapshot\n")
+            commit_all(self.first)
+            self.place(self.first, 0, self.ORIGIN)
+            tree = remote.add_worktree(self.first, self.base / "sent", "HEAD")
+            remote.remove_worktree(*tree)
+            git(self.first, "checkout", "--detach", "HEAD")
+        self.assertEqual((hooks / "post-checkout.log").read_text().splitlines(), ["1", "0", "0", "0", "1"])
 
     def test_another_project_is_refused_and_the_origin_stays(self):
         self.assertEqual(self.place(self.first, 0, self.ORIGIN), "")
