@@ -3783,13 +3783,15 @@ running simulators.
 
 ### Queue order
 
+An explicit promotion moves the existing record first under the coordination lock. Its `front` flag keeps
+older arrivals that retry behind it while `queuedAt` still measures the real wait.
 Every request records its arrival in `exclusive-queue.json`. A queued request holds no slot.
 Admission drops a record whose process has ended or whose PID runs another process
 ([how a process is identified](#the-guard-and-the-process-record)), and a stop
 removes its own. Order never creates another resource: a free checkout, an unlocked screen or the
 model lock is still needed.
 
-- **Arrival order holds across kinds.** An older one-slot request runs before a later whole-host
+- **Arrival order holds across kinds by default.** An older one-slot request runs before a later whole-host
   or exclusive one; one-slot requests share slots with each other.
 - **An older exclusive request** holds every later request back while the slots drain, with one
   exception: a later one-slot request may pass it while work admitted before it asked still runs and
@@ -4344,17 +4346,17 @@ conflict, the earlier wins:
 1. **A verdict is true.** A pass, failure or timing describes the commits, never what else the
    Mac was doing. Work that could not be measured runs again rather than passing or failing.
 2. **Each Mac stays within its own limits.**
-3. **Nothing waits without bound.** Requests are served in arrival order, and later or lighter
-   work does not pass a request that has waited.
+3. **Nothing waits without bound.** Arrival order is the default. Only an explicit user request
+   through `qk admit --front` or `qk admissions front REQUEST` gives work priority on this Mac.
 4. **Landings flow, and no Mac idles while work waits.** This is the objective the first three
    bound: entries landed per hour, across every project.
-5. **A session's own run starts soon**, served by spare capacity, never by priority.
+5. **A session's own run starts soon**, served by spare capacity unless the user explicitly asks for priority.
 
 Two rules stand beside them. **The owner is not the scheduler**: Queuekeeper chooses the Mac and
 the moment, and a queue holds for the owner only over a cause only the owner can fix. **No Mac is
 special**: Macs differ only by their own settings (CPU limits, which kinds of work each takes and
 which labels each has). In one sentence: land as much as the Macs can verify truthfully, within
-each Mac's limits, in arrival order with bounded waits, and only then make a single run start
+each Mac's limits, in arrival order by default with bounded waits, and only then make a single run start
 sooner.
 
 ### Resources
@@ -4387,7 +4389,7 @@ each uses.
 
 1. All heavy work asks one queue per Mac; a private pool is not allowed. *Work that skips the queue
    can overload a Mac and starves the work that asks.*
-2. First come, first served, with no class by size or by who asks. *A class that goes first starves
+2. First come, first served unless the user explicitly asks to move work first. *A class that goes first starves
    what it passes, and admission can't tell how long work will run.*
 3. `busyLimit` bounds every admission but a Mac's first job. *A fixed number of slots leaves a
    Mac idle or overloaded, so the load reading decides whether there is room. The first job is kept

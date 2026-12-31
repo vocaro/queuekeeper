@@ -18,7 +18,7 @@ import uuid
 
 import host_isolation
 from host_isolation import stretched
-from queuekeeper import offload_host, place_holder, remote, resources
+from queuekeeper import cli, offload_host, place_holder, remote, resources
 from test_support.admission import AdmissionCase
 
 
@@ -35,6 +35,39 @@ class AdmissionPlaceTests(AdmissionCase):
 
     def queued(self):
         return [waiter["identity"] for waiter in json.loads((resources.slot_directory() / resources.QUEUE).read_text())["waiters"]]
+
+    def test_front_passes_a_waiting_gate_only_when_requested(self):
+        os.environ["HEAVY_SLOTS_MAX"] = "2"
+        gate = self.place()
+        place = resources.Place()
+        self.addCleanup(place.leave)
+        with self.assertRaises(TimeoutError):
+            with resources.Admission("install", place=place, timeout=0): pass
+        self.assertEqual(self.queued(), [gate, place.identity])
+        self.assertEqual(cli.main(["admissions", "front", place.request]), 0)
+        self.assertEqual(self.queued(), [place.identity, gate])
+        with resources.Admission("install", place=place, timeout=0):
+            self.assertEqual(self.queued(), [gate])
+        self.assertEqual(cli.main(["admissions", "front", place.request]), 1)
+        with patch.object(cli, "refresh_policy", return_value=None), contextlib.redirect_stderr(StringIO()) as said:
+            status = cli.main(["admit", "--front", "--here", "--timeout", "0", "--", sys.executable, "-c", "pass"])
+        self.assertEqual(status, 0, said.getvalue())
+        self.assertEqual(self.queued(), [gate])
+
+    def test_promoting_an_ordinary_waiter_preserves_running_work_and_other_waiters(self):
+        self.hold(0, 1, 2)
+        first, second, urgent = resources.Place(), resources.Place(), resources.Place()
+        for place in (first, second, urgent):
+            self.addCleanup(place.leave)
+            with self.assertRaises(TimeoutError):
+                with resources.Admission("busy", place=place, timeout=0): pass
+        self.assertEqual(resources.front_main([urgent.request]), 0)
+        self.assertEqual(self.queued(), [urgent.identity, first.identity, second.identity])
+        with self.assertRaisesRegex(TimeoutError, "ordinary work queued ahead"):
+            with resources.Admission("later", timeout=0): pass
+        with self.assertRaises(TimeoutError):
+            with resources.Admission("urgent", place=urgent, timeout=0): pass
+        self.assertEqual(self.queued(), [urgent.identity, first.identity, second.identity])
 
     def test_a_checkout_place_keeps_only_its_pool_and_recovers_when_the_owner_leaves(self):
         with patch.object(Path, "home", return_value=Path(self.temp.name)), patch.object(offload_host, "say"), \

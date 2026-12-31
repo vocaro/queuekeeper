@@ -1201,6 +1201,7 @@ class Place:
         """identity is what the work's offers already call it (remote.Offer.wait), so that an offer made before the
         work had a place here still leads to it."""
         self.identity = identity or uuid.uuid4().hex
+        self.front = False
         self.started = request_started()
         # The request id its sender's `qk admissions withdraw` names, kept across this place's local waits (the first
         # wait's), and what a withdrawn line says of the work, both set by the Admission that waits in it.
@@ -1956,7 +1957,7 @@ class Admission:
 
     def _holds(self, waiter):
         """Ordinary requests can share slots with each other. Other active requests hold later work back."""
-        return not (waiter.get("ordinary") and self.ordinary) and self._active(waiter)
+        return (waiter.get("front") or not (waiter.get("ordinary") and self.ordinary)) and self._active(waiter)
 
     def _log(self, event, **fields):
         """Append this request's line to the admission log. The caller holds the coordination lock."""
@@ -2373,7 +2374,7 @@ class Admission:
             if waiter["identity"] in own: break
             if not self._holds(waiter): continue
             asked = waiter.get("queuedAt")
-            if (waiter.get("wholeHost") or waiter.get("ordinary") or type(asked) not in (int, float)
+            if (waiter.get("front") or waiter.get("wholeHost") or waiter.get("ordinary") or type(asked) not in (int, float)
                     or not math.isfinite(asked)): return None
             # The guard records whole seconds: one admitted in the second of the arrival may have come after it.
             before = [holder for holder in holders if holder[0].timestamp() + 1 <= asked]
@@ -2482,10 +2483,15 @@ class Admission:
                         **({"ordinary": True} if self.ordinary else {}),
                         **({"environment": {key: self.environment.registration[key] for key in ("provider", "profile")},
                             "environmentDispatch": self.environment.dispatch} if self.environment is not None else {})}
-                # Insert before a later dated arrival; undated legacy records retain their existing order.
-                index = next((index for index, waiter in enumerate(waiters)
-                              if waiter.get("queuedAt", float("-inf")) > self.ordered), len(waiters))
-                waiters.insert(index, mine)
+                if self.place and self.place.front:
+                    mine["front"] = True
+                    waiters.insert(0, mine)
+                else:
+                    # A retry keeps its age, behind explicitly promoted requests.
+                    index = next((index for index, waiter in enumerate(waiters)
+                                  if not waiter.get("front") and waiter.get("queuedAt", float("-inf")) > self.ordered),
+                                 len(waiters))
+                    waiters.insert(index, mine)
             self.queued = True
             # It asks now: what its caller said while it was away (Place.still_waiting) is over.
             mine.pop("asked", None)
@@ -2531,7 +2537,7 @@ class Admission:
                 if self.passed: ahead = None
             # A whole-host request queued ahead keeps the guaranteed slots for itself, so that they drain toward it
             # while lighter heavy work goes on beyond them; exclusive and whole-host requests wait their turn (#174).
-            kept = ahead if ahead is not None and ahead.get("wholeHost") and self.ordinary else None
+            kept = ahead if ahead is not None and ahead.get("wholeHost") and self.ordinary and not ahead.get("front") else None
             if ahead is not None and kept is None:
                 # Work already admitted runs on; nothing new starts before the request queued ahead.
                 if ahead.get("ordinary"):
@@ -4201,6 +4207,31 @@ def remove(owner, why, out=print):
         out(f"Removed {name} by hand: {unproven}, and nothing its owner may have started was found running. Its entry "
             f"is removed{', and the guard with it' if not owners else ''}, and the admission log records why.")
         return 0
+
+
+def front_main(argv):
+    parser = argparse.ArgumentParser(prog="qk admissions front", description="Move a waiting request first on this Mac.")
+    parser.add_argument("request", metavar="REQUEST", help="request id from qk admissions now")
+    request = parser.parse_args(argv).request
+    if not re.fullmatch(r"[0-9a-f]{32}", request):
+        parser.error("give the request id shown by qk admissions now")
+    directory = slot_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "coordination.lock").open("a+") as bridge:
+        fcntl.flock(bridge, fcntl.LOCK_EX)
+        queue = directory / QUEUE
+        waiters = queued_requests(queue)
+        matches = [item for item in waiters if item.get("request") == request]
+        if len(matches) != 1 or matches[0].get("withdrawRequested"):
+            print(f"No unique waiting request {request} on this Mac.", file=sys.stderr)
+            return 1
+        waiter = matches[0]
+        waiters.remove(waiter)
+        waiter["front"] = True
+        waiters.insert(0, waiter)
+        record_queue(queue, waiters)
+    print(f"Moved admission request {request} to the front on this Mac.")
+    return 0
 
 
 def withdraw(request, out=print, session=None, verdict=None, dispatch=None):

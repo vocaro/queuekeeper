@@ -3436,8 +3436,9 @@ def queued_ahead(directory, slots, maximum, owners, own=None, before=None):
             continue
         # The asking work's own place: nothing queued behind it holds it back.
         if own is not None and waiter.get("identity") == own: return None
-        if before is not None and waiter.get("queuedAt", float("-inf")) > before: continue
-        if waiter.get("withdrawRequested") is True or not alive(waiter) or waiter.get("ordinary"): continue
+        if before is not None and not waiter.get("front") and waiter.get("queuedAt", float("-inf")) > before: continue
+        if waiter.get("withdrawRequested") is True or not alive(waiter): continue
+        if waiter.get("ordinary") and not waiter.get("front"): continue
         if "seen" in waiter:
             seen = waiter["seen"]
             if not isinstance(seen, (int, float)) or isinstance(seen, bool) or time.time() - seen >= hold: continue

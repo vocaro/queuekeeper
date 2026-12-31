@@ -879,7 +879,7 @@ def footprint_recorded(root, config, name, lane, footprint, receipt):
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
                   screen=False, placement=None, space=None, floor=None, *, beside=None, foreground=None, wait_lane=None,
                   limit=None, on_timeout=None, timing_lane=None, width=1, queue_gate=False, slot_source=None,
-                  takes_foreground=False):
+                  takes_foreground=False, front=False):
     """This Mac's heavy-work admission of the work label names, entered in stack, or the work's status
     instead: its status on another Mac when another Mac took it after all, MISCONFIGURED, or
     BUSY when no admission came, after saying so. Work another Mac did not take (offered), declined
@@ -898,6 +898,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
     the whole Mac, and takes_foreground, whether the work asked for its foreground, are only recorded (slot_sources)."""
     refused, said = [], []
     place = resources.Place(getattr(offered, "wait", None))
+    place.front = front
     place.screen = screen
     if offered is not None: place.started = getattr(offered, "started", place.started)
     # Its own place is no request queued ahead of it when queuekeeper reads this Mac's capacity for it (#186); its
@@ -1564,7 +1565,8 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
             json_result.update(outcome="timed-out", commandRan=False, timeoutSeconds=seconds, reason=why)
 
         admission = admitted_here(stack, "the command", " ".join(command), allowed(args.timeout), offered, args.if_free,
-                                  args.exclusive, args.model, placement=admission_placement(offered, reason),
+                                  args.exclusive, args.model, front=getattr(args, "front", False),
+                                  placement=admission_placement(offered, reason),
                                   foreground=take_foreground if second else None,
                                   limit=args.time_limit if args.time_limit != processes.DEFAULT_LIMIT else None,
                                   on_timeout=timed_out if json_result is not None else None,
@@ -2242,6 +2244,7 @@ def command_parser(plugged):
                          help="require a label on the Mac that runs the command, such as a toolchain "
                          "declared in queuekeeper.json, whose tools are checked first and whose paths lead the command's PATH, "
                          "so that a bare python3 can be a project's own environment; repeat for each required label")
+    admission.add_argument("--front", action="store_true", help="take the next eligible slot ahead of waiting work on this Mac")
     admission.add_argument("--here", action="store_true", help="run the command on this Mac, never offering it to "
         "another Mac: for a command whose products this session uses here afterwards, such as build output, derived "
         "data, files Git ignores or an app it then launches. It waits for this Mac alone; "
@@ -2268,14 +2271,14 @@ def command_parser(plugged):
         "       %(prog)s recover [--host HOST] [OWNER]\n       %(prog)s remove OWNER --why TEXT\n       %(prog)s limits\n"
         "       %(prog)s usage [--since WHEN] [--until WHEN] [--there LOG ...]\n"
         "       %(prog)s waits [--since WHEN] [--until WHEN] [--kind KIND ...] [--there LOG ...]\n"
-        "       %(prog)s withdraw REQUEST|DISPATCH",
+        "       %(prog)s front REQUEST\n       %(prog)s withdraw REQUEST|DISPATCH",
         description="Show who holds and who waits for heavy-work admission on each Mac now, or, with log, "
         "summarize the admission log: the requests admitted and withdrawn, how long they waited and held, and how they "
         "ended. With recover, list the guard's dead or uncertain entries and "
         "recover one: its owner, named by PID or identity, has ended, and nothing of the commands its process "
         "record leaves unsettled still runs. A live owner's entry, an entry without a process record and a "
         "guard that is unreadable or not in admission's format are left for inspection.")
-    logged.add_argument("operation", choices=["now", "log", "limits", "usage", "waits", "recover", "remove", "withdraw"],
+    logged.add_argument("operation", choices=["now", "log", "limits", "usage", "waits", "recover", "remove", "front", "withdraw"],
                         help="what to show or do (default now); each but log has a -h of its own")
     logged.add_argument("--since", type=resources.local_time, metavar="WHEN", help="count requests made from WHEN, "
                         "an ISO 8601 date or time, local unless it names a zone")
@@ -2451,6 +2454,7 @@ def perform(argv, report, *, start_project=None):
     # With no word after it, or only now's options, it is now.
     if argv[first:first + 1] == ["admissions"] and set(argv[first + 1:]) <= {"--json", "--here"}:
         return resources.now_main(argv[first + 1:])
+    if argv[first:first + 2] == ["admissions", "front"]: return resources.front_main(argv[first + 2:])
     if argv[first:first + 2] == ["admissions", "withdraw"]: return resources.withdraw_main(argv[first + 2:])
     split = argv.index("--") if "--" in argv else len(argv)
     if first < split and argv[first] not in commands:
