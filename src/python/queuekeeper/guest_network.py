@@ -30,6 +30,7 @@ HIDDEN = b"[secret removed]"
 TOKEN = re.compile(rb"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 LINE = 1024 * 1024  # bytes of a line held back before it is given in parts
 OVERLAP = 8192
+REFUSALS = 200  # different hosts kept as refused
 
 
 def directory():
@@ -163,12 +164,85 @@ class PublicProxy(sandbox.Proxy):
             with contextlib.suppress(OSError): return socket.create_connection((address, port), timeout=sandbox.PROXY_TIMEOUT)
         return socket.create_connection((addresses[-1], port), timeout=sandbox.PROXY_TIMEOUT)
 
+    def names(self, name):
+        """Whether the run may reach this name on some port."""
+        return any(self.admits(name, port) for port in self.ports())
+
+    def ports(self):
+        return sorted({port for _, port in self.named})
+
+    def refuse_name(self, name):
+        """Record a name the VM looked up and was not given."""
+        with self.lock:
+            if name not in self.refused and len(self.refused) < REFUSALS: self.refused.append(name)
+
+    def handle_tls(self, client, port):
+        """A connection that a program made to a named host by itself, without asking a proxy: its first message says
+        which, as TLS does in the clear. One that names none, or no host of the run's, is closed."""
+        upstream = None
+        try:
+            client.settimeout(sandbox.PROXY_TIMEOUT)
+            data = b""
+            while (host := server_name(data)) is None:
+                chunk = client.recv(65536)
+                if not chunk or len(data) + len(chunk) > sandbox.PROXY_HEAD: host = ""; break
+                data += chunk
+            if not host or not self.admits(host, port): return self.refuse_name(f"{host or 'no name'}:{port}")
+            try: upstream = self.connect(host, port)
+            except sandbox.Refused: return self.refuse_name(f"{host}:{port}")
+            with self.lock:
+                if self.closed.is_set(): return
+                self.open.update((client, upstream))
+            upstream.sendall(data)
+            self.relay(client, upstream)
+        except OSError: return
+        finally:
+            for each in (client, upstream):
+                if each is None: continue
+                with self.lock: self.open.discard(each)
+                with contextlib.suppress(OSError): each.close()
+
     def summary(self):
         """What the run reached and what was refused, for its log. Only hosts and ports, which hold no secret."""
         with self.lock:
             reached = ", ".join(f"{target} ({count})" for target, count in sorted(self.reached.items())) or "nothing"
             refused = ", ".join(sorted(printable(target) for target in self.refused)) or "nothing"
         return f"queuekeeper: guest network: reached {reached}; refused {refused}\n"
+
+
+def server_name(data):
+    """The host that the start of a TLS connection names (RFC 8446 and RFC 6066): None while more of it is to come, and
+    '' when it names none or is no TLS."""
+    message, at = b"", 0
+    while True:
+        if len(data) >= at + 1 and data[at] != 22: return ""
+        if len(data) < at + 5: return None
+        length = int.from_bytes(data[at + 3:at + 5], "big")
+        if len(data) < at + 5 + length: return None
+        message += data[at + 5:at + 5 + length]
+        at += 5 + length
+        if message[:1] not in (b"", b"\x01"): return ""
+        if len(message) >= 4 and len(message) >= 4 + int.from_bytes(message[1:4], "big"): break
+    def block(start, size):
+        """(what a length of size bytes at start covers, where it ends)"""
+        end = start + size + int.from_bytes(message[start:start + size], "big")
+        if end > len(message): raise ValueError
+        return message[start + size:end], end
+    try:
+        at = 4 + 2 + 32
+        for size in (1, 2, 1): _, at = block(at, size)  # the session, the ciphers and the compressions
+        extensions, _ = block(at, 2)
+        at = 0
+        while at + 4 <= len(extensions):
+            length = int.from_bytes(extensions[at + 2:at + 4], "big")
+            if extensions[at:at + 2] == b"\0\0":
+                # A list with one entry: its length, the kind 0 for a host, the name's length and the name.
+                name = extensions[at + 9:at + 4 + length]
+                if extensions[at + 6] or len(name) != int.from_bytes(extensions[at + 7:at + 9], "big"): return ""
+                return name.decode("ascii").lower()
+            at += 4 + length
+    except (ValueError, IndexError): pass
+    return ""
 
 
 def printable(target):

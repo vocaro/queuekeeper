@@ -550,8 +550,9 @@ class TartAttempts:
             return subprocess.Popen(self.guest_command(attempt, record, args, interactive=True), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment(),
                                     start_new_session=True)
-        relay = tart_relay.Relay(grant.network, start)
-        try: yield relay.open(patience(ANSWER_LIMIT, deadline))
+        # The VM was checked without any network (verify_guest). Only now does something answer at the end of its Ethernet.
+        relay = tart_relay.Relay(grant.network, start, self.links[attempt['id']][1])
+        try: yield relay.open(patience(tart_relay.ADDRESS_LIMIT, deadline))
         finally: relay.close()
 
     def deliver(self, attempt, record, command, payload, deadline, canceled):
