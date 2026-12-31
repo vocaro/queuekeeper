@@ -561,6 +561,9 @@ INHERITED = {
     **dict.fromkeys(("QUEUEKEEPER_APP_STORE", "QUEUEKEEPER_SCREEN_IOREG", "QUEUEKEEPER_JACOCO_CLI"), OWNER_PATH),
     **dict.fromkeys(("QUEUEKEEPER_VISIBILITY", "QUEUEKEEPER_PREPUSH", "QUEUEKEEPER_UNITY_OPEN", "QUEUEKEEPER_UNITY_QUIET"),
                     OWNER_SWITCH),
+    **dict.fromkeys(("QUEUEKEEPER_GUEST_SECRETS", "NO_PROXY"),
+                    "a disposable VM's bootstrap sets these for the lane of a run whose operator approved its network, never "
+                    "on a Mac, and Queuekeeper's own suites are no such lane"),
     "LLVM_PROFILE_FILE": "qk apple xctest --record-map names where the instrumented test processes it starts write their "
                          "profiles, for the function map (vocaro/queuekeeper#491); it is set for that command's own "
                          "children only, never for a run's, so no suite inherits it",

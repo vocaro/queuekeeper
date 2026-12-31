@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from . import config, isolation_receipts, isolation, offload_host as host, pins, place_holder, processes, providers, remote, resources
+from . import config, guest_network, isolation_receipts, isolation, offload_host as host, pins, place_holder, processes, providers, remote, resources
 from .waiting import stretched
 
 PREPARE, PREPARE_MOST = 300, 1200  # seconds: a busy Mac boots a VM slowly, but may not hold its slots for ever
@@ -521,6 +521,11 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
     if not compatible(backend, registration, lane, needs['guest_gui']):
         raise isolation.Unavailable('guest desktop execution requires a compatible GUI executor')
     if needs['guest_gui']: backend.select_desktop(registration)
+    if request.network:
+        # Before the wait, so that a run nobody approved takes no place. The approval is used up only once admitted.
+        if not callable(getattr(backend, 'allow_network', None)):
+            raise isolation.Unavailable('this provider cannot limit a VM to the hosts the lane names')
+        guest_network.covering(workload)
     registry = host.EnvironmentRegistry(parent=mac['id'], adapter=ExecutionAdapter(backend, workload))
     claim = resources.EnvironmentClaim(registry, registration, parent_id=mac['id'], labels=needs['labels'],
                                        guest_gui=needs['guest_gui'], dispatch=dispatch)
@@ -539,6 +544,7 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                 if place := resources.request_place():
                     with contextlib.suppress(OSError, RuntimeError): place_holder.place_held(place)
                 attempt = claim.attempt
+                if request.network: backend.allow_network(guest_network.take(workload))
                 try:
                     attempt.prepare(min(stretched(PREPARE), PREPARE_MOST), workload=workload.identity())
                     attempt.run(limit)
@@ -724,6 +730,9 @@ def placements(lanes, name, provider, placement, *, screen=False):
 def check_queue(project, required, *, protected=None):
     """Check availability before entering project startup, even for a mixed queue."""
     for name, request in required.items():
+        if request.network:
+            raise isolation.Unavailable(f'{name} asks for the network, which the VM\'s operator approves for one run by hand, '
+                                        'so it cannot run in the merge queue. Nothing ran')
         provider = providers.BY_KIND[request.kind]
         lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
         try: observed, found = placements(lanes, name, provider, {"vm_placement": isolation.effective_vm_policy(project, protected)["placement"]})

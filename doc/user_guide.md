@@ -2603,11 +2603,9 @@ until recovery confirms disposal. A provider must return a verified end before t
 
 **A lane in a clean VM cannot reach the internet, your local network or the Mac it runs on.**
 A `git clone`, `npm install`, `pip install` or package download in it fails, and so does a test that calls
-a web service. No setting turns the network on: `--network` takes only `none`. This is deliberate, since
-no project has needed it yet
-([vocaro/queuekeeper#576](https://github.com/vocaro/queuekeeper/issues/576)).
+a web service. A profile cannot turn the network on: `--network` takes only `none`.
 
-If a check needs the network, do one of these:
+If a check needs the network, do one of these first:
 
 - **Commit what it downloads.** The environment gets the project's committed files, its declared pinned
   siblings and Queuekeeper, and nothing else, so packages in this Mac's caches are not there.
@@ -2616,7 +2614,54 @@ If a check needs the network, do one of these:
 - **Prepare the VM.** Tools that every run needs belong in the
   [approved baseline](#preparing-and-qualifying-a-tart-baseline).
 
-If none of these fits your project, comment on that issue. It describes how named hosts could be allowed.
+If none of these fits, the VM's operator can [approve a single run](#approving-the-network-for-one-vm-run) to reach
+named hosts.
+
+#### Approving the network for one VM run
+
+A lane can name the hosts it needs. Such a lane runs only by hand, and only while an approval made on the VM's
+Mac covers it:
+
+```json
+"isolation": {"kind": "clean-vm", "profile": "cli-v1", "mode": "fresh-provisioning",
+              "network": ["api.example.com:443", "*.cdn.example.com:443"]}
+```
+
+Commit the lane, then have the VM's operator approve one run at a terminal on the VM's own Mac:
+
+```sh
+qk farm vm network cli-v1 --commit FULL_SHA --lane export \
+  --allow api.example.com:443 --allow '*.cdn.example.com:443' --secret KEY=/path/to/key.p8
+```
+
+The command shows what it allows and asks for the word `approve`. An agent must not answer it for you, and the
+command refuses without a terminal. The approval covers one run of exactly that commit, lane, profile and
+list of hosts, with no arguments of its own. It is used up when the run is admitted, whether or not the run
+succeeds, and expires after `--hours` (2 unless you say otherwise, at most 24). `qk farm vm network` alone lists the approvals on
+that Mac, and `--revoke ID` withdraws one. Then start the lane with `qk run LANE`, or
+`qk remote run --host NAME LANE` if several Macs have the profile.
+
+**What the run can reach.** The VM's Ethernet stays disconnected. Its only way out is a proxy on its Mac, which
+admits the named hosts and ports and nothing else. A name that leads to a private or local address is refused, so no host
+in the list opens the Mac or your local network. Only public IPv4 addresses are used. Before the lane's
+files or secrets are sent, Queuekeeper checks from inside the VM that it cannot connect directly and that the proxy
+refuses an unnamed host. If either check fails, nothing runs. A run
+without an approval ends with exit 78 before a VM is made. The merge queue refuses a lane that names hosts.
+
+**How programs use it.** The lane's command gets the proxy in `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, in
+both cases of letters. A program that ignores these reaches nothing.
+
+**Secrets.** Each `--secret NAME=FILE` names a file on the VM's Mac that only your account can read (`chmod 600`).
+The approval records its path, not its contents. The run finds a copy named `NAME` in the folder that
+`QUEUEKEEPER_GUEST_SECRETS` names, in the disposable VM alone, and it goes with the VM. Queuekeeper removes the secret's
+text, and any signed web token, from the output and the files it keeps. It cannot recognize a secret that a program
+encodes in another way, so have the lane print none. The lane's programs can send a secret to any
+host you allow: approve only a commit you have read.
+
+**What is approved.** Approving a run approves whatever its command does at those hosts, an upload included.
+Queuekeeper cannot tell an upload from a download. Put an upload in a lane of its own, so that it needs an approval of its own.
+
+The run's log ends with a line that lists the hosts it reached and those it was refused.
 
 #### Where each isolation decision is made
 
@@ -5437,7 +5482,8 @@ Every attempt verifies the stopped baseline fingerprint and creates a uniquely n
 `qk-…` clone with independent writable files. The receiving Mac verifies its private
 Tart control socket and the guest's test identity, OS, Xcode, runner digest and starting
 conditions before sending the selected trees. The host passes a disconnected Ethernet
-socket to Tart, so [the guest has no network](#isolated-lanes-have-no-network). It enables no
+socket to Tart, so [the guest has no network](#isolated-lanes-have-no-network) beyond what its operator
+[approves for one run](#approving-the-network-for-one-vm-run). It enables no
 shared folders, clipboard, audio or USB accessories. The command-line provider does not establish GUI or display readiness.
 
 ##### Project choices and per-attempt resource cost

@@ -1,5 +1,6 @@
 """Disposable Tart lifecycle and authenticated transport, using a fake executable and guest only."""
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -11,8 +12,8 @@ import time
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes, waiting
-from queuekeeper_mac_desktop import guest_desktop, tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
+from queuekeeper import environment_attempts, guest_network, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes, waiting
+from queuekeeper_mac_desktop import guest_desktop, tart_attempt, tart_baseline, tart_guest, tart_host, tart_relay, tart_runner
 from test_support import toolkit
 from test_support.guest_desktop import Login, profile
 from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
@@ -91,6 +92,7 @@ elif command == 'exec':
                           'runnerProtocol': 1, 'gui': False, 'network': 'outbound' if mode == 'network-fail' else 'none',
                           'hostShares': False, 'personalAccounts': False, 'reusableSigningKeys': False, 'testIdentity': True}))
     elif tool == '/usr/bin/env' and words[-1].startswith('import sys;'): print('True')
+    elif tool == '/usr/bin/env' and {'front', 'carrier', 'check'} & set(words): os.execv(tool, words)
     elif tool == '/usr/bin/env':
         request = json.load(sys.stdin)
         work = request['workload']
@@ -98,19 +100,29 @@ elif command == 'exec':
         identity.update(lane=work['lane'], siblings={s['name']: s['tree']['commit'] for s in work['siblings']},
                         isolation=':'.join(work['requirement'][key] for key in ('kind', 'profile', 'mode', 'systemKeychain') if key in work['requirement']),
                         arguments=work['arguments'], expect=work['expect'])
+        if 'network' in work['requirement']: identity['isolation'] += ' network ' + ','.join(work['requirement']['network'])
         assert (vm / 'disk.img').read_text() == 'baseline disk.img'
         assert not (vm / 'user-marker').exists()
         (vm / 'disk.img').write_text('synthetic system marker')
         (vm / 'user-marker').write_text('synthetic user marker')
         print(json.dumps({'challenge': request['challenge'], 'attempt': request['attempt'],
                           'stream': 'stdout', 'data': 'dGVzdCBvdXRwdXQK'}), flush=True)
+        network = request.get('network')
+        if network:
+            secret = base64.b64decode(network['secrets']['KEY'])
+            with socket.create_connection(('127.0.0.1', network['port']), timeout=20) as client:
+                client.sendall(b'CONNECT evil.example.com:443 HTTP/1.1\r\n\r\n')
+                assert b' 403 ' in client.recv(100)
+            for part in (secret[:40], secret[40:]):
+                print(json.dumps({'challenge': request['challenge'], 'attempt': request['attempt'],
+                                  'stream': 'stdout', 'data': base64.b64encode(part).decode()}), flush=True)
         if mode == 'lost-connection': sys.exit(1)
         if mode == 'work-cancel': time.sleep(30); sys.exit(1)
         status = 2 if mode == 'startup-refused' else 1 if mode == 'assertion' else 0
         receipt = {'project': {'revision': identity['project']}, 'toolkit': {'revision': identity['toolkit']},
                    'siblings': {}, 'outcome': 'failed' if status else 'passed', 'tests': {'executed': 1}}
         files = {'source.json': base64.b64encode(json.dumps(receipt).encode()).decode(),
-                 'run.log': 'dGVzdCBvdXRwdXQK'}
+                 'run.log': base64.b64encode(b'test output\n' + (secret if network else b'')).decode()}
         if mode == 'startup-refused': files = {}
         if mode == 'export-fail': files['../escape'] = 'YQ=='
         print(json.dumps({'challenge': 'wrong' if mode == 'wrong-result' else request['challenge'],
@@ -268,6 +280,51 @@ class Clones(AdmissionMac):
             self.assertGreaterEqual(metrics['diskExtrema']['maxCloneAllocatedBytes'],
                                     metrics['disk']['clone']['clone']['allocatedBytes'])
         self.check_originals()
+
+    def test_an_approved_run_gets_its_relay_and_secret_and_leaves_neither_behind(self):
+        secret = b'-----BEGIN PRIVATE KEY-----\nMadeUpLineThatIsNoKeyAtAll0123456789ABCDEF\n-----END PRIVATE KEY-----\n'
+        key = self.base / 'key.p8'
+        key.write_bytes(secret)
+        key.chmod(0o600)
+        self.workload = dataclasses.replace(self.workload, requirement=isolation.requirement('lane', {
+            **self.workload.requirement._asdict(), 'network': ['api.example.com:443']}))
+        project, workload = self.packaged_project()
+        mac = {'id': self.registry.parent, 'name': 'here', 'ssh': None}
+        registration = host.environment_registration(self.registration, self.registry.read()['revision'], 0, 0)
+        self.enterContext(patch.object(execution, 'provider_for', return_value=self.backend))
+        self.enterContext(patch.object(tart_relay, 'OUTSIDE', ()))
+        addresses = self.enterContext(patch.object(tart_relay, 'own_addresses', return_value=[]))
+
+        def receive():
+            guest_network.approve(VM[1], workload.project.commit, 'install', ['api.example.com:443'], {'KEY': key}, 60)
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as errors:
+                result, evidence = execution.receive(project, mac, registration, workload, os.urandom(16).hex())
+            self.assertTrue(result['absenceConfirmed'])
+            self.assertEqual(guest_network.approvals(), [])
+            self.check_originals()
+            for path in self.base.rglob('*'):
+                if path.is_file() and path != key: self.assertNotIn(b'MadeUpLine', path.read_bytes(), path)
+            self.assertNotIn('MadeUpLine', out.getvalue() + errors.getvalue())
+            return result, evidence, out.getvalue() + errors.getvalue()
+
+        for mode, ended in (('ok', {'exitCode': 0}), ('assertion', {'exitCode': 1}), ('lost-connection', None)):
+            with self.subTest(mode):
+                self.mode(mode)
+                result, evidence, said = receive()
+                self.assertEqual(result['result'], ended)
+                log = (Path(evidence['directory']) / 'run.log').read_text()
+                self.assertIn('[secret removed]', log)
+                self.assertIn('reached nothing; refused evil.example.com:443', log)
+        self.mode('ok')
+        addresses.return_value = ['127.0.0.1']
+        result, _, said = receive()
+        self.assertIsNone(result['result'])
+        self.assertIn('without the relay', said)
+        self.assertIsNone(self.backend.grant)
+
+    def test_a_run_without_named_hosts_starts_no_relay(self):
+        with patch.object(tart_relay, 'Relay', side_effect=AssertionError('a relay')):
+            self.assertEqual(self.attempt('ok')['result'], {'exitCode': 0})
 
     def test_desktop_receiver_keeps_its_guest_lease_through_work_and_restoration(self):
         project, workload = self.packaged_project(foreground=True, display=True, unlockedScreen=True, resource='heavy')

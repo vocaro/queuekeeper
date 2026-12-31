@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - Schedule one-time or weekly downtime with `qk farm downtime` for Macs and `qk devices downtime` for physical devices (vocaro/queuekeeper#765).
+- A lane in a disposable VM can now reach hosts it names in `isolation.network`, in one run at a time that the VM's operator approves at a terminal with `qk farm vm network`. The approval can also hand the run secrets, such as a signing key. Without one the lane ends with exit 78, and every other VM stays offline. See [approving the network for one VM run](doc/user_guide.md#approving-the-network-for-one-vm-run) (vocaro/queuekeeper#768).
 
 - Farm checkouts and temporary local copies of sent trees set `QUEUEKEEPER_UNITY_OPEN=0` for Git so checkout hooks can run without opening Unity before admission (vocaro/queuekeeper#764).
 

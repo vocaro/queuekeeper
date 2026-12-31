@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 
-from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, waiting
-from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service, tart_probe
+from queuekeeper import guest_network, isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes, waiting
+from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service, tart_probe, tart_relay
 
 # Tart 2.43.0 drops an exec connection that sends more than about 32 MB (openai/tart#1492), so send less on each.
 INPUT_PART = 16 * 1024 * 1024
@@ -62,6 +62,11 @@ class TartAttempts:
         self.provider_version = None
         self.desktop_protocol = None
         self.measurements = {}
+        self.grant = None
+
+    def allow_network(self, grant):
+        """Give the next workload what its operator approved (guest_network.take). It is kept in memory alone."""
+        self.grant = grant
 
     def performance(self, attempt):
         return self.measurements.get(attempt['id'], attempt.get('vmPerformance', {}))
@@ -371,14 +376,17 @@ class TartAttempts:
         return {'state': state, 'name': attempt['name'],
                 'marker': attempt['marker'], 'identity': identity, 'quiescent': True}
 
-    def guest(self, attempt, record, args, *, timeout, data=b'', canceled=lambda: False, interactive=False, on_output=None):
+    def guest_command(self, attempt, record, args, *, interactive=False):
         path, _ = self.owned(attempt, record)
         info = (path / 'control.sock').lstat()
         if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or path.stat().st_mode & 0o077):
             raise ValueError('Tart private guest control socket is unavailable')
         install = self.current_tool(record)
-        return wire.call([install['executable'], 'exec', *(['-i'] if interactive else []), attempt['name'], *args],
-                         data=data, timeout=timeout, canceled=canceled, env=self.environment(), on_output=on_output)
+        return [install['executable'], 'exec', *(['-i'] if interactive else []), attempt['name'], *args]
+
+    def guest(self, attempt, record, args, *, timeout, data=b'', canceled=lambda: False, interactive=False, on_output=None):
+        return wire.call(self.guest_command(attempt, record, args, interactive=interactive), data=data, timeout=timeout,
+                         canceled=canceled, env=self.environment(), on_output=on_output)
 
     def environment(self):
         return {'HOME': str(self.base.home), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
@@ -529,7 +537,22 @@ class TartAttempts:
                     raise ValueError('no verified guest desktop executor')
                 with self.console(attempt, record, deadline, canceled) as desktop:
                     return self.run_guest(attempt, record, workload, deadline, canceled, emit, child, desktop)
-            return self.run_guest(attempt, record, workload, deadline, canceled, emit, child)
+            if self.grant is None: return self.run_guest(attempt, record, workload, deadline, canceled, emit, child)
+            grant, self.grant = self.grant, None
+            with self.relay(attempt, record, grant, deadline) as relay:
+                return self.run_guest(attempt, record, workload, deadline,
+                                      lambda: canceled() or not relay.alive(), emit, child, network=(grant, relay))
+
+    @contextlib.contextmanager
+    def relay(self, attempt, record, grant, deadline):
+        """The VM's way to the approved hosts, proved to refuse others before any of the workload or a secret is sent."""
+        def start(args):
+            return subprocess.Popen(self.guest_command(attempt, record, args, interactive=True), stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment(),
+                                    start_new_session=True)
+        relay = tart_relay.Relay(grant.network, start)
+        try: yield relay.open(patience(ANSWER_LIMIT, deadline))
+        finally: relay.close()
 
     def deliver(self, attempt, record, command, payload, deadline, canceled):
         """Put a large input into the guest in parts, and return the command that reads it from there."""
@@ -542,11 +565,17 @@ class TartAttempts:
         # a direct child of the guest agent, which the desktop service checks.
         return ['/bin/sh', '-c', 'exec < "$1" || exit 1; /bin/rm -f "$1" || exit 1; shift; exec "$@"', 'sh', path, *command]
 
-    def run_guest(self, attempt, record, workload, deadline, canceled, emit, child, desktop=None):
+    def run_guest(self, attempt, record, workload, deadline, canceled, emit, child, desktop=None, network=None):
         challenge = os.urandom(16).hex()
         script = Path(__file__).with_name('tart_guest.py').read_text()
         request = {'challenge': challenge, 'attempt': attempt['id'], 'workload': wire.encode(workload),
                    'timeout': max(0.1, remaining(deadline) - 1), 'developer': record['recipe']['xcodePath'] + '/Contents/Developer'}
+        # What the guest sends is cleaned before anything here sees, prints or keeps it.
+        redactor = None
+        if network:
+            grant, relay = network
+            redactor = guest_network.Redactor(grant.secrets.values())
+            request['network'] = {'port': relay.port, 'secrets': {name: wire.bytes_out(value) for name, value in grant.secrets.items()}}
         if desktop:
             request.update(desktop.work(script))
             command = [record['recipe']['runnerPath'], 'desktop-work-v1']
@@ -557,6 +586,11 @@ class TartAttempts:
         partial = bytearray()
         final = None
         decoders = {stream: codecs.getincrementaldecoder('utf-8')(errors='replace') for stream in ('stdout', 'stderr')}
+
+        def give(channel, chunk):
+            partial.extend(chunk)
+            text = decoders[channel].decode(chunk)
+            if text or not redactor: emit({'stream': channel, 'text': text})
 
         def frames(stream, data):
             nonlocal final
@@ -579,8 +613,7 @@ class TartAttempts:
                 chunk = wire.bytes_in(frame['data'])
                 if len(partial) + len(chunk) > execution.MAX_EXPORT:
                     raise ValueError('Tart guest output exceeded its limit')
-                partial.extend(chunk)
-                emit({'stream': channel, 'text': decoders[channel].decode(chunk)})
+                give(channel, redactor.feed(channel, chunk) if redactor else chunk)
 
         try:
             if len(payload) > INPUT_PART:
@@ -601,10 +634,18 @@ class TartAttempts:
                     self.measurements[attempt['id']]['guestSeconds'] = reported
             if desktop:
                 desktop.finished(request, final['exitCode'])
+            if redactor:
+                for channel in decoders: give(channel, redactor.rest(channel))
             for channel, decoder in decoders.items():
                 emitted = decoder.decode(b'', final=True)
                 if emitted: emit({'stream': channel, 'text': emitted})
             files = {name: wire.bytes_in(value) for name, value in final['files'].items()}
+            if redactor:
+                files = {name: redactor.clean(value) for name, value in files.items()}
+                said = relay.proxy.summary()
+                emit({'stream': 'stdout', 'text': said})
+                if 'run.log' in files: files['run.log'] += said.encode()
+                else: partial.extend(said.encode())
             # An inner CLI failure can occur before it creates any lane
             # artifacts. Retain its authenticated bounded output for diagnosis
             # without manufacturing a source receipt or a test verdict.
@@ -616,6 +657,9 @@ class TartAttempts:
             # across a supervisor restart after the command has returned.
             execution.retain(attempt, workload.identity(), evidence)
         except Exception:
+            if redactor:
+                for channel in decoders: partial.extend(redactor.rest(channel))
+                partial.extend(relay.proxy.summary().encode())
             if partial:
                 evidence = {'attempt': attempt['id'], 'workload': workload.identity(), 'files': {'run.log': bytes(partial)}}
                 execution.retain(attempt, workload.identity(), evidence)

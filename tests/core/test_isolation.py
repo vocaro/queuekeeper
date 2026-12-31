@@ -41,7 +41,7 @@ class Settings(unittest.TestCase):
         self.assertIn("isolation", lane["oneOf"][0]["propertyNames"]["enum"])
         self.assertNotIn("isolation", lane["oneOf"][1]["propertyNames"]["enum"])
         self.assertFalse(field["additionalProperties"])
-        self.assertEqual(set(field["properties"]), set(field["required"]) | {"mode", "systemKeychain"})
+        self.assertEqual(set(field["properties"]), set(field["required"]) | {"mode", "systemKeychain", "network"})
         self.assertEqual(set(field["required"]), {"kind", "profile"})
         self.assertEqual(field["properties"]["kind"]["enum"], list(isolation.KINDS))
         profile = field["properties"]["profile"]
@@ -88,6 +88,23 @@ class Settings(unittest.TestCase):
                 isolation.requirement("lane", value)
         with self.assertRaises(ValueError):
             config.parse(json.dumps(project(isolation=selected, foreground=True)))
+
+    def test_named_hosts_round_trip_and_nothing_wider_is_taken(self):
+        request = isolation.requirement("lane", {**VM, "network": ["b.example.com:443", "*.A.example:443"]})
+        self.assertEqual(request.network, ("*.a.example:443", "b.example.com:443"))
+        self.assertEqual(isolation.requirement("lane", request._asdict()), request)
+        self.assertEqual(isolation.addition(str(request)), request)
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            isolation.resolve("lane", isolation.requirement("lane", VM), request)
+        schema = json.loads((config.TOOLKIT_ROOT / "src/python/queuekeeper/queuekeeper.schema.json").read_text())
+        pattern = schema["properties"]["lanes"]["additionalProperties"]["properties"]["isolation"]["properties"]["network"]["items"]["pattern"]
+        for entry in ("b.example.com:443", "*.a.example:443"): self.assertRegex(entry, pattern)
+        for value in ([], "example.com:443", ["example.com"], ["*:443"], ["*"], ["localhost"], ["localhost:80"],
+                      ["192.168.1.1:443"], ["example.com:70000"], ["/var/run/x.sock"], [443]):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "by name"):
+                isolation.requirement("lane", {**VM, "network": value})
+        with self.assertRaisesRegex(ValueError, "network for GUI work"):
+            config.parse(json.dumps(project(isolation=request._asdict(), foreground=True, unlockedScreen=True)))
 
     def test_a_freshly_provisioned_vm_can_serve_gui_work(self):
         desktop = {"foreground": True, "unlockedScreen": True}

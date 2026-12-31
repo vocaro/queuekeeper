@@ -460,6 +460,31 @@ implement allocation, transport, guest process supervision and recovery. Provide
 installed version as an operator-authored `provider_version` string. The receipt also records the
 trusted toolkit revision and the registered OS and toolchain contract.
 
+### Network for one approved VM run
+
+A lane's `isolation.network` names hosts. `guest_network` in the core holds the operator's approvals, the proxy and the
+redaction, and `tart_relay` in the Mac desktop package carries the VM's connections to it.
+
+- **Approval.** `execution.receive` looks for a covering approval before admission, so that an unapproved run takes no
+  place, and uses it up once admitted, before the VM is made. The registration's contract still says `network: none`: the
+  approval belongs to a run, not to a profile.
+- **Relay.** The VM keeps the disconnected socket as its Ethernet. A front process in it listens on localhost and passes each
+  connection's descriptor to a waiting carrier, a `tart exec -i` of its own whose input and output end on the Mac. One
+  exec for each connection avoids a multiplexing protocol, and keeps Tart's limit of about 32 MB sent to the guest on one
+  exec ([openai/tart#1492](https://github.com/openai/tart/issues/1492)) to a single connection. A download
+  larger than that on one connection fails.
+- **Policy.** `PublicProxy` is the [sandbox](user_guide.md#sandboxing-a-lane)'s proxy with one more rule: it resolves a name
+  itself, refuses it if any address is not public IPv4, and connects to the address it checked. Everything in the VM is
+  untrusted, so no decision is made there.
+- **Proof before work.** `Relay.open` has the VM try public addresses and each of the Mac's own directly, and ask the proxy
+  for an unnamed host. Any answer to the first, or anything but a refusal of the second, ends the attempt before the
+  workload or a secret is sent. If the front process ends during the run, the run is canceled without a verdict.
+- **Secrets** are read when the approval is used, held in memory, and sent in the bootstrap's request, never in the workload,
+  whose identity is journaled. `Redactor` cleans the output before it is printed or retained.
+
+`core.test_guest_network` and `mac_desktop.test_tart_relay` cover these on this Mac, with both of the VM's processes run
+locally. `mac_desktop.test_tart_attempt` covers the whole attempt with a synthetic Tart.
+
 ### Trusted providers
 
 The Mac desktop package has two roles. As a [plugin](#plugins) it registers lane behavior in projects
