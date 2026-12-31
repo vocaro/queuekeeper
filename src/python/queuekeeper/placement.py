@@ -149,6 +149,8 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     rules (resources.Admission._widen, vocaro/queuekeeper#494). A whole-host lane needs every slot up to the maximum
     free, since it runs alone, and a whole-host lane queued ahead keeps every slot from other work, a wide one only the
     guaranteed slots (keptAll, the owner's decision, 2026-12-13, vocaro/queuekeeper#536)."""
+    if reading.get("localPause") is True:
+        return f"{mac} is paused by its operator"
     if reading.get("maintenance") is True:
         return f"{mac} has a pending farm restart"
     environment_refusal = None
@@ -410,7 +412,7 @@ def environment_place(reading, item, lane, needs):
     would (resources.Admission): the whole Mac, the width it takes, or one slot. It is judged from the Mac's reading
     and item, its registration there. None for exclusive work, which holds every later request back where it queues,
     and on a Mac about to restart (vocaro/queuekeeper#736)."""
-    if lane.get("resource") == "exclusive" or reading.get("maintenance") is True: return None
+    if lane.get("resource") == "exclusive" or reading.get("maintenance") is True or reading.get("localPause") is True: return None
     cost = reading["environmentPlacement"]["profiles"][f"{item['provider']}:{item['profile']}"]["slots"]
     width = max(needs.get("width") or 0, cost)
     if lane.get("wholeHost"): return {"slotSource": WHOLE_HOST_LANE}

@@ -2506,6 +2506,9 @@ class Admission:
                 self.holders = len(recorded["owners"]) if recorded else None
             if state is None:
                 return False
+            if offload_host.locally_paused():
+                self.refusal, self.waiting = "paused", "this Mac is paused until `qk farm resume here`"
+                return False
             reserved, model_counted = self._count_stranded()
             guest_slots, guest_model, charges = offload_host.environment_charges(self.maximum)
             self.charged = guest_slots, charges

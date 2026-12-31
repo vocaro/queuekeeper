@@ -4199,6 +4199,8 @@ The build farm is the Mac you work on plus any other Mac you can reach over SSH.
 
 ```sh
 qk farm add DESTINATION [--name NAME]   # add a Mac, last in the order
+qk farm pause here                      # let running work finish on this Mac
+qk farm resume here                     # take new work here again
 qk farm list                            # the Macs, in the order work is offered to them
 qk farm rename NAME NEW
 qk farm pause NAME [--reason TEXT]      # offer it no work until `qk farm resume NAME`
@@ -4207,6 +4209,14 @@ qk farm remove NAME                     # take it out for good
 qk farm foreground NAME [--off]         # allow lanes that take its screen, or not
 qk farm device-record [NAME|here]       # which Mac's device record reserves physical devices
 ```
+
+To free CPU on the Mac you work on, run `qk farm pause here`. It stops new heavy
+admissions for your account across projects, including local tests. Running commands
+finish and work can still go to other Macs. Local requests can reach their wait limit.
+Queue workers and checks that need no admission can still run. Use `qk admissions now --here`
+to see what is running. The pause lasts until `qk farm resume here`, even after a restart.
+`qk farm list` shows the pause (`localPause` is true in JSON while paused).
+Use the local commands without options.
 
 The list lives in `~/Library/Application Support/queuekeeper/farm.json` on the Mac that sends
 work. Nothing else names a Mac: no SSH alias or environment variable is read in its place. A farm

@@ -252,6 +252,20 @@ class CommandTests(FarmCase):
             status = cli.main(["farm", *arguments])
         return status, output.getvalue(), error.getvalue()
 
+    def test_pause_here_drains_and_keeps_the_farm_available(self):
+        self.add("studio.local")
+        with resources.Admission("running", timeout=2):
+            self.assertEqual(self.qk("pause", "here")[0], 0)
+            self.assertIn("paused", self.qk("list")[1])
+            self.assertEqual(len(farm.active()), 1)
+            self.assertIn("paused", remote.spare(offload_host.capacity(), "here"))
+        with self.assertRaisesRegex(TimeoutError, "paused"):
+            with resources.Admission("another project", timeout=0):
+                self.fail("paused Mac took work")
+        self.assertEqual(self.qk("resume", "here")[0], 0)
+        with resources.Admission("after resume", timeout=2):
+            pass
+
     def test_the_owner_adds_lists_renames_pauses_resumes_and_removes_a_mac(self):
         self.assertEqual(self.qk(), (0, "The farm has no Mac beside this one: add one with `qk farm add DESTINATION`\n", ""))
         self.macs["studio.local"] = {**STUDIO, "moved": True, "from": "/Users/o/Development/build-host",
