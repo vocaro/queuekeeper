@@ -1991,6 +1991,18 @@ def guard_owners():
                        if isinstance(owner, dict) and isinstance(owner.get("start"), str)])
 
 
+def local_pause():
+    return admission_directory() / "local-pause"
+
+
+def locally_paused():
+    try:
+        local_pause().stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def maintenance_pending():
     """A durable receiver fence. An unreadable record holds work until reviewed."""
     try:
@@ -3478,6 +3490,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
     error, as pressure does. A diagnostic keeps no CPU sample and identifies blockers by admission and process,
     since their command labels can be long and need not identify the work."""
     maintenance = maintenance_pending()
+    paused = locally_paused()
     sources = {}
     try: found = limits(sources)
     except ValueError as error: return {"error": str(error)}
@@ -3503,9 +3516,10 @@ def capacity(own=None, *, diagnostic=False, before=None):
         if ahead:
             blockers.append({"state": "queued", "kind": kind, "pid": ahead["pid"],
                              "identity": ahead.get("identity"), "processStart": ahead["start"]})
-    busy = (list(range(found["slotsMax"])) if maintenance else
+    busy = (list(range(found["slotsMax"])) if maintenance or paused else
             sorted(set(busy_slots(directory, found["slotsMax"])) | environment_slots(found["slotsMax"])))
     return {"slots": found["slots"], "slotsMax": found["slotsMax"], "busy": busy,
+            **({"localPause": True} if paused else {}),
             **({"maintenance": True} if maintenance else {}),
             "load": load, "cpuBusy": cpu_busy(directory, record=not diagnostic), "busyLimit": found["busyLimit"],
             "wholeHost": [label(owner) for owner in running

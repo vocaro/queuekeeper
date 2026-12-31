@@ -536,6 +536,23 @@ def change_environment(args):
     return 0
 
 
+def local_admission(pausing):
+    from . import resources
+    directory = resources.slot_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    # Order the change against the last check before a request takes its slots.
+    with (directory / "coordination.lock").open("a+") as bridge:
+        fcntl.flock(bridge, fcntl.LOCK_EX)
+        marker = offload_host.local_pause()
+        if pausing:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            print("This Mac is paused. Running work can finish. Resume with `qk farm resume here`.")
+        else:
+            marker.unlink(missing_ok=True)
+            print("Resumed this Mac.")
+
+
 def main(argv):
     """`qk farm`: list the farm's Macs, add one, rename, pause, resume or remove one, or mark one for foreground
     lanes. It reads no project."""
@@ -553,14 +570,15 @@ def main(argv):
     renaming = operations.add_parser("rename", help="call a Mac by another name; its records stay its own")
     renaming.add_argument("name")
     renaming.add_argument("new")
-    pausing = operations.add_parser("pause", help="offer a Mac no work until it is resumed")
-    pausing.add_argument("name")
+    pausing = operations.add_parser("pause", help="pause new heavy work here or on a named farm Mac until resumed")
+    pausing.add_argument("name", help="here for this Mac without options, or a registered Mac by name")
     pausing.add_argument("--reason", help="why, for whoever finds it paused: recorded with this session and the time")
     pausing.add_argument("--wait", action="store_true", help="then wait until nothing is left running or waiting there: "
                          "0 drained, 75 not by the limit, 1 when waiting longer cannot help. It stops no work")
     pausing.add_argument("--limit", type=float, metavar="SECONDS", help="how long --wait waits (default 1800)")
     pausing.add_argument("--json", action="store_true", help="print --wait's result as JSON")
-    operations.add_parser("resume", help="offer a paused Mac work again").add_argument("name")
+    operations.add_parser("resume", help="resume here or a named farm Mac").add_argument(
+        "name", help="here for this Mac, or a registered Mac by name")
     operations.add_parser("remove", help="take a Mac out of the farm for good").add_argument("name")
     marking = operations.add_parser("foreground", help="let foreground lanes take a Mac's screen, or with --off not: "
                                     "written into that Mac's own settings")
@@ -605,8 +623,13 @@ def main(argv):
         if args.operation in (None, "list"):
             macs = read()
             keeper = device_record()
+            paused_here = offload_host.locally_paused()
+            if paused_here and not getattr(args, "json", False):
+                print("here  paused  resume with `qk farm resume here`")
             if getattr(args, "json", False):
-                print(json.dumps({"macs": macs, DEVICE_RECORD: keeper and keeper["name"]}, indent=2))
+                report = {"macs": macs, DEVICE_RECORD: keeper and keeper["name"]}
+                if paused_here: report["localPause"] = True
+                print(json.dumps(report, indent=2))
             elif not macs:
                 print("The farm has no Mac beside this one: add one with `qk farm add DESTINATION`")
             else:
@@ -633,6 +656,10 @@ def main(argv):
         elif args.operation == "rename":
             mac = rename(args.name, args.new)
             print(f"{args.name} is now {mac['name']}")
+        elif args.operation in ("pause", "resume") and args.name.lower() in THIS_MAC:
+            if args.operation == "pause" and (args.wait or args.json or args.limit is not None or args.reason):
+                raise ValueError("use `qk farm pause here` without options and check `qk admissions now --here`")
+            local_admission(args.operation == "pause")
         elif args.operation == "pause":
             from . import farm_drain
             if not args.wait and (args.limit is not None or args.json): raise ValueError("--limit and --json need --wait")
