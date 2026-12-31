@@ -41,6 +41,48 @@ class FarmCase(unittest.TestCase):
 
 
 class DowntimeTests(FarmCase):
+    def test_remote_round_trip_keeps_the_senders_rule_with_the_same_name(self):
+        self.add("studio.local")
+        local = ["downtime", "Studio"]
+        window = ["add", "trip", "--start", "2027-01-01T00:00", "--end", "2027-01-02T00:00", "--zone", "UTC"]
+        self.assertEqual(farm.main(local + window), 0)
+        before = farm.path().read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            def receive(host, words):
+                with patch.dict(os.environ, {"HEAVY_SLOT_DIR": folder}):
+                    return farm.main(words[1:])
+
+            with patch.object(remote, "toolkit_qk", side_effect=receive):
+                self.assertEqual(farm.main(local + ["--remote", *window]), 0)
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(farm.main(local + ["--remote"]), 0)
+                self.assertIn("trip", output.getvalue())
+                self.assertEqual(farm.main(local + ["remove", "trip", "--remote"]), 0)
+                self.assertEqual(farm.main(local + ["remove", "trip", "--remote"]), 2)
+        self.assertEqual(farm.path().read_bytes(), before)
+
+    def test_remote_schedule_is_the_receivers_here_schedule(self):
+        self.add("studio.local")
+        before = farm.path().read_bytes()
+        target = ["downtime", "Studio", "--remote"]
+        window = ["add", "office", "--days", "fri", "--start", "09:00", "--end", "17:00",
+                  "--zone", "UTC", "--reason", "owner's desk"]
+        with patch.object(remote, "toolkit_qk", return_value=0) as send:
+            forwarded = ["add", "office", "--zone=UTC", "--start=09:00", "--end=17:00", "--days=fri",
+                         "--reason=owner's desk"]
+            for action, expected in ((window, forwarded), ([], ["list"]), (["list"], ["list"]),
+                                     (["remove", "office"], ["remove", "office"])):
+                self.assertEqual(farm.main(["downtime", "Studio", *action, "--remote"]), 0)
+                send.assert_called_once_with("studio.local", ["farm", "downtime", "here", *expected])
+                send.reset_mock()
+            send.return_value = 255
+            self.assertEqual(farm.main(target), 255)
+            send.reset_mock()
+            for name in ("here", "unknown"):
+                self.assertEqual(farm.main(["downtime", name, "--remote"]), 2)
+            send.assert_not_called()
+        self.assertEqual(farm.path().read_bytes(), before)
+
     def test_manual_pause_survives_schedule_and_removal(self):
         self.add("studio.local")
         args = ["downtime", "Studio"]

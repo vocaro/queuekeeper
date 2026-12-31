@@ -577,7 +577,7 @@ def main(argv):
     listing = operations.add_parser("list", help="the farm's Macs, in the order work is offered to them")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--environments", action="store_true", help="include here and read each Mac's environment registry")
-    downtime.arguments(operations)
+    downtime.arguments(operations, farm=True)
     environment_arguments(operations)
     adding = operations.add_parser("add", help="add the Mac an SSH destination reaches, after reaching it")
     adding.add_argument("ssh", metavar="DESTINATION", help="a ~/.ssh/config alias, a host name or USER@HOST")
@@ -660,6 +660,14 @@ def main(argv):
             return 0
         if trial.active(): raise ValueError(trial.refusal(f"qk farm {args.operation}"))
         if args.operation == "downtime":
+            if args.remote:
+                if args.target.lower() in THIS_MAC:
+                    raise ValueError("--remote requires a named farm Mac")
+                host = find(args.target)["ssh"]
+                try:
+                    return remote.toolkit_qk(host, downtime.receiver_arguments(args))
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    raise ValueError(f"could not confirm downtime on {args.target}: {error}") from error
             with changing() as macs:
                 resource = macs.settings if args.target.lower() in THIS_MAC else find(args.target, macs)
                 downtime.edit(resource, args)
