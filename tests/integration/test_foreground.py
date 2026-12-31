@@ -354,7 +354,7 @@ class SlotTests(unittest.TestCase):
     def test_a_run_waits_while_another_holds_the_foreground_and_takes_it_once_released(self):
         self.farm_mac()
         held = self.record.reserve(devices.FOREGROUND, owner="other run", revision=0, purpose="Other voiceover-mac",
-                                   release_by=(time.strftime("%Y") + "-12-31T00:00:00+00:00"))
+                                   release_by=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
         # The holder's release comes once this run says it waits, not after a time a slow host can outlast (#119);
         # until then, it takes nothing.
         waiting = threading.Event()
@@ -427,7 +427,7 @@ class SlotTests(unittest.TestCase):
     def test_a_run_that_waits_too_long_or_finds_an_orphan_takes_nothing(self):
         self.farm_mac()
         held = self.record.reserve(devices.FOREGROUND, owner="other run", revision=0, purpose="Other voiceover-mac",
-                                   release_by=(time.strftime("%Y") + "-12-31T00:00:00+00:00"))
+                                   release_by=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
         with self.assertRaisesRegex(TimeoutError, "held by other run for 0.2s"):
             with patch.object(voiceover_state, "_read") as read, patch.object(voiceover_state, "_toggle") as toggle:
                 # Fixed: the 0.2 s wait is the behavior under test, and the holder never releases.
