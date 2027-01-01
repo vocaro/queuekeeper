@@ -1825,6 +1825,36 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("worker: unknown: worker did not answer") for line in lines))
         self.assertIn("  holders: none", lines)
 
+    def test_a_stalled_local_read_cannot_hold_up_either_receiver(self):
+        macs = [farm_fixture.mac("west"), farm_fixture.mac("east")]
+        release, done = threading.Event(), threading.Event()
+        def stalled():
+            try:
+                release.wait(stretched(4))
+                return self.reading()
+            finally: done.set()
+
+        def read(host, budget):
+            if done.is_set(): raise AssertionError("the local read ran first")
+            if host == "west": return self.reading("partial", reasons=["missing CPU data"])
+            return self.reading()
+
+        try:
+            with patch.object(remote, "ADMISSIONS_BUDGET", stretched(1)):
+                report = resources.admissions_now(read_here=stalled, read_there=read, macs=lambda: macs)
+            self.assertFalse(done.is_set(), "waited for the stalled local read")
+        finally:
+            release.set()
+            self.assertTrue(done.wait(stretched(5)))
+        here, west, east = report["hosts"]
+        self.assertEqual([(row["role"], row["state"]) for row in report["hosts"]],
+                         [("here", "unknown"), ("west", "partial"), ("east", "observed")])
+        self.assertEqual((here["holders"], here["waiters"], here["observedAt"]), (None, None, None))
+        self.assertIn("did not answer", here["reasons"][0])
+        self.assertEqual((west["reasons"], east["holders"]), (["missing CPU data"], []))
+        with patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
+            self.assertEqual(resources.now_main(["--json"], out=lambda _: None, read=lambda here_only: report), 1)
+
     def test_a_timed_out_farm_mac_is_read_concurrently_with_two_macs_of_the_same_model(self):
         macs = [farm_fixture.mac("slow.local", "slow"), farm_fixture.mac("west.local", "west"),
                 farm_fixture.mac("east.local", "east")]

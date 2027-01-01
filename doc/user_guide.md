@@ -4070,8 +4070,11 @@ A holder or waiter that takes the whole Mac names what asked for it, as in ``exc
 foreground says `with the foreground`, whatever slots it takes. In JSON, each has `slotSource`, `askedWidth`
 (the width, for work that takes the whole Mac by one) and `foreground` (true or false). Each is null when the record does
 not say, and `slotSource` is also null for work that takes less than the whole Mac. `foreground` is about the request
-itself: a device reservation a session made by hand is in `qk devices status`. A Mac it can't read within 10 seconds is
-shown as unknown, never idle. Its reason says whether the Mac's ssh port still took a connection: one
+itself: a device reservation a session made by hand is in `qk devices status`. The local reading and all
+remote readings share a 10-second window. A Mac that misses it appears as `unknown`, never idle.
+That includes the local Mac even with `--here`. Readings stay in farm order. Queuekeeper allows up to two more
+seconds to check why a remote Mac did not answer and whether a paused Mac is offline. When that check
+finishes, the reason says whether the Mac's ssh port still took a connection. A Mac
 that did is there, but too busy or on too slow a link to answer in time, and one that did not is
 likely off or away from the network. Paused Macs stay in the report with their recorded reason, session and time
 (`paused` and `pause` in JSON), including their holders and waiters while they drain. A paused Mac that is
