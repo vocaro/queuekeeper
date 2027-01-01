@@ -3868,11 +3868,13 @@ model lock is still needed.
   `ordinary` or `wholeHost` to say their kind. An older toolkit reads an `ordinary` record as
   exclusive, so upgrade every running copy together.
 
-**Preventing idle sleep.** Each physical admission starts `caffeinate -i -w PID` on the Mac that
-took the slots, before any wait for the CPU to settle. The PID belongs to the admission owner so
-the assertion ends even if that process dies. On release the owner stops and reaps its helper
+**Preventing sleep.** Each physical admission starts `caffeinate -i -s -w PID` on the Mac that
+took the slots, before any wait for the CPU to settle. The idle sleep assertion (`-i`) alone lets
+a Mac return to maintenance sleep after accepting work during a brief wake. The system sleep
+assertion (`-s`) covers that case on AC power. The PID belongs to the admission owner so
+both assertions end even if that process dies. On release the owner stops and reaps its helper
 outside the coordination lock. Waiting and inherited requests start no helper. If the helper
-cannot start, Queuekeeper warns and runs the work. The assertion leaves the display alone.
+cannot start, Queuekeeper warns and runs the work. Both assertions leave the display alone.
 
 **Keeping a gate's display awake.** The outer `qk run` consumes `QUEUEKEEPER_QUEUE_GATE` before
 launching any commands. It passes the gate flag to `admitted_here` and, for a gate that needs

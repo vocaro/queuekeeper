@@ -867,7 +867,8 @@ Mac from other networks too, see [A farm Mac on another network](#a-farm-mac-on-
 
 Queuekeeper prevents idle system sleep on the Mac that grants admission, from the time it takes
 the slots until it releases them. This covers headless gates and one-off commands, including on
-another Mac. The display can still sleep unless a lane asks to keep it awake.
+another Mac. On AC power, Queuekeeper also asks macOS to keep the system awake if it took work
+during a brief wake for maintenance. The display can still sleep unless a lane asks to keep it awake.
 
 Keep the queue's worker and the [farm Macs](#setting-up-a-mac) on power and awake between jobs.
 A Mac can still sleep while work waits for admission or when someone closes the lid. Sleep

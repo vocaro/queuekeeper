@@ -2835,14 +2835,14 @@ class Admission:
         return self
 
     def _prevent_idle_sleep(self):
-        # Only the physical admission on the executing Mac gets an assertion. Leave the display alone
-        # (-i) and tie it to this process (-w) in case the owner dies without releasing its slots.
+        # A receiver can accept work during a maintenance wake and sleep again despite -i.
+        # Add -s (effective on AC only) and tie both assertions to the owner in case it dies.
         try:
-            self.caffeinate = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+            self.caffeinate = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-s", "-w", str(os.getpid())],
                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
-            print(f"heavy: could not prevent idle sleep: {error}", file=sys.stderr, flush=True)
+            print(f"heavy: could not prevent system sleep: {error}", file=sys.stderr, flush=True)
 
     def _quiet(self):
         """Wait, holding every slot, until the CPU's busy share reads under HEAVY_QUIET_LIMIT, for at most

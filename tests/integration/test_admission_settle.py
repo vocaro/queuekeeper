@@ -30,8 +30,8 @@ class IdleSleepTests(AdmissionCase):
 
     def test_only_the_gate_owner_prevents_idle_sleep_until_release(self):
         with resources.Admission("gate", whole_host=True, timeout=0):
-            # -w releases the assertion even if the owner dies without running __exit__.
-            self.launch.assert_called_once_with(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+            # -i covers battery, -s covers maintenance sleep on AC, and -w releases both on owner death.
+            self.launch.assert_called_once_with(["/usr/bin/caffeinate", "-i", "-s", "-w", str(os.getpid())],
                                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                 stderr=subprocess.DEVNULL, start_new_session=True)
             with resources.Admission("nested", timeout=0) as nested:
