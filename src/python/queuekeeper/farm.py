@@ -550,6 +550,79 @@ def change_environment(args):
     return 0
 
 
+def emergency(operation, argv):
+    """Serialize operators here. Remember even an unacknowledged change until every Mac confirms resume."""
+    parser = argparse.ArgumentParser(prog=f"qk {operation}", description=(
+        "Refuse new queue entries and pause admissions on this Mac and every registered Mac. Running work finishes."
+        if operation == "pause" else "Release the farm pause started here, keeping independent pauses and holds."))
+    if operation == "pause": parser.add_argument("--why", default="operator request")
+    args = parser.parse_args(argv)
+    plan = path().with_name("farm-pause-plan.json")
+    try:
+        offload_host.environment_operator()
+        with offload_host.record_lock(plan, timeout=60):
+            owner = offload_host.hardware_id()
+            if not owner: raise ValueError("cannot identify this Mac")
+            try:
+                saved = json.loads(plan.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                if operation == "resume":
+                    print("No farm pause started here.")
+                    if reason := offload_host.farm_pause_reason(): print(reason)
+                    return 0
+                saved = {"owner": owner, "targets": [], "reason": f"{offload_host.mac_name()} "
+                         f"({offload_host.default_owner() or 'operator'}): {' '.join(args.why.split()) or 'operator request'}"}
+            if not isinstance(saved, dict) or saved["owner"] != owner: raise ValueError("this pause belongs to another Mac")
+            targets = saved["targets"]
+            if not isinstance(targets, list) or not isinstance(saved["reason"], str):
+                raise ValueError(f"invalid pause plan at {plan}")
+            for item in targets:
+                if not (isinstance(item, dict) and item.get("id") and NAME.fullmatch(item["name"])
+                        and DESTINATION.fullmatch(item["ssh"])):
+                    raise ValueError(f"invalid Mac in {plan}")
+            if operation == "pause":
+                # Persist the union before the first send. A lost reply can mean the marker is already there.
+                for mac in read():
+                    if not mac.get("id"): raise ValueError(f"{mac['name']} has no hardware identity")
+                    targets[:] = [item for item in targets if item["id"] != mac["id"]]
+                    targets.append({key: mac[key] for key in ("id", "name", "ssh")})
+                partial = plan.with_suffix(".partial")
+                partial.write_text(json.dumps(saved), encoding="utf-8")
+                os.replace(partial, plan)
+            return apply_pause(operation, owner, targets, saved["reason"], plan)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"qk {operation}: {error}", file=sys.stderr)
+        return 1
+
+
+def apply_pause(operation, owner, targets, reason, plan):
+    from . import remote
+    pausing = operation == "pause"
+    here = {"name": "here", "id": owner}
+    failed = False
+    order = [here, *targets] if pausing else [*targets, here]
+    for mac in order:
+        if mac is here and failed: break
+        request = {"farmPause": {"target": mac["id"], "owner": owner, "reason": reason if pausing else None}}
+        try:
+            reply = offload_host.answer(request) if mac is here else remote.ask(
+                mac["ssh"], request, timeout=remote.CENSUS_TIMEOUT)
+            if not (isinstance(reply, dict) and reply.get("id") == mac["id"]
+                    and isinstance(reply.get("pauses"), dict) and (owner in reply["pauses"]) == pausing
+                    and isinstance(reply.get("running"), list)):
+                raise ValueError((reply.get("error") if isinstance(reply, dict) else None) or "unconfirmed change")
+            state = "paused by " + "; ".join(reply["pauses"].values()) if reply["pauses"] else "farm pause lifted"
+            print(f"{mac['name']}: {state}; running admissions: {reply['running']}", flush=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"{mac['name']}: {error}", file=sys.stderr)
+            failed = True
+    if failed:
+        print(f"Partial {operation}. Retry with `qk {operation}` here or run `qk resume` here to release.", file=sys.stderr)
+        return 1
+    if not pausing: plan.unlink()
+    return 0
+
+
 def local_admission(pausing):
     from . import resources
     directory = resources.slot_directory()
@@ -642,11 +715,14 @@ def main(argv):
         if args.operation in (None, "list"):
             macs = read()
             keeper = device_record()
-            paused_here = offload_host.locally_paused()
+            stop = offload_host.farm_pause_reason()
+            if stop and not getattr(args, "json", False): print(stop)
+            paused_here = offload_host.individual_pause()
             if paused_here and not getattr(args, "json", False):
                 print("here  paused  " + (offload_host.local_downtime() or "resume with `qk farm resume here`"))
             if getattr(args, "json", False):
                 report = {"macs": macs, DEVICE_RECORD: keeper and keeper["name"]}
+                if stop: report["farmPause"] = stop
                 if paused_here: report["localPause"] = True
                 print(json.dumps(report, indent=2))
             elif not macs:

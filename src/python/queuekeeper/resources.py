@@ -2512,7 +2512,10 @@ class Admission:
                 self.holders = len(recorded["owners"]) if recorded else None
             if state is None:
                 return False
-            if offload_host.locally_paused():
+            if reason := offload_host.farm_pause_reason():
+                self.refusal, self.waiting = "farmPause", reason
+                return False
+            if offload_host.individual_pause():
                 self.refusal, self.waiting = "paused", offload_host.local_downtime() or "this Mac is paused until `qk farm resume here`"
                 return False
             reserved, model_counted = self._count_stranded()
@@ -2776,7 +2779,13 @@ class Admission:
                     reported = waited
                 if elapsed >= self.timeout:
                     raise TimeoutError(self._gave_up(waited) + late)
+                before_sleep = time.monotonic()
                 time.sleep(self.poll)
+                if self.refusal == "farmPause":
+                    # Preserve a bounded wait across an operator pause. An immediate probe still times out above.
+                    suspended = time.monotonic() - before_sleep
+                    started += suspended
+                    ends += timedelta(seconds=suspended)
                 if self.eligibility is not None: self.eligibility()
             if self.environment is not None and requested() is not None:
                 raise Interrupted(requested(), "before environment allocation")

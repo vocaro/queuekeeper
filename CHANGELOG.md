@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk pause` blocks new queue entries and admissions across projects on this Mac and every registered Mac. Running jobs finish. Run `qk resume` on the initiating Mac to release only that pause. A partial change exits 1 and can be retried (vocaro/queuekeeper#773).
+
 - When a desktop VM refuses cleanup because a process is still running, Queuekeeper keeps the authenticated `run.log` for diagnosis. The attempt still ends without a verdict (vocaro/queuekeeper#766).
 
 - Use `qk farm downtime NAME --remote` to list, add or remove rules on the receiving Mac over SSH.
