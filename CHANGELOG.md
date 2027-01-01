@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The Flow map on the dashboard's Farm tab draws the borders of its outer boxes whole and centers each column's header (vocaro/queuekeeper#788).
 - On AC power, Queuekeeper also requests a system sleep hold so a Mac that takes work during a maintenance wake can finish it (vocaro/queuekeeper#786).
 - Queuekeeper prevents idle system sleep on the Mac running an admitted job, including a headless gate, until it releases the slots. This leaves the display and power settings alone (vocaro/queuekeeper#783).
 - The dashboard's Farm tab shows three or more Macs side by side when the window has room, without the empty space it left under a short panel. Where only two columns fit, each Mac keeps its column and the third sits right under the first (vocaro/queuekeeper#784, vocaro/queuekeeper#785).

@@ -8,8 +8,9 @@
   // a node for each, in its repository's hue (hues). Dots travel the edges said to be live; the last entry to come
   // back within the hour draws a dashed arc back to whoever sent it. Its colors are app.css's, by class.
   function flowMap(model, context, hues) {
-    const svg = QK.svg, W = 900, PITCH = 62, NODE = 50, TOP = 28, single = model.single;
-    const X = { agents: [0, 168], queue: [214, 136], round: [396, 176], farm: [618, 176], main: [840, 60] };
+    const svg = QK.svg, W = 902, PITCH = 62, NODE = 50, TOP = 28, single = model.single;
+    // Each column's left edge and width. The outer two stand a unit inside the drawing, which would clip their borders.
+    const X = { agents: [1, 168], queue: [215, 136], round: [397, 176], farm: [619, 176], main: [841, 60] };
     const { queues, agents, gates, macs, back } = model;
     const CHILD = 38, macHeight = one => NODE + (one.children || []).length * CHILD;
     const farmHeight = macs.reduce((sum, one) => sum + macHeight(one) + PITCH - NODE, 0) - (PITCH - NODE);
@@ -29,7 +30,7 @@
       if (live) dots.push(svg("circle", { class: "moving " + kind, r: 3.5 }, svg("animateMotion", { dur: seconds + "s",
         begin: -(Date.now() / 1000 % seconds).toFixed(2) + "s", repeatCount: "indefinite" }, svg("mpath", { href: "#" + name }))));
     }
-    nodes.push(Object.keys(X).map(column => text(X[column][0], 12, model.heads[column], "head")));
+    nodes.push(Object.keys(X).map(column => text(X[column][0] + X[column][1] / 2, 12, model.heads[column], "head", "middle")));
     const [qx, qw] = X.queue, [ax, aw] = X.agents, [rx, rw] = X.round, [fx, fw] = X.farm, [mx, mw] = X.main;
     // The queues: one as a column, or a node for each repository
     const queueY = {};
