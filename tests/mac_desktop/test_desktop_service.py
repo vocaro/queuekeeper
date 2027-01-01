@@ -247,6 +247,25 @@ class ServiceTest(unittest.TestCase):
                      (502, 507, 1, "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari")):
             with self.subTest(left=left): self.assertFalse(seen(left).keys() <= before.keys())
 
+    def test_swift_build_services_still_count_after_the_work_group_exits(self):
+        # The guarded Swift build in vocaro/queuekeeper#766 left both XPC services under launchd.
+        directory = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/"
+        names = ["SimulatorTrampoline", "com.apple.CoreSimulator.CoreSimulatorService"]
+        rows = "0 1 0 Fri Jan  1 00:00:00 2027 /sbin/launchd\n"
+        for pid, name in enumerate(names, 701):
+            rows += f"502 {pid} 1 Fri Jan  1 00:01:00 2027 {directory}{name}.xpc/Contents/MacOS/{name}\n"
+        adapter = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
+        adapter.child = mock.Mock(**{"poll.return_value": 0})
+        adapter.work_group = 700
+        adapter.before = {}
+        guard = mock.Mock()
+        with mock.patch.object(broker.subprocess, "run", return_value=mock.Mock(stdout=rows)), \
+                mock.patch.object(broker.os, "killpg", side_effect=ProcessLookupError), \
+                mock.patch.object(broker.time, "sleep"), mock.patch.object(broker.time, "monotonic", side_effect=itertools.count()):
+            self.assertFalse(adapter.quiescent(guard))
+            self.assertEqual(adapter.left, names)
+            self.assertTrue(guard.called)
+
     def test_a_leftover_gets_a_moment_to_end_and_one_that_stays_is_named(self):
         def adapter():
             made = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
