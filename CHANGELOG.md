@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Queuekeeper prevents idle system sleep on the Mac running an admitted job, including a headless gate, until it releases the slots. This leaves the display and power settings alone (vocaro/queuekeeper#783).
 - The dashboard's Farm tab shows three or more Macs side by side when the window has room, without the empty space it left under a short panel. Where only two columns fit, each Mac keeps its column and the third sits right under the first (vocaro/queuekeeper#784, vocaro/queuekeeper#785).
 - `qk farm setup NAME --project PROJECT` and `qk remote setup --toolchain LABEL` can install tools on a registered Mac without a permanent Queuekeeper checkout (vocaro/queuekeeper#781).
 - `qk keychain keep-unlocked --target MAC` compresses its SSH command so the connection stays open for the password prompt (vocaro/queuekeeper#780).

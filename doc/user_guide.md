@@ -865,10 +865,13 @@ Mac from other networks too, see [A farm Mac on another network](#a-farm-mac-on-
 
 ### Keep the queue running
 
-Keep the Mac that runs the queue's worker and its lanes on power and awake, as the
-[Power step](#setting-up-a-mac) asks. A sleeping Mac stops the gate it runs, whose lanes measure the sleep as
-run time. Idle sleep is the only sleep a session or a "keep awake" preference can prevent: a closed
-lid still sleeps the Mac, whatever holds it awake. When a run did span a sleep, `qk queue status`,
+Queuekeeper prevents idle system sleep on the Mac that grants admission, from the time it takes
+the slots until it releases them. This covers headless gates and one-off commands, including on
+another Mac. The display can still sleep unless a lane asks to keep it awake.
+
+Keep the queue's worker and the [farm Macs](#setting-up-a-mac) on power and awake between jobs.
+A Mac can still sleep while work waits for admission or when someone closes the lid. Sleep
+suspends a running gate and counts toward its run time. When a run did span a sleep, `qk queue status`,
 `qk land --wait`, `qk queue wait` and `qk admissions now` say so ([below](#how-long-the-mac-slept)).
 
 A queue worker starts by itself when you run `qk land` and exits when nothing is waiting. To also
@@ -5988,7 +5991,8 @@ The owner prepares each added Mac once:
 4. **Homebrew and tools.** Install Homebrew there yourself (its installer asks for that Mac's
    password), then run [`qk farm setup ALIAS --add`](#set-up-a-mac-for-your-projects) from this Mac.
 5. **Simulator runtimes**, for Apple projects: `qk remote setup --runtimes` (below).
-6. **Power.** Keep it on power and awake. A sleeping Mac leaves its run unmeasured, and its
+6. **Power.** Keep it on power and awake to receive work. Queuekeeper
+   [prevents idle sleep during admitted work](#keep-the-queue-running). The Mac's
    `.local` name resolves only while it is awake on this Mac's network
    (`dscacheutil -q host -a name NAME.local` shows whether it does). For [a farm Mac on another
    network](#a-farm-mac-on-another-network), use a VPN address instead.
