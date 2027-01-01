@@ -3319,42 +3319,57 @@ def admission_report(hosts):
 
 def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, include_paused=True):
     """{"schemaVersion": 1, "hosts": [...]}: this Mac's reading (offload_host.admissions_now) and, unless here_only,
-    that of each of the farm's Macs, including paused Macs, in the farm's order, all asked at once
-    over ssh, each within remote.ADMISSIONS_BUDGET seconds. Each of them carries its name in the farm (mac), its
+    that of each of the farm's Macs, including paused Macs, in the farm's order. All start together,
+    with remote.ADMISSIONS_BUDGET seconds to answer. Each remote Mac carries its name in the farm (mac), its
     hardware UUID (id) and its SSH destination (ssh), and its role is its key among the hosts (farm_role). A Mac
     that cannot be read is unknown with why, or offline while it is paused and away (remote.offline), and this Mac's reading stands beside it. A holder's originating
     worktree can associate it with a checkpoint on any of the Macs that answered."""
     from queuekeeper import farm, offload_host, remote
     read_here = read_here or offload_host.admissions_now
     read_there = read_there or remote.admissions_there
-    try: here = {"name": f"this Mac ({offload_host.mac_name()})", "role": "here", **read_here()}
-    except Exception as error:  # noqa: BLE001 - a reading that fails is unknown, never idle
-        here = unknown_host("this Mac", "here", f"its reading failed: {type(error).__name__}: {error}")
-    hosts = [here]
-    if here_only: return admission_report(hosts)
-    try: found = (macs or (farm.read if include_paused else farm.active))()
-    except ValueError as error: return admission_report([*hosts, unknown_host("the farm's other Macs", "farm", str(error))])
-    if not found:
-        hosts.append(unknown_host("the farm's other Macs", "farm", "the farm has no other Mac that takes work now", "notConfigured"))
-        return admission_report(hosts)
-    def ask(mac):
-        name, role = farm_mac_name(mac, len(found)), farm_role(mac, len(found))
-        try: reading = {"name": name, "role": role, **read_there(mac["ssh"], remote.ADMISSIONS_BUDGET)}
+    found, extra = [], []
+    if not here_only:
+        try: found = (macs or (farm.read if include_paused else farm.active))()
+        except ValueError as error:
+            extra.append(unknown_host("the farm's other Macs", "farm", str(error)))
+        else:
+            if not found:
+                extra.append(unknown_host("the farm's other Macs", "farm", "the farm has no other Mac that takes work now",
+                                          "notConfigured"))
+
+    def ask(index, mac, name, role):
+        try:
+            if mac is None:
+                reading = {"name": f"this Mac ({offload_host.mac_name()})", "role": role, **read_here()}
+            else:
+                reading = {"name": name, "role": role, **read_there(mac["ssh"], budget)}
         except remote.Unavailable as error:
-            away, loss = remote.offline(mac, error)
+            away, loss = remote.offline(mac, error) if mac else (None, None)
             reading = unknown_host(name, role, away or "; ".join(filter(None, (str(error), loss))),
                                    "offline" if away else "unknown")
         except Exception as error:  # noqa: BLE001 - a reading that fails is unknown, never idle
             reading = unknown_host(name, role, f"its reading failed: {type(error).__name__}: {error}")
-        return {**reading, "mac": mac["name"], "id": mac.get("id"), "ssh": mac["ssh"],
-                **({"paused": True, "pause": farm.pause_record(mac)} if mac.get("state") == farm.PAUSED else {})}
-    readings = [None] * len(found)
-    def one(index): readings[index] = ask(found[index])
-    threads = [threading.Thread(target=one, args=(index,), daemon=True) for index in range(1, len(found))]
+        readings[index] = reading
+
+    # The sender can stall too. Give all observations one deadline, with a little longer for remote
+    # timeout diagnostics (unanswered and offline). A late answer cannot change the returned snapshot.
+    targets = [(None, "this Mac", "here")] + [(mac, farm_mac_name(mac, len(found)), farm_role(mac, len(found)))
+                                               for mac in found]
+    readings = [None] * len(targets)
+    budget = remote.ADMISSIONS_BUDGET
+    deadline = time.monotonic() + budget
+    threads = [threading.Thread(target=ask, args=(index, *target), daemon=True) for index, target in enumerate(targets)]
     for thread in threads: thread.start()
-    one(0)
-    for thread in threads: thread.join()
-    return admission_report(hosts + readings)
+    hosts = []
+    for index, (mac, name, role) in enumerate(targets):
+        limit = deadline + (2 * remote.ADMISSIONS_PROBE if mac else 0)
+        threads[index].join(max(0, limit - time.monotonic()))
+        reading = readings[index] or unknown_host(name, role, f"{name} did not answer in {budget:g}s")
+        if mac:
+            reading.update(mac=mac["name"], id=mac.get("id"), ssh=mac["ssh"])
+            if mac.get("state") == farm.PAUSED: reading.update(paused=True, pause=farm.pause_record(mac))
+        hosts.append(reading)
+    return admission_report(hosts + extra)
 
 
 def waiting_brief(reason):
