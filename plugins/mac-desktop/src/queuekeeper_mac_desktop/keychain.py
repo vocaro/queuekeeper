@@ -180,7 +180,7 @@ def keep_command(location):
     its login shell as a run is run, with a terminal for its prompt. It passes no password, and its
     remote half refuses on any Mac but location's."""
     request = {"keepUnlocked": {"root": remote.ROOT, "mac": location.mac}}
-    script = shlex.join(["python3", "-c", Path(offload_host.__file__).read_text(), json.dumps(request)])
+    script = remote.host_command(Path(offload_host.__file__).read_text(), json.dumps(request))
     return ["ssh", "-t", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={remote.CONNECT_TIMEOUT}",
             *remote.moved(location.destination), location.destination, remote.login(script)]
 
