@@ -655,12 +655,12 @@ class RemoteCase(unittest.TestCase):
     def stand_in_foreground(self, waiter=None):
         """Keep the real foreground reservation and replace only desktop and VoiceOver I/O."""
         waited = f"    Path({str(waiter)!r}).write_text(str(os.getpid()))\n" if waiter is not None else ""
-        # A waiter looks at the holder's record every POLL seconds, 10, so a test that cancels it or releases the
-        # holder waited out up to that long each time (vocaro/queuekeeper#493). The Macs read the copy's text.
+        # The stand-in polls frequently so the test can cancel or release the holder promptly. Stretching
+        # this interval under load could put the next poll beyond the receiver's SCREEN_WITHDRAW_SECONDS.
         path = self.toolkit / "plugins/mac-desktop/src/queuekeeper_mac_desktop/foreground.py"
         source = path.read_text()
         if "\nPOLL = 10\n" not in source: raise AssertionError(f"{path} no longer says POLL = 10")
-        path.write_text(source.replace("\nPOLL = 10\n", f"\nPOLL = {round(stretched(0.3), 1)}\n", 1))
+        path.write_text(source.replace("\nPOLL = 10\n", "\nPOLL = 0.3\n", 1))
         with path.open("a") as fixture:
             fixture.write("\ndef problems():\n    from pathlib import Path\n"
                           f"{waited}    return []\n"
