@@ -805,6 +805,9 @@ class KeepUnlockedTests(unittest.TestCase):
                 status, commands, said = keep(target)
                 self.assertEqual((status, len(commands)), (0, 1), said)
                 self.assertEqual(commands[0][-2], alias)
+                # Leave room for SSH's channel fields, as for other host questions. A larger command
+                # can drop the connection before the owner even sees the password prompt.
+                self.assertLess(len(commands[0][-1].encode()), 192 * 1024)
                 request = json.loads(shlex.split(shlex.split(commands[0][-1])[-1])[-1])
                 self.assertEqual(request, {"keepUnlocked": {"root": remote.ROOT, "mac": mac}})
         # A name none of the farm's Macs has is refused, and nothing is asked for.
