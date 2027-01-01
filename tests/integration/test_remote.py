@@ -2313,11 +2313,17 @@ class RemoteSetupTests(unittest.TestCase):
             self.assertIn(line, output)
 
     def test_a_mac_without_a_checkout_installs_with_temporary_admission(self):
+        self.install_without_checkout(bootstrap=True)
+
+    def test_a_registered_mac_without_a_checkout_installs_with_temporary_admission(self):
+        self.install_without_checkout(bootstrap=False)
+
+    def install_without_checkout(self, *, bootstrap):
         self.setup_version_checks()
         checkouts = self.home / "Development"
         os.environ.update(FAKE_SLOTS=str(self.home / "slots"), FAKE_GATE=str(self.home / "gate"),
                           QUEUEKEEPER_CHECKOUTS_DIR=str(checkouts))
-        host_isolation.executable(self.project / "prepare.sh", '#!/bin/sh\necho prepared > "$HOME/prepared"\n')
+        host_isolation.executable(self.project / "prepare.sh", '#!/bin/sh\necho prepared >> "$HOME/prepared"\n')
         declaration = {"schemaVersion": 1, "name": "Example", "toolchains": {"demo": {"tools": {
             "demo": {"provider": "script", "script": "prepare.sh", "verify": {"path": "~/prepared"}}
         }}}}
@@ -2326,7 +2332,7 @@ class RemoteSetupTests(unittest.TestCase):
         commit_all(self.project)
         revision = git(self.project, "rev-parse", "HEAD")
         with contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(output):
-            status = toolchain_install.install(self.project, "fake", ["demo"], revision, approved=True, bootstrap=True)
+            status = toolchain_install.install(self.project, "fake", ["demo"], revision, approved=True, bootstrap=bootstrap)
         self.assertEqual(status, 0, output.getvalue())
         self.assertEqual((self.home / "prepared").read_text(), "prepared\n")
         self.assertFalse((checkouts / "queuekeeper").exists())

@@ -2238,8 +2238,10 @@ send work the same way.
 identity without moving any old checkouts. For the platform checks it loads only components of this
 toolkit selected by landed configurations. Project plugin paths stay out of the operator process.
 `remote.setup` inventories and installs missing formulae under the receiving Mac's setup lock.
-The toolchain installer can carry the committed core in its bounded request so a Mac with no checkout
-can still take exclusive admission for installation.
+The toolchain installer carries the committed core in its bounded request when adding a Mac.
+During later installs a receiver without a launcher asks for that core before fetching or installing
+anything. Only that reply makes the sender send the same plan once more with the core. The receiver
+uses the temporary launcher for exclusive admission and removes it when setup ends.
 
 The same lane trials and exclusions serve both new and registered Macs. A final admitted command
 from a landed checkout exercises dispatch even when there were no lanes to try. The receiver checks
