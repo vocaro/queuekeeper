@@ -1482,6 +1482,8 @@ class Served(Fixture):
         padding, = numbers(r"^main \{.*padding: \d+px (\d+)px")
         widest, = numbers(r"^main:has\([^{]*\.farm-macs > :nth-child\(3\)\) \{ max-width: (\d+)px; \}")
         self.assertGreaterEqual(widest - 2 * padding, 3 * least + 2 * gap)
+        # The widths that hold two columns, where each Mac keeps its side.
+        self.assertEqual(numbers(r"^@container farm \((\d+)px <= width < (\d+)px\)"), [2 * least + gap, 3 * least + 2 * gap])
         # A panel's own margin would add to the gap between rows and not to the one between columns.
         self.assertRegex(styles, r"(?m)^\.columns > \.card \{ margin-top: 0; \}")
 
