@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import host_isolation  # noqa: F401
 from queuekeeper import processes
-from queuekeeper_android import cargo, settings
+from queuekeeper_android import cargo, sdk, settings
 from queuekeeper_android.emulators import avd, pool as emulator_pool
 from queuekeeper_mobile import devices
 from host_isolation import stretched
@@ -210,14 +210,16 @@ elif words.endswith("pm path android"): print("package:android")
 elif words.endswith("pm list instrumentation"): print("instrumentation:a.test/a.Runner (target=a)")
 """
 SDK_RUNNER = """
-import sys
+import os, sys
 from pathlib import Path
 from unittest.mock import patch
-from queuekeeper_android import cargo, emulator_tests
+from queuekeeper_android import cargo, emulator_tests, sdk
 from queuekeeper_android.emulators import avd
 here, port, options = Path(sys.argv[1]), int(sys.argv[2]), ["--pool", "Demo", "--owner", "session-a"]
-# Never a port of a real emulator, which this Mac's adb server would look for.
-with patch.object(avd, "PORTS", range(port, port + 2, 2)), \\
+# Let the pool choose at launch. Spread concurrent runners out below the ephemeral ports and above the ports
+# a real adb server looks for. The first pair is already busy.
+base = 10000 + 2 * (os.getpid() % 19000)
+with patch.object(avd, "PORTS", (port, *range(base, base + 128, 2))), patch.object(sdk, "DEFAULTS", ()), \\
         patch.object(emulator_tests.Run, "build", return_value=(here / "app.apk", here / "tests.apk")):
     raise SystemExit(cargo.main([*options, "test"], here) if sys.argv[3:] == ["cargo"] else
                      emulator_tests.main([*options, "--logs", str(here / "logs")], here))
@@ -262,22 +264,27 @@ class StoppedLanes(unittest.TestCase):
         environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
                        "ANDROID_HOME": str(self.here / "sdk"), "ANDROID_AVD_HOME": str(self.here / "avd"),
                        "QUEUEKEEPER_DEVICE_RECORD": str(self.here / "record.json")}
-        environment.pop("QUEUEKEEPER_RESULTS_DIR", None)
+        for name in ("QUEUEKEEPER_RESULTS_DIR", "ANDROID_SDK_ROOT", *sdk.NDK_VARIABLES):
+            environment.pop(name, None)
         return environment
 
     def command(self, *words):
-        while True:
-            with socket.create_server(("127.0.0.1", 0)) as found: port = found.getsockname()[1] & ~1
-            if avd.ports_stopped(port): return [sys.executable, "-c", SDK_RUNNER, str(self.here), str(port),
-                                                 *words]
+        # Another process can take either port of the first pair before the pool starts.
+        busy = self.enterContext(socket.create_server(("127.0.0.1", 0)))
+        port = busy.getsockname()[1] & ~1
+        return [sys.executable, "-c", SDK_RUNNER, str(self.here), str(port), *words]
 
     def stopped(self, hangs, *words, **options):
         """Run the runner as a lane that hangs in the adb command hangs until options stop it; (the error, its log)."""
-        with contextlib.redirect_stderr(StringIO()), self.assertRaises(processes.TimedOut) as raised:
-            processes.run(self.command(*words), cwd=self.here, log_path=self.here / "run.log",
-                          progress_path=self.here / "progress.json", env=self.environment(hangs), kill_after=0.5,
-                          **{"timeout": stretched(90), **options})
-        return raised.exception, (self.here / "run.log").read_text()
+        log = self.here / "run.log"
+        with contextlib.redirect_stderr(StringIO()) as errors:
+            try:
+                status = processes.run(self.command(*words), cwd=self.here, log_path=log,
+                                       progress_path=self.here / "progress.json", env=self.environment(hangs),
+                                       kill_after=0.5, **{"timeout": stretched(90), **options})
+            except processes.TimedOut as error:
+                return error, log.read_text()
+        self.fail(f"runner exited {status} before it was stopped\n{errors.getvalue()}\n{log.read_text()}")
 
     def assertReleased(self, log):
         entry = self.record.entry(self.MEMBER)
@@ -314,6 +321,7 @@ class StoppedLanes(unittest.TestCase):
             error, log = self.stopped(" shell cd ", "cargo", stop_when=lambda: Reached("stopped by the test")
                                       if (self.here / "hanging").exists() else None)
         self.assertIsInstance(error, Reached, log)
+        self.assertIn(str(self.here / "sdk/ndk/29.0.1"), log)
         self.assertEqual(self.assertReleased(log)["run"], "Ran qk android cargo test")
 
     def test_a_killed_run_s_member_stays_held_while_its_emulator_runs_and_the_next_take_then_releases_it(self):
