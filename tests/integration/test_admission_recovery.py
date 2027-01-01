@@ -980,7 +980,9 @@ class ReclamationTests(AdmissionCase):
             if number == 0: return real(pid, number)
             sent.append((pid, signal.Signals(number).name))
             if pid in allowed: return real(pid, number)
-        with patch.object(resources.os, "kill", side_effect=kill):
+        # The recorder also intercepts Popen.terminate(). Keep the next waiter's idle sleep
+        # helper out of this fixture so every signal still belongs to reclamation.
+        with patch.object(resources.Admission, "_prevent_idle_sleep"), patch.object(resources.os, "kill", side_effect=kill):
             yield sent
 
     def failing(self, pids, error):
