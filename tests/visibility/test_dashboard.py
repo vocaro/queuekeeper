@@ -1487,6 +1487,18 @@ class Served(Fixture):
         # A panel's own margin would add to the gap between rows and not to the one between columns.
         self.assertRegex(styles, r"(?m)^\.columns > \.card \{ margin-top: 0; \}")
 
+    def test_the_flow_map_draws_its_outer_boxes_whole_and_centers_each_columns_header(self):
+        drawing = (panels.FOLDER / "farm.js").read_text()
+        wide = int(re.search(r"const svg = QK\.svg, W = (\d+),", drawing)[1])
+        columns = [(int(left), int(width)) for left, width in
+                   re.findall(r"\w+: \[(\d+), (\d+)\]", re.search(r"const X = \{(.*)\};", drawing)[1])]
+        self.assertEqual(len(columns), 5)
+        border = max(map(float, re.findall(r"^\.flow-map \.node[^{]*\{[^}]*stroke-width: ([\d.]+)",
+                                           (server.STATIC / "app.css").read_text(), re.M)))
+        self.assertGreaterEqual(min(left for left, _ in columns), border / 2)
+        self.assertLessEqual(max(left + width for left, width in columns), wide - border / 2)
+        self.assertIn('text(X[column][0] + X[column][1] / 2, 12, model.heads[column], "head", "middle")', drawing)
+
     def test_the_api_lists_the_panels_and_the_repositories(self):
         self.assertEqual([panel["name"] for panel in self.api("/panels")[1]], ["queue", "farm", "history", "activity", "logs", "about"])
         status, found = self.api("/repositories")

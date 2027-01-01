@@ -77,7 +77,7 @@ h3.label { margin-top: 12px; }
 .spark rect { fill: currentColor; fill-opacity: 0.5; } .spark rect.now { fill-opacity: 1; }
 /* The Queue tab's flow map. Agents take one of five hues by name, as the --p tokens give them. */
 .flow-map { overflow-x: auto; }
-.flow-map svg { display: block; width: 100%; min-width: 720px; max-width: 900px; height: auto; margin: 0 auto; }
+.flow-map svg { display: block; width: 100%; min-width: 720px; max-width: 902px; height: auto; margin: 0 auto; }
 .flow-map text { fill: var(--text); font-size: 12px; }
 .flow-map text.head { fill: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: 0.07em; }
 .flow-map text.name { font-weight: 600; } .flow-map text.sub { fill: var(--muted); font-size: 11px; }
