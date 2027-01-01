@@ -914,6 +914,36 @@ class NoVerdict(Fixture):
                          r"back; its next attempt goes only to this Mac")
         self.assertNotIn("run 1 of at most", said.getvalue())
 
+    def test_a_remote_sigterm_exhausts_the_ordinary_limit_with_its_evidence(self):
+        reason = "the run process exited by SIGTERM (sender unknown)"
+        result = {"exitStatus": -15, "stage": "work", "stopped": False, "stopReason": reason,
+                  "receipt": {"outcome": "failed-or-interrupted", "command": ["python3", "scripts/qk", "unittest"],
+                              "error": "Stopped by SIGTERM after its command and observed descendants ended"}}
+        dispatch = self.base / "remote-gate"
+        dispatch.mkdir()
+        (dispatch / "source.json").write_text(json.dumps(self.dispatch_receipt(**result)))
+        (dispatch / "run.log").write_text(
+            "Ran 1 test in 0.1s\n\nOK\n"
+            "queuekeeper unittest: 1 tests (0 skipped) in 2 processes, 2 at a time, 1.2s: "
+            "UNMEASURED: 1 of 2 processes not run or not finished (stopped by SIGTERM)\n"
+            "Not reached or not finished, 2 of 3 tests in 1 modules (stopped by SIGTERM); the list was not saved\n")
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with self.no_verdict_for(99, str(mq.remote.exit_status(result))), \
+                patch.object(mq.remote, "dispatch", return_value=(dispatch, "fixture-remote")), \
+                patch.object(mq.Worker, "settle", return_value=None), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.work()
+        self.assertEqual(self.gates(), mq.NO_VERDICT_RUNS, said.getvalue())
+        entry = self.state(identifier)
+        self.assertTrue(entry["noVerdict"])
+        self.assertIn(reason, entry["why"])
+        self.assertIn("2 tests did not finish", entry["why"])
+        self.assertEqual(entry["failedDispatch"]["interruption"]["unfinished"], 2)
+        found = agent_results.entry_result(mq.Queue(self.repo), entry)
+        self.assertEqual(found["failure"]["category"], "gate-no-verdict")
+        self.assertEqual(found["tests"], {"passed": 1, "failed": 0, "skipped": 0, "unmeasured": 2, "ran": 1})
+        self.assertNotIn("a", self.main_files())
+
     def test_an_unattributed_remote_no_verdict_still_counts(self):
         """The negative control: a remote receipt with no recognized host cause counts, and keeps its placement."""
         self.commit("a", "a")

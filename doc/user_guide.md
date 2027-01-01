@@ -1438,6 +1438,14 @@ take exclusive admission for the measurement. See [Choosing the request](#choosi
   or a pass on another Mac leaves the cause of the earlier run open. For a lost dispatch, check
   its [retained journal](#following-a-direct-run-on-another-mac) for a verdict or a recorded stop before
   attributing the loss to a Mac.
+- **An interrupted remote `qk unittest` lane** returns exit 3 when its supervisor died by
+  SIGTERM from an unknown sender and the receiver recorded an interrupted lane. It counts toward
+  `queue.noVerdictRuns` and retries with normal placement. A requested stop, an expired
+  disconnection limit or a command that returned 143 on its own does not qualify for this retry.
+  If the queue sends the entry back, `qk queue result ID --json` reports `gate-no-verdict`.
+  `failure.interruption` gives the `stopReason` and the number of `unfinished` tests, or `null`
+  for an unknown count. Those tests count as unmeasured. Completed failures and skips stay
+  separate. Check the gate log for the interruption before submitting again.
 - **Three runs in a row without a verdict** send back the batch with the reason and the gate
   log. The worker records both `qk doctor --check-only` and `qk queue doctor` and continues with the queue.
   With the [notify feature](#the-notify-feature) on, the usual send-back notice tells the owner.

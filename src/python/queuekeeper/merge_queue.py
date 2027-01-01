@@ -7039,6 +7039,10 @@ class Worker:
                 # Its results folder came back beside what it printed, here or from another Mac.
                 self.failed_results = printed.parent / "results"
                 self.tooling = self.tool_unstarted(lane, began, status_, ran, log)
+                if ran is not None and status_ == lane_results.UNMEASURED:
+                    if stop := lane_report.interruption(lane_report.source_receipt(ran).get("result"), lane_text):
+                        self.failed_dispatch = (log, {"directory": str(ran), "interruption": stop,
+                                                      "excerpt": [lane_report.interruption_reason(stop)]})
                 if status_ not in NO_VERDICT:
                     if not only:
                         self.failed_toolkit = gate_toolkit(printed.parent, tested, began, ran is not None,
@@ -11055,6 +11059,9 @@ class Worker:
         if getattr(self, "void_cause", None): return self.void_cause
         if self.timed_out: return f"unmeasured: {self.timed_out}"
         if result == lane_results.UNMEASURED:
+            dispatch = getattr(self, "failed_dispatch", None)
+            if dispatch and dispatch[0] == log and (stop := dispatch[1].get("interruption")):
+                return f"unmeasured: {lane_report.interruption_reason(stop)}"
             try: said = log.read_text(errors="replace") if log else ""
             except OSError: said = ""
             found = lane_results.unmeasured_tests(said)

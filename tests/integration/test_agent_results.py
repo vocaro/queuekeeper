@@ -11,11 +11,22 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import agent_results, merge_queue
-from queuekeeper import agent_logs
+from queuekeeper import agent_logs, lane_report, lane_results, remote
 from test_support.queue import Fixture
 
 
 class AgentResults(unittest.TestCase):
+    # The receiver's terminal fields and the outer runner's lines from an interrupted dispatch.
+    reason = "the run process exited by SIGTERM (sender unknown)"
+    interrupted = {"stage": "work", "exitStatus": -15, "stopped": False, "stopReason": reason,
+                   "detached": {"overran": False},
+                   "receipt": {"outcome": "failed-or-interrupted", "command": ["python3", "scripts/qk", "unittest"],
+                               "error": "Stopped by SIGTERM after its command and observed descendants ended"}}
+    stopped = ("queuekeeper unittest: 6810 tests (1 skipped) in 2458 processes, 8 at a time, 2819.7s: "
+               "UNMEASURED: 75 of 2525 processes not run or not finished (stopped by SIGTERM)\n"
+               "Not reached or not finished, 247 of 7057 tests in 11 modules (stopped by SIGTERM); "
+               "the whole list is in results/unittest/unreached.txt:\n")
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -58,6 +69,48 @@ class AgentResults(unittest.TestCase):
         self.assertTrue(run["available"])
         missing = next(item for item in found["artifacts"] if item["kind"] == "queue-log")
         self.assertFalse(missing["available"])
+
+    def test_only_an_unrequested_termination_of_the_lane_gives_no_verdict(self):
+        self.assertEqual(remote.exit_status(self.interrupted), 3)
+        for change in ({"stopped": True}, {"stage": "provision"}, {"exitStatus": 143}, {"receipt": None},
+                       {"receipt": {**self.interrupted["receipt"], "outcome": "failed"}}, {"stopReason": "operator canceled"},
+                       {"receipt": {**self.interrupted["receipt"], "command": ["python3", "resident.py"]}},
+                       {"detached": {"overran": True}}):
+            self.assertEqual(remote.exit_status({**self.interrupted, **change}), 143, change)
+
+    def test_interrupted_remote_gate_keeps_outer_counts_and_never_blames_the_entry(self):
+        dispatch = self.root / "dispatch"
+        dispatch.mkdir()
+        (dispatch / "source.json").write_text(json.dumps({"host": "worker", "lane": "gate", "result": self.interrupted}))
+        log = self.root / "round-gate.log"
+        self.entry.update(state="failed", why="fix the change", log=str(log),
+                          failedDispatch={"directory": str(dispatch), "excerpt": ["  tests: 0 unmeasured"]})
+        for failed in (0, 1):
+            names = [["example.Case.test_failed", "example.py:12"]] if failed else []
+            nested = ["qk run fixture: passed, on this Mac", "  tests: 3 passed, 0 failed, 0 skipped, 0 unmeasured"]
+            text = "\n".join(lane_results.marked(nested, {"ran": 6810, "skipped": 1, "failed": failed,
+                                                          "failures": names, "unmeasured": []})) + "\n" + self.stopped
+            (dispatch / "run.log").write_text(text)
+            log.write_text(f"qk run gate: failed (exit 143), on worker\n  tests: {6809-failed} passed, {failed} failed, "
+                           "1 skipped, 0 unmeasured\n  receipt: source.json\n" + text)
+            found = agent_results.entry_result(self.queue, self.entry)
+            self.assertEqual(found["tests"], {"passed": 6809-failed, "failed": failed, "skipped": 1,
+                                              "unmeasured": 247, "ran": 6809})
+            self.assertEqual(found["failure"]["category"], "gate-no-verdict")
+            self.assertEqual(found["failure"]["interruption"], {"stopReason": self.reason, "unfinished": 247})
+            self.assertEqual([row["name"] for row in found["failure"]["tests"]], [row[0] for row in names])
+            self.assertEqual(found["recovery"]["action"], "inspect-no-verdict")
+            self.assertIn(self.reason, found["recovery"]["message"])
+            self.assertIn("247", found["recovery"]["message"])
+            self.assertNotIn("fix the failure", found["nextAction"]["message"])
+            self.assertIn("247 unmeasured", " ".join(found["failure"]["excerpt"]))
+            self.assertNotIn("noVerdict", self.entry)
+            report = lane_report.Report()
+            report.lane = "gate"
+            with mock.patch.object(report, "source", return_value=("on worker", dispatch)):
+                said = report.lines(3, None)
+            self.assertIn(self.reason, "\n".join(said))
+            self.assertIn("247 unmeasured", said[1])
 
     def test_old_landing_retains_flakes_without_inventing_missing_gate_evidence(self):
         for producer in ("worker", "build-host"):
