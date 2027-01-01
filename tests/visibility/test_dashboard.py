@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import os
+import re
 import ssl
 from pathlib import Path
 import shutil
@@ -1473,6 +1474,16 @@ class Served(Fixture):
         self.assertRegex(styles, r"(?m)^\.facts \{ display: grid; grid-template-columns: max-content minmax\(0, 1fr\);")
         self.assertNotRegex(styles, r"(?m)^dl\.facts[ {]")
         self.assertIn('h("dl", { class: "facts" }', (server.STATIC / "app.js").read_text())
+
+    def test_three_macs_fit_side_by_side_on_the_farm_page_with_equal_gaps(self):
+        styles = (server.STATIC / "app.css").read_text()
+        numbers = lambda pattern: [int(one) for one in re.search(pattern, styles, re.M).groups()]
+        least, gap = numbers(r"^\.columns \{.*minmax\(min\(100%, (\d+)px\), 1fr\)\); gap: (\d+)px;")
+        padding, = numbers(r"^main \{.*padding: \d+px (\d+)px")
+        widest, = numbers(r"^main:has\([^{]*\.farm-macs > :nth-child\(3\)\) \{ max-width: (\d+)px; \}")
+        self.assertGreaterEqual(widest - 2 * padding, 3 * least + 2 * gap)
+        # A panel's own margin would add to the gap between rows and not to the one between columns.
+        self.assertRegex(styles, r"(?m)^\.columns > \.card \{ margin-top: 0; \}")
 
     def test_the_api_lists_the_panels_and_the_repositories(self):
         self.assertEqual([panel["name"] for panel in self.api("/panels")[1]], ["queue", "farm", "history", "activity", "logs", "about"])
