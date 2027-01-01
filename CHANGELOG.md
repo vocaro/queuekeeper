@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The dashboard's Details cards, on the pages of an admission, a queue entry and a gate, show one fact per row again, with the labels in a column of their own.
+
 - When a desktop VM refuses cleanup because a process is still running, Queuekeeper keeps the authenticated `run.log` for diagnosis. The attempt still ends without a verdict (vocaro/queuekeeper#766).
 
 - Use `qk farm downtime NAME --remote` to list, add or remove rules on the receiving Mac over SSH.

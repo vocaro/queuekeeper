@@ -4,7 +4,7 @@ QK.panel("about", {
     const h = QK.h, link = (href, text, rel) => h("a", { href, rel: rel || "noopener", target: "_blank" }, text);
     QK.fill(element,
       h("div", { class: "card hero" }, h("h1", null, "About Queuekeeper"),
-        h("dl", { class: "facts" },
+        h("dl", { class: "facts inline" },
           h("div", null, h("dt", null, "Version"), h("dd", null, data.version)),
           data.commit ? h("div", null, h("dt", null, "Commit"), h("dd", { class: "mono" }, data.commit.slice(0, 12))) : null,
           h("div", null, h("dt", null, "License"), h("dd", null, link(data.license.url, data.license.name, "noopener license")))),

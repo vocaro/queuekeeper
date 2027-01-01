@@ -463,8 +463,9 @@ a.lanechip:hover { border-color: var(--accent); }
 .loghead .pill.good { background: var(--good-bg); color: var(--good); } .loghead .pill.bad { background: var(--bad-bg); color: var(--bad); }
 .loghead .pill.warn { background: var(--warn-bg); color: var(--warn); } .loghead .pill.run { background: var(--accent-bg); color: var(--accent); }
 .loghead .pill.unknown { background: var(--note-bg); color: var(--note); }
-dl.facts { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 8px 0 0; font-size: var(--text-small); }
-dl.facts div { min-width: 0; overflow-wrap: anywhere; display: flex; gap: 6px; } dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+/* Short facts run along a line, each a div of its own; a Details card's (QK.facts) keep the two columns of .facts. */
+dl.facts.inline { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 8px 0 0; font-size: var(--text-small); }
+dl.facts.inline div { min-width: 0; overflow-wrap: anywhere; display: flex; gap: 6px; } dl.facts.inline dt { color: var(--muted); } dl.facts.inline dd { margin: 0; font-variant-numeric: tabular-nums; }
 .loghead .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .failures { display: grid; gap: 8px; }
 .failure { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); border-left: 4px solid var(--bad); }
