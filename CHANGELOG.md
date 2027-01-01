@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The dashboard's Details cards, on the pages of an admission, a queue entry and a gate, show one fact per row again, with the labels in a column of their own.
 - `qk pause` blocks new queue entries and admissions across projects on this Mac and every registered Mac. Running jobs finish. Run `qk resume` on the initiating Mac to release only that pause. A partial change exits 1 and can be retried (vocaro/queuekeeper#773).
 - `qk farm setup` and `qk remote setup` now clone the plugin and sibling folders that a project loads from and the other Mac lacks. To add them to a Mac already in the farm, run `qk farm setup NAME --project PROJECT`. A new Mac does not join until it has them. `--check` and `--plan` still change nothing (vocaro/queuekeeper#777).
 

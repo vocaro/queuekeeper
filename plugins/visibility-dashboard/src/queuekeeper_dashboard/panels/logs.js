@@ -237,7 +237,7 @@ QK.panel("logs", {
           said.mark ? h("span", { class: "pill " + said.mark.tone }, said.mark.glyph + " " + said.mark.said) : null,
           h("span", { class: "mono sub ellipsis" }, state.name),
           state.path && navigator.clipboard ? copy : null),
-        h("dl", { class: "facts" }, said.facts.map(([key, value]) => h("div", null, h("dt", null, key), h("dd", null, value)))));
+        h("dl", { class: "facts inline" }, said.facts.map(([key, value]) => h("div", null, h("dt", null, key), h("dd", null, value)))));
     }
     // Each failing test with its reason, a way to it, and what its reruns found (logs.failures).
     function failures() {

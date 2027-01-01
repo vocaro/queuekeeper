@@ -1466,6 +1466,14 @@ class Served(Fixture):
         for path in (server.STATIC / "app.js", *panels.FOLDER.glob("*.js")):
             self.assertNotIn("innerHTML", path.read_text(), path.name)
 
+    def test_a_details_card_keeps_its_two_columns(self):
+        # Only the facts that ask for a line of their own are laid out along one: a rule for every list of facts
+        # would run a Details card's labels and values together.
+        styles = (server.STATIC / "app.css").read_text()
+        self.assertRegex(styles, r"(?m)^\.facts \{ display: grid; grid-template-columns: max-content minmax\(0, 1fr\);")
+        self.assertNotRegex(styles, r"(?m)^dl\.facts[ {]")
+        self.assertIn('h("dl", { class: "facts" }', (server.STATIC / "app.js").read_text())
+
     def test_the_api_lists_the_panels_and_the_repositories(self):
         self.assertEqual([panel["name"] for panel in self.api("/panels")[1]], ["queue", "farm", "history", "activity", "logs", "about"])
         status, found = self.api("/repositories")
