@@ -1853,6 +1853,8 @@ def main(argv=None):
             trial.apply()
             # Operator commands must not start a project's plugins, including when its launcher
             # supplied --project. A lane's inherited markers still reach the operator check.
+            if command[:1] in (["pause"], ["resume"]):
+                return farm.emergency(command[0], words[first + 1:])
             if command[:1] == ["farm"]: return farm.main(words[first + 1:])
             if command[:1] == ["doctor"] and "--isolation" in command:
                 from . import environment_doctor
@@ -2387,6 +2389,8 @@ def command_parser(plugged):
     commands.add_parser("agents")
     commands.add_parser("plugins")
     commands.add_parser("hook")
+    commands.add_parser("pause")
+    commands.add_parser("resume")
     commands.add_parser("farm")
     commands.add_parser("checkpoint-hold")
     commands.add_parser("features")

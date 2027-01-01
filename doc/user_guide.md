@@ -4268,6 +4268,26 @@ and `qk queue doctor` say when a gate is stuck behind such an entry.
 
 The build farm is the Mac you work on plus any other Mac you can reach over SSH.
 
+### Pausing the whole farm
+
+Run `qk pause` on the Mac that lists the farm. Give a reason with `qk pause --why "network repair"`.
+Run `qk resume` on that same Mac when ready. Neither command needs a project.
+
+The pause covers every repository in this account on this Mac and every registered Mac, including
+a Mac already paused separately. Each Mac confirms its change and lists the PIDs holding admissions.
+Running jobs finish. New entries are refused, including replacements. Workers wait between rounds.
+Waiting requests keep their place and new heavy work waits, including local tests and work sent by SSH.
+An immediate probe can still report busy. Use `qk admissions now` to see what is draining and
+`qk queue status` or `qk farm list` to see the pause. It lasts until resumed.
+
+A partial change exits 1 and names the Macs that did not confirm. Retry the same command or run
+`qk resume` from the initiating Mac. It remembers even Macs whose replies were lost. Resume releases
+the other Macs before this one. An independent pause from another Mac, downtime, manual pauses,
+queue closures and holds keep their own rules. Repeating either command is safe.
+
+Use a Queuekeeper version with these commands on every Mac and in each project's worker before
+relying on the pause. An older worker already running keeps the rules of its loaded version.
+
 ### Adding and removing Macs
 
 ```sh

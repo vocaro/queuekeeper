@@ -697,6 +697,22 @@ def lapse_words(closure):
             "closer renews it with `qk queue close --extend`")
 
 
+def require_intake(tip):
+    if reason := offload_host.farm_pause_reason():
+        raise Refused(f"{tip[:12]} is not queued: {reason}")
+
+
+@contextlib.contextmanager
+def intake(tip):
+    """Do not acknowledge a farm pause midway through replacing a branch's earlier entries."""
+    directory = resources.slot_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "coordination.lock").open("a+") as bridge:
+        fcntl.flock(bridge, fcntl.LOCK_SH)
+        require_intake(tip)
+        yield
+
+
 def closed_refusal(tip, closure):
     """The refusal of tip by a queue closed to new entries (vocaro/queuekeeper#32): nothing was queued, the entries
     already in the queue finish, and the queue reopens by itself at the closure's deadline (#286), or sooner when
@@ -3592,6 +3608,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     # A closed queue takes nothing new, whatever its options, and replaces nothing (vocaro/queuekeeper#32): before the
     # checks, which cost a trial and a preflight run, and again under the lock that saves the entry. A closure past its
     # deadline is open (#286), and is tidied away and journaled here.
+    require_intake(tip)
     queue.lapse()
     closure = queue.closed()
     if closure: raise closed_refusal(tip, closure)
@@ -3651,7 +3668,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     if mode == "local" and not no_gate and (candidates := gate_reuse.candidates(root, config, submitted_tip, **({"excluded": required} if required else {}))):
         entry["gateCandidates"] = candidates
     removed = []
-    with queue.locked():
+    with queue.locked(), intake(tip):
         # Check again before replacing anything: a closure or --alone entry could have arrived during preflight.
         closure = queue.closed()
         if closure: raise closed_refusal(tip, closure)
@@ -4333,6 +4350,9 @@ def status(root, as_json=False, recent=5, idle=False):
     (vocaro/queuekeeper#21) or maintenance can begin (vocaro/queuekeeper#285)."""
     state, ungated = reading(root, recent)
     result = 0 if not idle or state["idle"] else resources.BUSY
+    if reason := offload_host.farm_pause_reason():
+        state["farmPause"] = reason
+        if not as_json: print(reason)
     if as_json:
         print(json.dumps(state, indent=2))
         return result
@@ -11277,6 +11297,9 @@ class Worker:
     def drain(self):
         try:
             while not self.queue.held():
+                if offload_host.farm_pause_reason() and self.queue.waiting():
+                    processes.stoppable_sleep(2, "while the farm is paused")
+                    continue
                 self.connected()
                 more = self.round()
                 self.arrived()

@@ -2057,7 +2057,53 @@ def local_downtime():
     return scheduled_downtime(rules)
 
 
+def farm_pauses():
+    """Each initiating Mac owns one independent stop, shared by every project in this account."""
+    path = admission_directory() / "farm-pauses.json"
+    try:
+        stops = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(stops, dict) or not all(isinstance(key, str) and isinstance(why, str)
+                                             for key, why in stops.items()):
+        raise ValueError(f"cannot read farm pauses in {path}")
+    return stops
+
+
+def farm_pause_reason():
+    stops = farm_pauses()
+    if stops:
+        return "farm paused by " + "; ".join(stops.values()) + "; run `qk resume` on the initiating Mac"
+
+
+def change_farm_pause(target, owner, reason):
+    """Acknowledge only after any admission or enqueue already committing here has finished."""
+    if not target or target != hardware_id():
+        raise ValueError("the Mac's hardware identity does not match the farm")
+    if not isinstance(owner, str) or not owner or (reason is not None and not isinstance(reason, str)):
+        raise ValueError("invalid farm pause request")
+    directory = slot_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = admission_directory() / "farm-pauses.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (directory / "coordination.lock").open("a+") as bridge:
+        fcntl.flock(bridge, fcntl.LOCK_EX)
+        stops = farm_pauses()
+        if reason is None:
+            stops.pop(owner, None)
+        else:
+            stops[owner] = reason
+        partial = path.with_suffix(".partial")
+        partial.write_text(json.dumps(stops), encoding="utf-8")
+        os.replace(partial, path)
+    return {"id": target, "pauses": stops, "running": [item["pid"] for item in guard_entries() if alive(item)]}
+
+
 def locally_paused():
+    return bool(farm_pause_reason()) or individual_pause()
+
+
+def individual_pause():
     try:
         local_pause().stat()
     except FileNotFoundError:
@@ -2192,7 +2238,7 @@ def environment_operator():
             "QUEUEKEEPER_PROJECT_CHECKOUT", "QUEUEKEEPER_RESOURCE_TOKEN", "QUEUEKEEPER_SELF_LANE",
             "QUEUEKEEPER_LANE", "QUEUEKEEPER_DISPATCHED_FROM", "QUEUEKEEPER_QUEUE_GATE",
             "QUEUEKEEPER_MERGE_QUEUE_ROUND", "QUEUEKEEPER_QUEUE_PUSH", "QUEUEKEEPER_TRIAL")):
-        raise ValueError("only the operator can change farm environments, outside a project run")
+        raise ValueError("only the operator can change farm settings outside a project run")
 
 
 def environment_key(provider, profile):
@@ -5450,6 +5496,9 @@ def answer(request):
         except OSError: return {"error": "cannot access this Mac's environment registry"}
     if "keychain" in request: return keychain(request["keychain"])
     if "foreground" in request: return foreground()
+    if "farmPause" in request:
+        try: return change_farm_pause(**request["farmPause"])
+        except (ValueError, OSError, RuntimeError, TypeError) as error: return {"error": str(error)}
     if "markForeground" in request:
         try: return {"mac": mac_name(), **mark_foreground(request["markForeground"] is True)}
         except (OSError, ValueError) as error: return {"mac": mac_name(), "error": str(error)}

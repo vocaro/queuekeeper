@@ -33,6 +33,8 @@ CORE = {
     },
     MACS: {
         "admissions": "who holds and who waits for each Mac's slots now",
+        "pause": "stop new queue entries and admissions across the farm",
+        "resume": "lift this Mac's farm-wide pause",
         "farm": "the other Macs that take work: list, add, pause, remove",
         "remote": "run a lane or command on another Mac",
         "host": "read a Mac's state, such as whether its screen is locked",

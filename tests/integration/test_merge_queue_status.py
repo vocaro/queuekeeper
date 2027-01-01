@@ -216,6 +216,26 @@ class ClosedQueue(Fixture):
         run(self.repo, "git", "add", "more.txt")
         run(self.repo, "git", "commit", "-qm", "Add more.txt")
 
+    def test_farm_pause_preserves_waiting_entries_and_the_worker_picks_them_up_on_resume(self):
+        self.commit("a.txt", "one")
+        self.commit("b.txt", "two")
+        identifiers = self.add("one", "two")
+        self.commit("c.txt", "three")
+        with patch.object(mq.offload_host, "hardware_id", return_value="HERE"):
+            def change(reason):
+                mq.offload_host.change_farm_pause("HERE", "HERE", reason)
+
+            with patch.object(mq, "check", side_effect=lambda *_: change("network")):
+                self.assertIn("farm paused", str(self.refused("three")))
+            self.assertIn("network", str(self.refused("three", front=True)))
+            self.assertIn("farm paused", self.command("queue", "status")[1])
+            self.assertEqual([item["id"] for item in mq.Queue(self.repo).waiting()], list(identifiers))
+            with patch.object(mq.processes, "stoppable_sleep", side_effect=lambda *_: change(None)) as sleep, \
+                    patch("builtins.print"):
+                self.assertEqual(self.work(), 0)
+            sleep.assert_called()
+        self.assertEqual([self.state(i)["state"] for i in identifiers], ["landed", "landed"])
+
     def test_a_closed_queue_refuses_a_new_entry_with_the_reason_and_who_closed_it(self):
         tip = self.commit("a.txt", "one")
         said = self.close()

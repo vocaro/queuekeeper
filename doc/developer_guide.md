@@ -3784,6 +3784,15 @@ forgets to stub `gh` fails at once instead of reaching GitHub as the owner. `GH_
 first on `PATH`, as `test_pull_requests` and `test_release` do, or patches the call
 (vocaro/queuekeeper#405).
 
+## Farm pause and recovery
+
+`farm.emergency` saves the targets before contacting them. Each account's `farm-pauses.json` records
+one reason per initiating hardware ID. The receiver checks its hardware identity before a change and
+publishes the markers under the same coordination lock as admission. New queue entries take that lock
+shared for the final intake check through publication. A worker waits before selecting another round.
+Independent operator pauses compose by union. The initiating account keeps its plan across interrupted
+commands and removes it only after all releases succeed. See [Pausing the whole farm](user_guide.md#pausing-the-whole-farm).
+
 ## Admission internals
 
 How admission, supervision and recovery work inside. The rules they serve, and why, are under

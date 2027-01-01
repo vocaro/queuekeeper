@@ -316,6 +316,110 @@ class PauseRecordTests(FarmCase):
                           "`qk farm resume Studio`"])
 
 
+class FarmPauseTests(FarmCase):
+    def setUp(self):
+        super().setUp()
+        self.add("studio.local")
+        self.add("mini.local")
+        self.folders = {}
+        for ssh in self.macs:
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            self.folders[ssh] = folder.name
+        self.away = set()
+        operator = patch.object(offload_host, "environment_operator")
+        operator.start()
+        self.addCleanup(operator.stop)
+
+    def receive(self, host, request, timeout):
+        if host in self.away: raise remote.Unavailable("offline")
+        with patch.dict(os.environ, {"HEAVY_SLOT_DIR": self.folders[host]}), \
+                patch.object(offload_host, "hardware_id", return_value=self.macs[host]["id"]):
+            return offload_host.answer(request)
+
+    def command(self, *args, expected=0):
+        with patch.object(remote, "ask", side_effect=self.receive), \
+                patch.object(offload_host, "hardware_id", return_value="HERE-0"), \
+                contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(output):
+            self.assertEqual(cli.main(list(args)), expected, output.getvalue())
+        return output.getvalue()
+
+    def test_three_macs_drain_and_keep_independent_pauses(self):
+        farm.pause("Mini", "repair")
+        original = farm.path().read_bytes()
+        with resources.Admission("running", timeout=2):
+            report = self.command("pause", "--why", "network repair")
+            for target in ("here", "Studio", "Mini"): self.assertIn(target + ": paused", report)
+            self.assertIn("network repair", report)
+        self.command("pause")
+        for directory in [os.environ["HEAVY_SLOT_DIR"], *self.folders.values()]:
+            with patch.dict(os.environ, {"HEAVY_SLOT_DIR": directory}):
+                with self.assertRaisesRegex(TimeoutError, "farm paused"):
+                    with resources.Admission("new", timeout=0): self.fail("admitted")
+        self.command("resume")
+        self.command("resume")
+        self.assertEqual(farm.path().read_bytes(), original)
+        for directory in [os.environ["HEAVY_SLOT_DIR"], *self.folders.values()]:
+            with patch.dict(os.environ, {"HEAVY_SLOT_DIR": directory}):
+                self.assertFalse(offload_host.farm_pauses())
+                with resources.Admission("again", timeout=2): pass
+
+    def test_partial_change_can_be_retried_even_after_removal(self):
+        self.away.add("mini.local")
+        self.assertIn("Mini: offline", self.command("pause", expected=1))
+        self.assertTrue(offload_host.locally_paused())
+        self.away.clear()
+        self.command("pause")
+        farm.remove("Mini")
+        self.away.add("mini.local")
+        self.assertIn("Partial resume", self.command("resume", expected=1))
+        self.assertTrue(offload_host.locally_paused())
+        self.away.clear()
+        self.assertIn("Mini: farm pause lifted", self.command("resume"))
+        self.assertFalse(offload_host.locally_paused())
+
+    def test_an_independent_stop_and_manual_pause_survive_resume(self):
+        offload_host.local_pause().touch()
+        with patch.object(offload_host, "hardware_id", return_value="HERE-0"):
+            offload_host.change_farm_pause("HERE-0", "elsewhere", "independent")
+        self.command("pause")
+        self.assertIn("independent", self.command("resume"))
+        self.assertEqual(offload_host.farm_pauses(), {"elsewhere": "independent"})
+        self.assertTrue(offload_host.local_pause().exists())
+
+    def test_a_waiter_already_asking_keeps_its_place_until_resume(self):
+        with patch.object(offload_host, "hardware_id", return_value="HERE-0"):
+            def change(reason):
+                offload_host.change_farm_pause("HERE-0", "HERE-0", reason)
+
+            admission = resources.Admission("waiting", timeout=10)
+            attempt = admission._attempt
+            turns = []
+
+            def attempt_again():
+                if not turns: change("repair")
+                admitted = attempt()
+                turns.append(admitted)
+                if not admitted:
+                    self.assertIn("repair", admission.waiting)
+                    change(None)
+                return admitted
+
+            with patch.object(admission, "_attempt", side_effect=attempt_again), patch.object(admission, "poll", .01):
+                with admission: self.assertEqual(turns, [False, True])
+
+    def test_a_lane_cannot_change_the_farm(self):
+        with patch.object(offload_host, "environment_operator", side_effect=ValueError("only the operator")):
+            self.assertIn("only the operator", self.command("pause", expected=1))
+            self.assertFalse(offload_host.farm_pauses())
+
+    def test_wrong_mac_is_never_changed(self):
+        self.macs["mini.local"] = {"id": "NEW", "name": "Mini"}
+        self.assertIn("identity", self.command("pause", expected=1))
+        with patch.dict(os.environ, {"HEAVY_SLOT_DIR": self.folders["mini.local"]}):
+            self.assertFalse(offload_host.farm_pauses())
+
+
 class CommandTests(FarmCase):
     def qk(self, *arguments):
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error, \
