@@ -16,8 +16,8 @@ from . import checkout, config, farm, git_state, offload_host, plugins, remote, 
 from . import toolchain_safety, toolchains, worktree_ownership
 from .placement import lane_needs, settings_reading
 
-BY_HAND = ("Xcode and its Metal Toolchain, simulator runtimes, a GitHub token, keychains and power "
-           "settings (\"Adding a Mac\" in the user guide)")
+BY_HAND = ("Xcode and its Metal Toolchain, simulator runtimes, a GitHub token and keychains "
+           "(\"Setting up a Mac\" in the user guide)")
 
 
 # Why a Mac's settings exclude a lane that setup has not seen pass there. Setup lifts only an exclusion that says this.
@@ -209,19 +209,46 @@ def platform_tools(projects):
         plugins.load(sorted(wanted))
 
 
-def onboard(host, name, projects_named, labels, *, plan, approved):
-    """Keep the candidate out of placement until it passes. A retry never resumes an existing Mac."""
+def inspect_mac(host):
     if not farm.DESTINATION.fullmatch(host) or host.lower() in farm.RESERVED:
         raise ValueError(f"{host!r} is not an SSH destination for a new Mac")
     offload_host.environment_operator()
     here = offload_host.hardware_id()
     if not here: raise ValueError("cannot identify this Mac, so setup cannot add another")
-    found = remote.join(host, inspect=True)
+    return here, remote.join(host, inspect=True)
+
+
+def ac_power(host, identity, *, plan):
+    request = {"farmPower": {"expected": identity, "apply": not plan}}
+    result = remote.ask(host, request, timeout=remote.CENSUS_TIMEOUT)
+    if not isinstance(result, dict): raise ValueError(f"{host}: no AC sleep reading")
+    if result.get("error"): raise ValueError(f"{host}: {result['error']}")
+    previous, current = result.get("previous"), result.get("sleep")
+    if (result.get("id") != identity or type(previous) is not int or previous < 0
+            or type(current) is not int or current != (previous if plan else 0)):
+        raise ValueError(f"{host}: could not verify this Mac's AC sleep timer")
+    if previous:
+        action = "would disable" if plan else "disabled"
+        print(f"{host}: {action} automatic system sleep on AC power (previous timer: {previous} min)")
+    else:
+        print(f"{host}: automatic system sleep on AC power is already disabled")
+
+
+def register(host, candidate, here):
+    """Both add commands check AC sleep before adopting the receiver's checkouts or offering it work."""
+    ac_power(host, candidate["id"], plan=False)
+    return farm.add(host, candidate["name"], join=lambda ssh: remote.join(ssh, expected=candidate["id"]), here=here)
+
+
+def onboard(host, name, projects_named, labels, *, plan, approved):
+    """Keep the candidate out of placement until it passes. A retry never resumes an existing Mac."""
+    here, found = inspect_mac(host)
     macs = farm.read()
     for mac in macs:
-        if mac.get("id") and mac["id"] == found.get("id") and mac["ssh"] == host and (
+        if mac.get("id") and here != mac["id"] == found.get("id") and mac["ssh"] == host and (
                 name is None or name == mac["name"]):
-            print(f"Already registered: {farm.line(mac)}. Nothing changed.")
+            ac_power(host, mac["id"], plan=plan)
+            print(f"Already registered: {farm.line(mac)}. Farm entry unchanged.")
             return 0
         if mac["name"].lower() == host.lower():
             raise ValueError(f"{host} already names a farm Mac, choose another SSH alias")
@@ -238,7 +265,8 @@ def onboard(host, name, projects_named, labels, *, plan, approved):
     status = prepare(host, projects, wanted, [], install=not plan, approved=approved, adding=True,
                      siblings=siblings_of(projects, projects_named or (wanted if labels else projects)))
     if plan:
-        print("Plan only. Repeat without --plan to install missing formulae and selected toolchains, then test and add the Mac.")
+        ac_power(host, candidate["id"], plan=True)
+        print("Plan only. Repeat without --plan to install missing tools, test, configure AC sleep and add the Mac.")
         print(f"Owner steps as needed: {BY_HAND}.")
         return status
     if status:
@@ -256,7 +284,7 @@ def onboard(host, name, projects_named, labels, *, plan, approved):
         print(f"{host} not added: the admission trial exited {smoke.returncode}. Repeat setup after fixing it.")
         return 1
 
-    mac, _ = farm.add(host, candidate["name"], join=lambda ssh: remote.join(ssh, expected=candidate["id"]), here=here)
+    mac, _ = register(host, candidate, here)
     print(f"Added {farm.line(mac)}")
     return 0
 

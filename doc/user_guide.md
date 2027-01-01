@@ -844,8 +844,9 @@ Once changes land on one Mac, you can add more:
 1. On the new Mac, install Homebrew, turn on Remote Login and add the first Mac's public key to
    `~/.ssh/authorized_keys`.
 2. On the first Mac, use a host name or SSH alias that reaches the new Mac without a prompt.
-   Review the plan, then install the tools and register the Mac. It takes its own name unless
-   you pass `--name NAME`.
+   Review the plan, then install the tools and register the Mac. Setup also
+   [keeps the new Mac awake on AC power](#ac-power-between-jobs). It takes its own name
+   unless you pass `--name NAME`.
 
    ```sh
    qk farm setup NAME.local --add --plan
@@ -870,8 +871,9 @@ the slots until it releases them. This covers headless gates and one-off command
 another Mac. On AC power, Queuekeeper also asks macOS to keep the system awake if it took work
 during a brief wake for maintenance. The display can still sleep unless a lane asks to keep it awake.
 
-Keep the queue's worker and the [farm Macs](#setting-up-a-mac) on power and awake between jobs.
-A Mac can still sleep while work waits for admission or when someone closes the lid. Sleep
+Keep the queue's worker and the [farm Macs](#setting-up-a-mac) plugged in between jobs.
+[Adding a Mac](#ac-power-between-jobs) disables automatic system sleep on AC power on the receiving Mac.
+Keep the worker awake separately. A laptop can still sleep on battery or when someone closes the lid. Sleep
 suspends a running gate and counts toward its run time. When a run did span a sleep, `qk queue status`,
 `qk land --wait`, `qk queue wait` and `qk admissions now` say so ([below](#how-long-the-mac-slept)).
 
@@ -3858,8 +3860,8 @@ Each Mac admits by its own limits:
 
 The busy share is the CPU's time outside idle over about the last 15 seconds. `busyLimit` is 90%
 by default; setup (`python3 tools/install-checkout.py`) writes 70% for the Mac it runs on, never
-changes a value already set, and `--check` prints the limit in force. `qk farm add` writes nothing
-on the Mac it adds.
+changes a value already set, and `--check` prints the limit in force. `qk farm add` leaves the
+receiving Mac's admission limits alone.
 
 A Mac's limits live in `~/Library/Application Support/queuekeeper/admission-limits.json` on that
 Mac, with the keys `slots`, `slotsMax`, `busyLimit` (a percentage) and `settleSeconds`. Each is a
@@ -4296,7 +4298,7 @@ relying on the pause. An older worker already running keeps the rules of its loa
 
 ```sh
 qk farm setup DESTINATION --add [--name NAME]  # prepare and check a Mac before adding it
-qk farm add DESTINATION [--name NAME]   # add a Mac immediately, last in the order
+qk farm add DESTINATION [--name NAME]   # configure AC sleep and add a Mac without tool checks
 qk farm pause here                      # let running work finish on this Mac
 qk farm resume here                     # take new work here again
 qk farm list                            # the Macs, in the order work is offered to them
@@ -4322,6 +4324,7 @@ with no Mac that takes work runs every lane on this Mac.
 
 - `qk farm add` reaches the Mac first and asks for its hardware UUID and local host name. The
   UUID tells Macs apart, so this Mac, or a Mac already listed under another name, is refused.
+  Both ways of adding a Mac [configure and verify AC sleep](#ac-power-between-jobs) before registration.
 - A Mac's history follows its hardware, not its name, so renaming it is safe.
 - A paused Mac stays listed, is offered nothing, and finishes what it is running. To shut one down, see
   [Taking a farm Mac offline](#taking-a-farm-mac-offline).
@@ -4347,8 +4350,9 @@ with no Mac that takes work runs every lane on this Mac.
 - Pausing a Mac that is already paused exits 0 and keeps the first pause's record, saying so, so
   that the session to ask stays named. The same owner's new `--reason` replaces its earlier one.
   Pauses are not counted: one `qk farm resume` ends the pause for every session.
-- Removal is refused while work this Mac sent is still running there; pause it meanwhile. Its
-  checkouts stay on it until you delete them, and earlier records of it are kept. The Mac that keeps
+- Removal is refused while work this Mac sent is still running there. Pause it meanwhile. Its
+  [AC sleep setting](#ac-power-between-jobs) stays in place, its checkouts stay on it until
+  you delete them, and earlier records of it are kept. The Mac that keeps
   the device record is not removed until another keeps it.
 
 Messages and receipts name a farm Mac by its name in `qk farm list`. Older records may call
@@ -4412,8 +4416,8 @@ on the farm Mac from far away:** a failed upgrade can cut your only connection.
 
 #### Keep it running
 
-- **Sleep.** `sudo pmset -a sleep 0` keeps it from sleeping when idle. Keep it on power, and keep a
-  laptop's lid open: a closed lid can still put it to sleep.
+- **Sleep.** [Setup keeps the Mac awake on AC power](#ac-power-between-jobs). Keep it plugged in
+  and leave a laptop's lid open.
 - **Power failures.** `sudo pmset -a autorestart 1` asks a Mac that supports it to start again when
   power returns.
 - **Updates.** A macOS update installed automatically restarts the Mac while you are away. Decide
@@ -5992,8 +5996,8 @@ The owner prepares each added Mac once:
 4. **Homebrew and tools.** Install Homebrew there yourself (its installer asks for that Mac's
    password), then run [`qk farm setup ALIAS --add`](#set-up-a-mac-for-your-projects) from this Mac.
 5. **Simulator runtimes**, for Apple projects: `qk remote setup --runtimes` (below).
-6. **Power.** Keep it on power and awake to receive work. Queuekeeper
-   [prevents idle sleep during admitted work](#keep-the-queue-running). The Mac's
+6. **Power.** Leave it plugged in. Setup [keeps it awake between jobs](#ac-power-between-jobs).
+   Queuekeeper also [prevents idle sleep during admitted work](#keep-the-queue-running). The Mac's
    `.local` name resolves only while it is awake on this Mac's network
    (`dscacheutil -q host -a name NAME.local` shows whether it does). For [a farm Mac on another
    network](#a-farm-mac-on-another-network), use a VPN address instead.
@@ -6044,15 +6048,15 @@ Setup checks the common tools and the platform tools that Queuekeeper supplies f
 known here. It puts Homebrew first on the login path if needed and installs only missing formulae.
 If Homebrew would upgrade an installed package, review the changes before you approve them with
 `--allow-shared-changes`. The Apple check requires the same Xcode build at the same path.
-Setup leaves Xcode, simulator runtimes, credentials and power settings to the owner. It clones the
+Setup leaves Xcode, simulator runtimes and credentials to the owner. It clones the
 [folders beside a project](#plugin-folders-beside-a-project) that the project loads from and the Mac lacks.
 
 By default `--add` includes every known project's landed toolchains. Use `--project` and
 `--toolchain` to narrow those installs. This choice does not restrict which projects can use the
 Mac once it joins. Setup runs the lane trials below and also sends a short command through
 admission, even when no project declares a toolchain. A failed check or trial leaves the Mac out
-of the farm. Fix the reported problem and repeat the command. A repeat after registration leaves
-the entry and any pause in place. Use `qk farm add` for immediate registration without these checks.
+of the farm. Fix the reported problem and repeat the command. Use `qk farm add` to skip the tools
+and trials. Both commands [check AC power settings](#ac-power-between-jobs) before registration.
 
 For a registered Mac, use its farm name.
 
@@ -6085,6 +6089,29 @@ It ends with the work the Mac can take now, lane by lane, from fresh checks, and
 add no label: a Mac takes the lanes whose tools pass there. It also names the steps that it does not check, such
 as Xcode and keychains. The plan exits 1 if a step conflicts with another project, a folder is missing or
 a project cannot be read, and an install exits 1 if anything named is not in place.
+
+#### AC power between jobs
+
+A sleeping Mac can miss the SSH connection that brings it work. Before registering a Mac,
+`qk farm setup ALIAS --add` and `qk farm add ALIAS` disable automatic system sleep on AC power.
+The display can still sleep. Battery, UPS and network wake settings stay as they were.
+
+Use `qk farm setup ALIAS --add --plan` to preview the change. Queuekeeper reads the `sleep` value
+under `AC Power` in `/usr/bin/pmset -g custom` on the receiving Mac. A zero needs no change.
+Otherwise, when adding the Mac, Queuekeeper runs `sudo -n /usr/bin/pmset -c sleep 0` there without
+prompting for a password, then reads the timer again. Save the previous number of minutes it reports.
+
+If Queuekeeper cannot verify a zero, the Mac stays out of the farm. If administrator access is
+needed, have an administrator run `sudo /usr/bin/pmset -c sleep 0` on the receiving Mac. If device
+management enforces a different timer, ask the administrator to review that policy. Repeat the add
+command once the timer is zero.
+
+For a Mac already in the farm, repeat `qk farm setup ALIAS --add` with its original SSH destination
+to check and repair the timer. This skips tool installs and trials and preserves any pause.
+`qk farm setup NAME` alone leaves power settings untouched.
+
+The setting persists after `qk farm remove NAME`. To restore the old timer on the removed Mac,
+run `sudo /usr/bin/pmset -c sleep MINUTES` there with the previous number of minutes.
 
 #### zsh settings for agents
 

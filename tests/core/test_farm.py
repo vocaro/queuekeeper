@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- isolates this module's host state as every test module's
-from queuekeeper import cli, farm, farm_drain, farm_restart, offload_host, remote, resources
+from queuekeeper import cli, farm, farm_drain, farm_restart, mac_setup, offload_host, remote, resources
 
 STUDIO = {"id": "AAAA-1", "name": "Studio"}
 MINI = {"id": "BBBB-2", "name": "Mini"}
@@ -32,8 +32,9 @@ class FarmCase(unittest.TestCase):
         for name in (offload_host.OWNER, "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"): os.environ.pop(name, None)
         self.macs = {"studio.local": STUDIO, "mini.local": MINI}
 
-    def join(self, ssh):
+    def join(self, ssh, *, inspect=False, expected=None):
         if ssh not in self.macs: raise remote.Unreachable(f"{ssh} cannot be reached", f"wake {ssh}")
+        if expected: self.assertEqual(expected, self.macs[ssh]["id"])
         return dict(self.macs[ssh])
 
     def add(self, ssh, name=None, here="HERE-0"):
@@ -424,8 +425,11 @@ class CommandTests(FarmCase):
     def qk(self, *arguments):
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error, \
                 patch.object(remote, "join", side_effect=self.join), \
+                patch.object(mac_setup, "ac_power") as power, \
                 patch.object(offload_host, "hardware_id", return_value="HERE-0"):
             status = cli.main(["farm", *arguments])
+            if arguments[:1] == ("add",) and status == 0:
+                power.assert_called_once_with(arguments[1], self.macs[arguments[1]]["id"], plan=False)
         return status, output.getvalue(), error.getvalue()
 
     def test_pause_here_drains_and_keeps_the_farm_available(self):

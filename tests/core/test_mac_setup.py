@@ -203,6 +203,79 @@ class MacSetup(unittest.TestCase):
         self.assertEqual((self.trials, self.said), ([], {}))
 
 
+class PowerTests(unittest.TestCase):
+    # Captured from pmset -g custom on a laptop. Only the AC system timer matters.
+    laptop = """Battery Power:
+ Sleep On Power Button 1
+ powermode            2
+ standby              1
+ ttyskeepawake        1
+ hibernatemode        3
+ powernap             1
+ hibernatefile        /var/vm/sleepimage
+ displaysleep         5
+ womp                 1
+ networkoversleep     0
+ sleep                1
+ lessbright           1
+ tcpkeepalive         1
+ disksleep            10
+AC Power:
+ Sleep On Power Button 1
+ powermode            0
+ standby              1
+ ttyskeepawake        1
+ hibernatemode        3
+ powernap             1
+ hibernatefile        /var/vm/sleepimage
+ displaysleep         10
+ womp                 1
+ networkoversleep     0
+ sleep                0
+ tcpkeepalive         1
+ disksleep            10
+"""
+    desktop = "AC Power:\n displaysleep 20\n sleep 15\nUPS Power:\n sleep 1\n"
+    read = ["/usr/bin/pmset", "-g", "custom"]
+    write = ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-c", "sleep", "0"]
+
+    def check(self, *outputs, apply=True, expected="NEW"):
+        with patch.object(offload_host, "hardware_id", return_value="NEW"), \
+                patch.object(offload_host, "output", side_effect=outputs) as output:
+            answer = offload_host.answer({"farmPower": {"expected": expected, "apply": apply}})
+        self.commands = [call.args[0] for call in output.call_args_list]
+        return answer
+
+    def test_plan_and_already_awake_read_only(self):
+        for profile, apply, minutes in [(self.laptop, True, 0), (self.desktop, False, 15)]:
+            self.assertEqual(self.check(profile, apply=apply), {"id": "NEW", "previous": minutes, "sleep": minutes})
+            self.assertEqual(self.commands, [self.read])
+
+    def test_changes_only_ac_system_sleep_and_verifies_the_result(self):
+        self.assertEqual(self.check(self.desktop, "", self.desktop.replace("15", "0")),
+                         {"id": "NEW", "previous": 15, "sleep": 0})
+        self.assertEqual(self.commands, [self.read, self.write, self.read])
+
+    def test_denied_or_ineffective_change_reports_an_operator_step(self):
+        for results in [(None,), ("", self.desktop), ("", None)]:
+            error = self.check(self.desktop, *results)["error"]
+            self.assertIn("sudo /usr/bin/pmset -c sleep 0", error)
+            self.assertIn("15", error)
+
+    def test_unknown_ac_timer_cannot_trigger_a_write(self):
+        for profile in (None, "Battery Power:\n sleep 0", "AC Power:\n disksleep 0\nUPS Power:\n sleep 0",
+                        "AC Power:\n sleep -1", "AC Power:\n sleep 1\n sleep 0"):
+            self.assertIn("pmset -g custom", self.check(profile)["error"])
+            self.assertEqual(self.commands, [self.read])
+
+    def test_requires_a_matching_receiver_and_an_operator(self):
+        for expected in ("OTHER", None):
+            self.assertIn("error", self.check(expected=expected))
+        self.assertIn("error", self.check(apply="false"))
+        with patch.dict(os.environ, {"QUEUEKEEPER_LANE": "gate"}):
+            self.assertIn("operator", self.check()["error"])
+
+
 class NewMac(unittest.TestCase):
     """Use the real farm file, with the two SSH endpoints and the trial process replaced."""
 
@@ -215,10 +288,11 @@ class NewMac(unittest.TestCase):
         self.reading = {"takes": {}, "labels": [], "excludes": {"lanes": {}}}
         self.events = []
         self.tools = False
-        self.fail = None
+        self.fail_at = None
         self.stub(mac_setup, "known", return_value=(self.projects, self.problems))
         self.stub(offload_host, "hardware_id", return_value="HERE")
-        self.probe = self.stub(remote, "ask", return_value=self.machine)
+        self.power = {"id": "NEW", "previous": 0, "sleep": 0}
+        self.probe = self.stub(remote, "ask", side_effect=self.answer)
         self.stub(remote, "capacity_there", return_value=self.reading)
         self.stub(remote, "zsh_lines", return_value=[])
         self.stub(remote, "plan_declared_toolchains", return_value=0)
@@ -232,10 +306,16 @@ class NewMac(unittest.TestCase):
     def stub(self, module, name, **kwargs):
         return self.enterContext(patch.object(module, name, **kwargs))
 
+    def answer(self, host, request, **options):
+        if "farmPower" in request:
+            self.assertEqual(request["farmPower"]["expected"], "NEW")
+            return self.power
+        return self.machine
+
     def common(self, host, named, check, **kwargs):
         self.assertEqual(host, "new.local")
         self.events.append("check" if check else "common")
-        return int(self.fail == "common")
+        return int(self.fail_at == "common")
 
     def exclude(self, host, kind, name, reason):
         lanes = self.reading["excludes"]["lanes"]
@@ -247,14 +327,14 @@ class NewMac(unittest.TestCase):
         self.assertFalse(farm.read())
         self.assertIn("book/render", self.reading["excludes"]["lanes"])
         self.events.append("install")
-        self.tools = self.fail != "install"
+        self.tools = self.fail_at != "install"
         return int(not self.tools)
 
     def run_there(self, command, **options):
         self.assertFalse(farm.read())
         self.assertEqual(command[command.index("--host") + 1], "new.local")
         self.events.append("trial" if "run" in command else "smoke")
-        return Mock(returncode=int(self.events[-1] == self.fail))
+        return Mock(returncode=int(self.events[-1] == self.fail_at))
 
     def setup_mac(self, *opts):
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(output):
@@ -267,9 +347,18 @@ class NewMac(unittest.TestCase):
         self.assertLess(self.events.index("common"), self.events.index("install"))
         self.assertLess(self.events.index("install"), self.events.index("trial"))
         self.assertEqual(farm.find("worker")["id"], "NEW")
+        self.assertEqual(self.probe.call_args_list[-2].args[1], {"farmPower": {"expected": "NEW", "apply": True}})
+        self.assertEqual(self.probe.call_args.args[1]["join"]["expected"], "NEW")
         farm.pause("worker")
         self.events.clear()
-        self.assertEqual(self.setup_mac()[0], 0)
+        self.power.update(previous=20, sleep=20)
+        self.assertEqual(self.setup_mac("--plan")[0], 0)
+        self.assertEqual(self.probe.call_args.args[1], {"farmPower": {"expected": "NEW", "apply": False}})
+        self.power["sleep"] = 0
+        status, output = self.setup_mac()
+        self.assertEqual(status, 0, output)
+        self.assertIn("20 min", output)
+        self.assertEqual(self.probe.call_args.args[1], {"farmPower": {"expected": "NEW", "apply": True}})
         self.assertEqual((self.events, farm.destinations()), ([], ()))
 
     def test_a_mac_without_a_folder_its_projects_load_from_does_not_join(self):
@@ -286,11 +375,28 @@ class NewMac(unittest.TestCase):
         self.assertEqual(farm.find("worker")["id"], "NEW")
 
     def test_a_plan_does_not_install_try_or_join(self):
+        self.power.update(previous=10, sleep=10)
         status, output = self.setup_mac("--plan", "--project", "book")
         self.assertEqual(status, 0, output)
         self.assertEqual((self.events, farm.read()), (["check"], []))
-        self.assertEqual(self.probe.call_args_list[0].args[1], {"join": {"inspect": True}})
-        self.probe.assert_called_once()
+        self.assertIn("would disable automatic system sleep on AC power", output)
+        self.assertIn("10 min", output)
+        self.assertEqual([call.args[1] for call in self.probe.call_args_list],
+                         [{"join": {"inspect": True}}, {"farmPower": {"expected": "NEW", "apply": False}}])
+
+    def test_neither_add_command_registers_without_verified_ac_power(self):
+        self.projects.clear()
+        self.projects["plain"] = project("plain", {}, {"gate": lane()})
+        for reply in ({"error": "administrator required"}, {"id": "NEW", "previous": 5, "sleep": 5},
+                      {"id": "OTHER", "previous": 0, "sleep": 0}, {"id": "NEW"}):
+            self.power = reply
+            for command in (["setup", "new.local", "--add"], ["add", "new.local"]):
+                with self.subTest(command=command, reply=reply), contextlib.redirect_stdout(io.StringIO()) as output, \
+                        contextlib.redirect_stderr(output):
+                    self.assertNotEqual(farm.main(command), 0)
+                    self.assertIn(reply.get("error", "AC sleep timer"), output.getvalue())
+                    self.assertFalse(farm.read())
+                    self.assertEqual(self.probe.call_args.args[1], {"farmPower": {"expected": "NEW", "apply": True}})
 
     def test_setup_uses_the_toolkits_platform_checks_and_never_loads_a_project_plugin(self):
         self.projects["book"]["plugins"] = ["queuekeeper_apple", "custom_plugin",
@@ -308,7 +414,7 @@ class NewMac(unittest.TestCase):
         self.probe.assert_not_called()
 
     def test_a_failed_common_check_never_reaches_project_installs(self):
-        self.fail = "common"
+        self.fail_at = "common"
         status, output = self.setup_mac()
         self.assertEqual(status, 1, output)
         self.assertNotIn("install", self.events)
@@ -317,7 +423,7 @@ class NewMac(unittest.TestCase):
 
     def test_repeating_after_a_failed_install_then_trial_retries_that_lane(self):
         for failure in ("install", "trial", None):
-            self.fail = failure
+            self.fail_at = failure
             status, output = self.setup_mac("--project", "book")
             self.assertEqual(status, int(bool(failure)), output)
             self.assertEqual(bool(farm.read()), failure is None)
@@ -326,9 +432,10 @@ class NewMac(unittest.TestCase):
     def test_a_mac_with_no_declared_tools_still_has_to_run_an_admitted_command(self):
         self.projects.clear()
         self.projects["plain"] = project("plain", {}, {"gate": lane()})
-        self.fail = "smoke"
+        self.fail_at = "smoke"
         self.assertEqual(self.setup_mac()[0], 1)
         self.assertIn("smoke", self.events)
+        self.probe.assert_called_once()
         self.assertFalse(farm.read())
 
     def test_a_final_tool_check_can_still_keep_the_mac_out(self):
@@ -345,7 +452,7 @@ class NewMac(unittest.TestCase):
         self.assertEqual(self.setup_mac()[0], 1)
         self.assertFalse(farm.read())
         self.problems.clear()
-        self.probe.side_effect = [self.machine, {"id": "OTHER", "name": "Studio"}]
+        self.probe.side_effect = [self.machine, self.power, {"id": "OTHER", "name": "Studio"}]
         self.assertNotEqual(self.setup_mac()[0], 0)
         self.assertFalse(farm.read())
 

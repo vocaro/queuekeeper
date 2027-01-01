@@ -718,11 +718,13 @@ class RemoteTests(RemoteCase):
         (self.project / "queuekeeper.json").write_text("a local edit")
         with farm_fixture.only(), patch.object(config, "TOOLKIT_ROOT", self.toolkit), \
                 patch.object(mac_setup, "known", return_value=(projects, [])), \
+                patch.object(mac_setup, "ac_power") as power, \
                 patch.object(offload_host, "hardware_id", return_value="LOCAL"), \
                 patch.dict(os.environ, {offload_host.HARDWARE_VARIABLE: "OTHER"}), \
                 patch.object(remote, "setup", return_value=0):
             status, output, error = self.qk("farm", "setup", "fake", "--add", "--name", "studio")
             self.assertEqual(status, 0, output + error)
+            power.assert_called_once_with("fake", "OTHER", plan=False)
             self.assertEqual(git(self.checkout(0), "rev-parse", "HEAD"), landed)
             self.assertEqual(farm.find("studio")["id"], "OTHER")
 
