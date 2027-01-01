@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Queuekeeper prevents idle system sleep on the Mac running an admitted job, including a headless gate, until it releases the slots. This leaves the display and power settings alone (vocaro/queuekeeper#783).
 - `qk farm setup NAME --project PROJECT` and `qk remote setup --toolchain LABEL` can install tools on a registered Mac without a permanent Queuekeeper checkout (vocaro/queuekeeper#781).
 - `qk keychain keep-unlocked --target MAC` compresses its SSH command so the connection stays open for the password prompt (vocaro/queuekeeper#780).
 - The dashboard's Details cards, on the pages of an admission, a queue entry and a gate, show one fact per row again, with the labels in a column of their own.

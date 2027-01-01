@@ -1625,6 +1625,7 @@ class Admission:
         self.descriptors = []
         # The model lock's descriptor while admission holds it.
         self.held_model = None
+        self.caffeinate = None
         self.previous = None
         self.reused = False
         self.queued = False
@@ -2822,16 +2823,26 @@ class Admission:
               f"{self.label[:LABEL_LIMIT]}", file=sys.stderr, flush=True)
         if self.counted:
             print(f"heavy: admitted beside a stranded entry: {self._stranded_text()}", file=sys.stderr, flush=True)
-        if self.exclusive:
-            try:
-                self._quiet()
-            except BaseException as error:
-                # Admitted, it holds every slot, and no command has started: a stop while the Mac settles releases
-                # them as a stopped run does, and anything else as a command that could not start.
-                from queuekeeper.processes import Interrupted, NotStarted
-                self.__exit__(type(error) if isinstance(error, Interrupted) else NotStarted, error, error.__traceback__)
-                raise
+        try:
+            self._prevent_idle_sleep()
+            if self.exclusive: self._quiet()
+        except BaseException as error:
+            # Admission holds the slots but no command has started. A stop while the Mac settles releases
+            # them as a stopped run does, and anything else as a command that could not start.
+            from queuekeeper.processes import Interrupted, NotStarted
+            self.__exit__(type(error) if isinstance(error, Interrupted) else NotStarted, error, error.__traceback__)
+            raise
         return self
+
+    def _prevent_idle_sleep(self):
+        # Only the physical admission on the executing Mac gets an assertion. Leave the display alone
+        # (-i) and tie it to this process (-w) in case the owner dies without releasing its slots.
+        try:
+            self.caffeinate = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            print(f"heavy: could not prevent idle sleep: {error}", file=sys.stderr, flush=True)
 
     def _quiet(self):
         """Wait, holding every slot, until the CPU's busy share reads under HEAVY_QUIET_LIMIT, for at most
@@ -2974,6 +2985,19 @@ class Admission:
     def __exit__(self, kind, _value, _traceback):
         if self.reused:
             return False
+        try:
+            return self._finish(kind)
+        finally:
+            # Reap the helper outside the coordination lock, even if releasing an environment failed.
+            if self.caffeinate is not None:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    if self.caffeinate.poll() is None: self.caffeinate.terminate()
+                    try: self.caffeinate.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.caffeinate.kill()
+                        self.caffeinate.wait(timeout=5)
+
+    def _finish(self, kind):
         _held.pop(self.identity, None)
         if self.previous is None: os.environ.pop(TOKEN, None)
         else: os.environ[TOKEN] = self.previous

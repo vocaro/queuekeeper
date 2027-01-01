@@ -3868,6 +3868,12 @@ model lock is still needed.
   `ordinary` or `wholeHost` to say their kind. An older toolkit reads an `ordinary` record as
   exclusive, so upgrade every running copy together.
 
+**Preventing idle sleep.** Each physical admission starts `caffeinate -i -w PID` on the Mac that
+took the slots, before any wait for the CPU to settle. The PID belongs to the admission owner so
+the assertion ends even if that process dies. On release the owner stops and reaps its helper
+outside the coordination lock. Waiting and inherited requests start no helper. If the helper
+cannot start, Queuekeeper warns and runs the work. The assertion leaves the display alone.
+
 **Keeping a gate's display awake.** The outer `qk run` consumes `QUEUEKEEPER_QUEUE_GATE` before
 launching any commands. It passes the gate flag to `admitted_here` and, for a gate that needs
 the screen, to the receiving Mac's work step alone. Dispatch also passes `--unlocked-screen`

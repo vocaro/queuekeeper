@@ -1,14 +1,77 @@
-"""Waiting for a quiet CPU after taking exclusive admission."""
+"""Keeping an admitted Mac awake and waiting for a quiet CPU for exclusive work."""
 import contextlib
 from io import StringIO
 import os
 import signal
+import subprocess
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import host_isolation  # noqa: F401 -- protect host services before test imports
 from queuekeeper import processes, resources
 from test_support.admission import AdmissionCase
+
+
+class IdleSleepTests(AdmissionCase):
+    def setUp(self):
+        super().setUp()
+        self.launch = Mock()
+        self.helper = self.launch.return_value
+        self.helper.poll.return_value = None
+        popen = subprocess.Popen
+
+        def start(command, *args, **kwargs):
+            if os.path.basename(command[0]) == "caffeinate":
+                return self.launch(command, *args, **kwargs)
+            return popen(command, *args, **kwargs)
+
+        self.enterContext(patch.object(subprocess, "Popen", start))
+        self.said = self.enterContext(contextlib.redirect_stderr(StringIO()))
+
+    def test_only_the_gate_owner_prevents_idle_sleep_until_release(self):
+        with resources.Admission("gate", whole_host=True, timeout=0):
+            # -w releases the assertion even if the owner dies without running __exit__.
+            self.launch.assert_called_once_with(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.DEVNULL, start_new_session=True)
+            with resources.Admission("nested", timeout=0) as nested:
+                self.assertTrue(nested.reused)
+                self.launch.assert_called_once()
+            self.helper.terminate.assert_not_called()
+        self.helper.terminate.assert_called_once()
+        self.helper.wait.assert_called_once()
+
+        self.hold(0, 1, 2)
+        with self.assertRaises(TimeoutError), resources.Admission("waiting", timeout=0):
+            self.fail("admitted")
+        self.launch.assert_called_once()
+
+    def test_a_failed_command_releases_its_hold(self):
+        with self.assertRaisesRegex(RuntimeError, "command failed"):
+            with resources.Admission("command", timeout=0):
+                self.launch.assert_called_once()
+                raise RuntimeError("command failed")
+        self.helper.terminate.assert_called_once()
+        self.helper.wait.assert_called_once()
+
+    def test_an_interruption_during_exclusive_settling_releases_the_hold(self):
+        def stop():
+            self.launch.assert_called_once()
+            self.helper.terminate.assert_not_called()
+            raise processes.Interrupted(signal.SIGTERM, "while settling")
+
+        with patch.object(resources.Admission, "_quiet", side_effect=stop), self.assertRaises(processes.Interrupted):
+            with resources.Admission("exclusive", exclusive=True, timeout=0):
+                self.fail("started")
+        self.helper.terminate.assert_called_once()
+        self.helper.wait.assert_called_once()
+        self.assertIsNone(os.environ.get(resources.TOKEN))
+
+    def test_failure_to_launch_warns_and_leaves_the_command_its_admission(self):
+        self.launch.side_effect = OSError("cannot start caffeinate")
+        with resources.Admission("command", timeout=0):
+            self.assertIn("cannot start caffeinate", self.said.getvalue())
+        self.assertEqual(self.lines()[-1]["outcome"], "released")
 
 
 class ExclusiveSettleTests(AdmissionCase):
