@@ -12,8 +12,9 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import farm, lane_results, offload_host, remote, resources
@@ -211,6 +212,27 @@ class RemoteWithdrawalTests(RemoteCase):
         return held, lambda: record.release(devices.FOREGROUND, owner="other foreground run", revision=held["revision"],
                                             outcome="fixture done", restoration="fixture checked", frontmost="restored")
 
+    def assert_dispatch_exit(self, process, log, expected, phase):
+        try:
+            status = process.wait(timeout=stretched(120))
+        except subprocess.TimeoutExpired as error:
+            # The fixture removes the log at teardown, even when wait raised before the assertion.
+            error.add_note(f"Dispatcher output {phase}\n{log.read_text(errors='replace')}")
+            raise
+        self.assertEqual(status, expected, log.read_text())
+
+    @without_toolkit
+    def test_a_dispatch_timeout_keeps_its_phase_and_log(self):
+        process = Mock(spec=subprocess.Popen)
+        process.wait.side_effect = subprocess.TimeoutExpired("qk", 120)
+        log = Path(self.temp.name) / "dispatcher.log"
+        log.write_text("waiting for the foreground\n")
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+            self.assert_dispatch_exit(process, log, resources.BUSY, "after pause")
+        report = "".join(traceback.format_exception_only(raised.exception))
+        self.assertIn("after pause", report)
+        self.assertIn("waiting for the foreground", report)
+
     def test_pausing_the_mac_moves_a_lane_that_waits_for_its_screen_or_ends_it(self):
         record = self.stand_in_foreground()
         line = lambda: devices.waiting(record.load(), devices.FOREGROUND)
@@ -233,10 +255,10 @@ class RemoteWithdrawalTests(RemoteCase):
                     self.assertNotIn("work ran", log.read_text())
                     self.assertEqual(record.entry(devices.FOREGROUND), held)
                     release()
-                    self.assertEqual(process.wait(stretched(120)), 0, log.read_text())
+                    self.assert_dispatch_exit(process, log, 0, "after releasing the screen on the second Mac")
                     self.assertIn("so it runs on second", log.read_text())
                 else:
-                    self.assertEqual(process.wait(stretched(120)), resources.BUSY, log.read_text())
+                    self.assert_dispatch_exit(process, log, resources.BUSY, "after pausing the only Mac")
                     self.assertIn("not run: fake is paused (going away", log.read_text())
                     self.assertNotIn("work ran", log.read_text())
                     # The holder keeps the screen, and nobody is left in line for it.
@@ -967,21 +989,28 @@ class RemoteWithdrawalTests(RemoteCase):
         self.assertIn("has since been admitted on this Mac. It was left alone.", output)
 
     def test_exclusive_work_offered_in_turns_is_withdrawn_between_its_offers_by_its_first_offers_id(self):
-        path = self.toolkit / "src/python/queuekeeper/remote.py"
-        source, now = path.read_text(), f"OVERFLOW_WAIT, OVERFLOW_WAIT_MAX = {remote.OVERFLOW_WAIT}, {remote.OVERFLOW_WAIT_MAX}"
-        self.assertIn(now, source)
-        gap = stretched(15)
-        path.write_text(source.replace(now, f"OVERFLOW_WAIT, OVERFLOW_WAIT_MAX = {gap}, {gap}"))
-        free_wait(self.toolkit, 1, self.free_wait)
+        # The retry delay stretched on a busy Mac could outlast the exit timeout set once it was quiet.
+        # Hold the real dispatcher between offers until the withdrawal has answered.
+        proceed = Path(self.temp.name) / "offer-again"
+        with (self.toolkit / "src/python/queuekeeper/remote.py").open("a") as fixture:
+            fixture.write("\nfrom .waiting import wait_until\n"
+                          "def between_offers(seconds):\n"
+                          f"    if not wait_until(Path({str(proceed)!r}).exists, stall=120):\n"
+                          "        raise TimeoutError('test never released the next offer')\n"
+                          "exclusive_offers = functools.partial(exclusive_offers, sleep=between_offers)\n")
         commit_all(self.toolkit)
         with self.busy_mac(kind=None):
             dispatcher, log = self.slot_dispatcher("remote", "admit", "--exclusive", "--", sys.executable, "-c",
                                                    "print('exclusive', 'ran')")
-            self.until_said(log, "holding no place in its queue", dispatcher)
-            journal = re.search(r"qk admissions withdraw (\S+)`", log.read_text())[1]
-            status, output, error = self.qk("admissions", "withdraw", journal)
+            try:
+                self.until_said(log, "holding no place in its queue", dispatcher)
+                journal = re.search(r"qk admissions withdraw (\S+)`", log.read_text())[1]
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            finally:
+                proceed.touch()
             self.assertEqual(status, 0, output + error)
-            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn(f"{journal} was an earlier offer of this request.", output)
+            self.assert_dispatch_exit(dispatcher, log, resources.BUSY, "after withdrawing between offers")
             self.assertIn("was withdrawn before it was offered to another Mac; nothing ran", log.read_text())
             self.assertEqual(log.read_text().count("qk admissions withdraw"), 1)
             self.assertNotIn("exclusive ran", log.read_text())
@@ -1090,7 +1119,7 @@ class RemoteWithdrawalTests(RemoteCase):
             status, output, error = self.qk("admissions", "withdraw", first)
             self.assertEqual(status, 0, output + error)
             self.assertIn("Withdrawn: second ended the request", output)
-            self.assertEqual(process.wait(stretched(120)), resources.BUSY, log.read_text())
+            self.assert_dispatch_exit(process, log, resources.BUSY, "after withdrawing the moved screen lane")
             self.assertNotIn("work ran", log.read_text())
 
     def test_a_lane_withdrawn_as_a_pause_takes_it_back_goes_to_no_other_mac(self):
