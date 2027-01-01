@@ -240,6 +240,8 @@ BREW = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
 NO_HOMEBREW = 4
 # Seconds `brew install` may take in `qk remote setup`, and the lock there that keeps two installers apart (detached.run).
 SETUP_LIMIT, SETUP_LOCK = 5400, "tools"
+# Seconds the clones of a project's sibling folders may take on another Mac, all together, and the lock they wait for.
+CLONE_LIMIT, CLONE_LOCK = 3600, "checkouts"
 FORMULA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+/-]*$")
 
 # How messages name this Mac beside another Mac.
@@ -4460,9 +4462,7 @@ def report_formula_versions(host, formulae, there):
 def verify_script(formulae, siblings=(), checks=(), versioned=(), *, explicit_python=False):
     """One `ok` or `MISSING` line for each thing the gates need, read by a fresh login shell, as
     `qk remote` reads another Mac; exit 1 when anything is missing. checks are plugin probes whose
-    output the caller checks. siblings are (name, clone) for each folder beside the project that its
-    plugins load from, whose checkout there
-    setup only checks: making it is the owner's step, clone the command that does (vocaro/queuekeeper#117)."""
+    output the caller checks. siblings are sibling_sources's, whose checkouts there it checks."""
     lines = ["fail=0",
              "prefix=$(brew --prefix 2>/dev/null) || { echo \"MISSING Homebrew on the login shell's PATH\"; exit 1; }",
              'echo "ok      Homebrew at $prefix"',
@@ -4486,20 +4486,88 @@ def verify_script(formulae, siblings=(), checks=(), versioned=(), *, explicit_py
             if formula == "python" and not explicit_python:
                 probe += f" || {linked_python_probe()}"
         lines.append(f'if {probe}; then {found}; else echo "MISSING {formula}"; fail=1; fi')
-    lines.append('checkout_root=${QUEUEKEEPER_CHECKOUTS_DIR:-"$HOME/Development"}')
-    lines.append('case "$checkout_root" in /*) ;; *) echo "MISSING: QUEUEKEEPER_CHECKOUTS_DIR must be absolute"; exit 1 ;; esac')
-    for name, clone, *origin in siblings:
-        missing = (f"MISSING checkout {name}, which the project's plugin loads from there and which "
-                   f"queuekeeper does not create: make it there with {clone}")
+    lines.extend(sibling_checks(siblings))
+    lines.extend(checks)
+    lines.append("exit $fail")
+    return "\n".join(lines) + "\n"
+
+
+CHECKOUT_ROOT = """checkout_root=${QUEUEKEEPER_CHECKOUTS_DIR:-"$HOME/Development"}
+case "$checkout_root" in /*) ;; *) echo "MISSING: QUEUEKEEPER_CHECKOUTS_DIR must be absolute"; exit 1 ;; esac"""
+
+
+def sibling_checks(siblings):
+    """Shell lines that say whether a Mac has its own checkout of each of siblings (sibling_sources), and set fail."""
+    lines = [CHECKOUT_ROOT]
+    for name, clone, origin, unsent in siblings:
+        missing = f"MISSING checkout {name}, which the project loads from there: " + (
+            f"setup does not clone it, as {unsent}. Make it there with {clone}" if unsent else
+            f"setup without --check or --plan clones it, or make it there with {clone}")
         bare = (f"MISSING checkout {name} has no .git: "
-                + offload_host.bare_folder_advice(f"{name}", origin[0] if origin else None))
+                + offload_host.bare_folder_advice(name, shlex.quote(origin) if origin else None))
         lines.append(f'if [ -e "$checkout_root/"{shlex.quote(name)}/.git ]; then '
                      f'echo {shlex.quote(f"ok      checkout {name}")}; '
                      f'elif [ -d "$checkout_root/"{shlex.quote(name)} ]; then echo {shlex.quote(bare)}; fail=1; '
                      f'else echo {shlex.quote(missing)}; fail=1; fi')
-    lines.extend(checks)
-    lines.append("exit $fail")
-    return "\n".join(lines) + "\n"
+    return lines
+
+
+def clone_script(siblings):
+    """Shell that clones each of siblings, (name, origin), that a Mac has nothing of under its name. Whatever is there
+    stays as it is. Git clones into a folder of its own, which takes the name only once it is whole, so a clone that
+    fails or is stopped leaves no half-made checkout for a lane to load from. It never prompts and runs no hook."""
+    clones = "\n".join(f"clone {shlex.quote(name)} {shlex.quote(origin)}" for name, origin in siblings)
+    return CHECKOUT_ROOT + f"""
+export GIT_TERMINAL_PROMPT=0
+export GIT_SSH_COMMAND="${{GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}}"
+mkdir -p "$checkout_root" || exit 1
+part= fail=0
+trap 'if [ -n "$part" ]; then rm -rf "$part"; fi' EXIT
+trap 'exit 143' HUP INT TERM
+clone() {{
+    target="$checkout_root/$1"
+    if [ -e "$target" ] || [ -L "$target" ]; then return; fi
+    part=$(mktemp -d "$checkout_root/.queuekeeper-clone.XXXXXX") || {{ part=; fail=1; return; }}
+    echo "setup: git clone $2 into $target"
+    if git -c core.hooksPath=/dev/null clone --quiet -- "$2" "$part/$1" </dev/null; then
+        if [ -e "$target" ] || [ -L "$target" ]; then echo "setup: $target appeared meanwhile and is left as it is"
+        else mv "$part/$1" "$target" || fail=1; fi
+    else
+        echo "setup: $1 was not cloned, for Git's reason above"
+        fail=1
+    fi
+    rm -rf "$part"
+    part=
+}}
+{clones}
+exit $fail
+"""
+
+
+def clone_siblings(host, siblings):
+    """Clone on the Mac at host those of siblings (sibling_sources) that it lacks and whose origin may be sent, apart
+    from the connection (detached.run). Returns whether each clone it tried was made; sibling_checks says what is there."""
+    wanted = [(name, origin) for name, _, origin, unsent in siblings if not unsent]
+    if not wanted: return True
+    try:
+        status, _ = detached.run(host, ["/bin/sh", "-c", clone_script(wanted)], limit=CLONE_LIMIT, lock=CLONE_LOCK,
+                                 show=lambda line: print(line, flush=True))
+    except (Lost, Unavailable) as error:
+        print(f"queuekeeper: {error}", file=sys.stderr)
+        return False
+    return status == 0
+
+
+def setup_siblings(host, siblings, install):
+    """Check that the Mac at host has its own checkout of each of siblings (sibling_sources), with install after cloning
+    those it lacks. Prints a line for each and returns an exit status."""
+    if not siblings: return 0
+    cloned = not install or clone_siblings(host, siblings)
+    found = ssh(host, "\n".join(["fail=0", *sibling_checks(siblings), "exit $fail"]), capture_output=True, text=True)
+    print(found.stdout, end="")
+    if found.returncode not in (0, 1):
+        print(f"queuekeeper: could not check {host} (ssh exited {found.returncode}): {found.stderr.strip()}", file=sys.stderr)
+    return int(not cloned or found.returncode != 0)
 
 
 def plan_declared_toolchains(root, host, names, revision=None, *, json_output=False):
@@ -4561,10 +4629,8 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
 def setup(host, named, check, root=None, *, missing_only=False, approved=False):
     """Install what the gates use on another Mac, then check it as `qk remote` will see it.
     With check, also report installed versions of named formulae on both Macs and warn on differences.
-    With root, it also checks that
-    another Mac has its own checkout of each folder beside the project that its plugins load from, and names
-    the clone that makes one it lacks, which it
-    leaves to the owner (vocaro/queuekeeper#117)."""
+    With root, it also checks that the other Mac has its own checkout of each folder beside the project that the
+    project loads from, and without check clones those it lacks (vocaro/queuekeeper#777)."""
     for name in named:
         if not FORMULA.match(name): raise ValueError(f"Not a Homebrew formula name: {name}")
     wanted = list(dict.fromkeys([*formulae(), *named]))
@@ -4584,16 +4650,16 @@ def setup(host, named, check, root=None, *, missing_only=False, approved=False):
         if installed:
             print(f"queuekeeper: brew install on {host} exited {installed}", file=sys.stderr)
             return 1
+    siblings = sibling_sources(root, sibling_folders(root)) if root else []
+    cloned = check or clone_siblings(host, siblings)
     # A new login shell, so a PATH line just written to ~/.zprofile is read as qk remote reads it.
     checks = [check() for check in plugins.REMOTE_SETUP_CHECKS]
-    siblings = [(name, sibling_clone(root, name), sibling_origin(root, name))
-                for name in sibling_folders(root)] if root else []
     versioned = tuple(dict.fromkeys(named)) if check else ()
     script = verify_script(wanted, siblings=siblings, checks=[probe for _, probe, _ in checks],
                            versioned=versioned, explicit_python="python" in named)
     pending = {prefix for prefix, _, _ in checks}
     result = ssh(host, script, capture_output=True, text=True)
-    status = 0 if result.returncode == 0 else 1
+    status = 0 if result.returncode == 0 and cloned else 1
     versions, lines = {}, result.stdout.splitlines()
     for line in lines:
         if versioned and line.startswith(FORMULA_VERSION_RECORD):
@@ -6498,14 +6564,32 @@ def sibling_origin(root, name):
 
 def sibling_clone(root, name):
     """How another Mac's own checkout of name, a folder beside the project at root that its plugins load
-    from, is made: a `git clone` of the origin this Mac's checkout of it names, run there. queuekeeper does not run
-    it; making that checkout is the owner's step (vocaro/queuekeeper#117)."""
+    from, is made by hand: a `git clone` of the origin this Mac's checkout of it names, run there."""
     here = (git_state.main_checkout(root) or Path(root)).resolve().parent / name
     target = '"${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/"' + shlex.quote(name)
     try: origin = git(here, "remote", "get-url", "origin")
     except (RuntimeError, OSError, subprocess.SubprocessError): origin = ""
     if origin and not offload_host.local_url(origin): return f"git clone {shlex.quote(origin)} {target}"
     return f"git clone of the repository this Mac's {here} comes from, into {target}"
+
+
+def sibling_sources(root, names):
+    """For each of names, folders beside the project at root: (name, the command that makes it by hand (sibling_clone),
+    its origin as this Mac's checkout names it, or None, and why setup sends no clone of it to another Mac, or None)."""
+    beside, found = (git_state.main_checkout(root) or Path(root)).resolve().parent, []
+    for name in names:
+        by_hand = sibling_clone(root, name)
+        try: origin = git(beside / name, "remote", "get-url", "origin")
+        except (RuntimeError, OSError, subprocess.SubprocessError): origin = ""
+        unsent = None
+        if not origin: unsent = "this Mac has no checkout of it that names an origin"
+        elif offload_host.local_url(origin): origin, unsent = None, "its origin here is a folder of this Mac"
+        elif re.match(r"(?i)https?://[^/]*@|[a-z+]+://[^/@]*:[^/@]*@", origin):
+            # A token or password in the URL would be written into that Mac's log and the new checkout.
+            origin, unsent = None, "its origin here holds a credential"
+            by_hand = f"a git clone of it at {name} in the checkout directory"
+        found.append((name, by_hand, origin or None, unsent))
+    return found
 
 
 def read_census(found):

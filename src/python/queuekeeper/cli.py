@@ -36,8 +36,8 @@ def fix_hosts(root, hosts):
     2026-11-03): what each plugin fixes (plugins.HOST_FIXES), and another Mac's own toolkit checkout,
     which it fast-forwards to origin/main when it can and reports in toolkitCheckout, an error when it cannot
     (remote.update_there, historical issue 203). On the same connection it asks which folder beside the project
-    that its plugins load from another Mac has no checkout of, each an error naming the clone that makes it,
-    which it leaves to the owner; unchecked when another Mac is not reached (vocaro/queuekeeper#117).
+    that its plugins load from another Mac has no checkout of, each an error naming what makes it; unchecked
+    when another Mac is not reached (vocaro/queuekeeper#117).
     tests/host_isolation.py replaces it, so that no test changes any Mac. A trial fixes nothing, and says so
     (trial.py, vocaro/queuekeeper#34)."""
     if trial.active():
@@ -51,7 +51,7 @@ def fix_hosts(root, hosts):
         found, missing = remote.update_there(hosts["host"], siblings)
         hosts["toolkitCheckout"] = found
         # Each folder the project's plugins load from that another Mac has no checkout of, which every lane
-        # sent there would fail to load; making it is the owner's step (vocaro/queuekeeper#117).
+        # sent there would fail to load. Setup clones it (vocaro/queuekeeper#777); doctor only says so.
         if siblings and missing is None:
             hosts.setdefault("unchecked", []).append(
                 f"whether {hosts['host']} has its own checkout of {', '.join(siblings)}, beside the project's checkout "
@@ -59,7 +59,8 @@ def fix_hosts(root, hosts):
         for name in missing or []:
             hosts.setdefault("errors", []).append(
                 f"{hosts['host']} has no checkout of {name} in its configured checkout directory, which the project's plugin loads from there, so "
-                f"every lane sent there fails to load it; make it there with {remote.sibling_clone(root, name)}")
+                f"every lane sent there fails to load it; `qk farm setup {remote.called(hosts['host'])} --project PROJECT` "
+                f"clones it, or make it there with {remote.sibling_clone(root, name)}")
         for name in found.pop("bareSiblings", []):
             hosts.setdefault("errors", []).append(
                 f"{hosts['host']}: "

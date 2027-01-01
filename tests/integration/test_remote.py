@@ -2478,43 +2478,107 @@ class RemoteSetupTests(unittest.TestCase):
                 self.assertEqual(status, 0, output + error)
                 self.assertIn(f"ok      Xcode 99.0 Build version 99A1 at {developer}", output)
 
-    def test_a_plugin_folder_the_farm_mac_lacks_is_named_with_its_clone_and_left_to_the_owner(self):
-        # #117: setup checks another Mac's own checkout of each folder a plugin loads from, and clones nothing.
+    def sibling_project(self, url="https://github.com/example/kit.git"):
+        """A project whose plugins load from ../kit, whose origin is url, and ../tools, which the other Mac has."""
         self.install_homebrew()
         (self.home / ".zprofile").write_text(f'eval "$({self.brew} shellenv)"\n')
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example", "plugins": [
             {"module": "kit.plugin", "path": "../kit/src"}, {"module": "tools.plugin", "path": "../tools"}]}))
-        url = "https://github.com/example/kit.git"
         kit = self.project.parent / "kit"
         kit.mkdir()
-        git(kit, "init", "--quiet")
+        git(kit, "init", "--quiet", "-b", "main")
         git(kit, "remote", "add", "origin", url)
         (self.home / "Development/tools/.git").mkdir(parents=True)
         # The plugins themselves are not loaded here: only where they load from is read.
         self.patches.append(patch.object(cli, "load_plugins"))
         self.patches[-1].start()
-        status, output, error = self.qk()
+        return kit
+
+    def served(self, kit):
+        """Have the other Mac's Git find https://github.com/example/ in a folder that holds kit.git."""
+        (kit / "src").mkdir()
+        (kit / "src/plugin.py").write_text("")
+        commit_all(kit)
+        store = self.project.parent / "github"
+        store.mkdir()
+        git(store, "clone", "--quiet", "--bare", str(kit), "kit.git")
+        (self.home / ".gitconfig").write_text(f'[url "file://{store}/"]\n\tinsteadOf = https://github.com/example/\n')
+        return git(kit, "rev-parse", "HEAD")
+
+    def leftovers(self):
+        return [path.name for path in (self.home / "Development").iterdir() if path.name.startswith(".")]
+
+    def test_setup_clones_a_sibling_folder_the_farm_mac_lacks_and_a_check_only_names_it(self):
+        url = "https://github.com/example/kit.git"
+        kit = self.sibling_project(url)
+        commit = self.served(kit)
+        there = self.home / "Development/kit"
+        self.qk()  # The formulae are there from now on, so that only the folder is missing.
+        shutil.rmtree(there)
+        status, output, error = self.qk("--check")
         self.assertEqual(status, 1, output + error)
         self.assertIn("ok      checkout tools", output)
-        self.assertIn("MISSING checkout kit, which the project's plugin loads from there and which "
-                      f"queuekeeper does not create: make it there with git clone {url}", output)
+        self.assertIn("MISSING checkout kit, which the project loads from there: setup without --check or --plan clones "
+                      f"it, or make it there with git clone {url}", output)
+        self.assertFalse(there.exists())
+        status, output, error = self.qk()
+        self.assertEqual(status, 0, output + error)
+        self.assertIn(f"setup: git clone {url} into {there}", output)
+        self.assertIn("ok      checkout kit", output)
+        self.assertEqual(git(there, "rev-parse", "HEAD"), commit)
+        self.assertEqual(git(there, "config", "remote.origin.url"), url)
+        self.assertEqual(list((self.home / "Development/tools").iterdir()), [self.home / "Development/tools/.git"])
+        self.assertEqual(self.leftovers(), [])
+        # Again: what is there stays as it is.
+        (there / "src/plugin.py").write_text("mine")
+        status, output, error = self.qk()
+        self.assertEqual(status, 0, output + error)
+        self.assertNotIn("git clone", output)
+        self.assertEqual((there / "src/plugin.py").read_text(), "mine")
+
+    def test_a_clone_that_fails_leaves_nothing_and_says_why(self):
+        kit = self.sibling_project()
+        self.served(kit)
+        shutil.rmtree(self.project.parent / "github/kit.git")
+        status, output, error = self.qk()
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("does not appear to be a git repository", output)
+        self.assertIn("setup: kit was not cloned", output)
+        self.assertIn("MISSING checkout kit", output)
         self.assertIn("fake is not ready", output)
         self.assertFalse((self.home / "Development/kit").exists())
-        # A folder that holds only moved evidence is no checkout either, and it says how to make one (#461).
+        self.assertEqual(self.leftovers(), [])
+
+    def test_an_origin_with_a_credential_or_on_this_mac_is_never_sent(self):
+        kit = self.sibling_project()
+        for url, why in (("https://someone:hunter2@github.com/example/kit.git", "its origin here holds a credential"),
+                         ("https://hunter2@github.com/example/kit.git", "its origin here holds a credential"),
+                         (str(self.project.parent / "elsewhere"), "its origin here is a folder of this Mac")):
+            with self.subTest(url=url), patch.object(remote.detached, "run", wraps=remote.detached.run) as run:
+                git(kit, "remote", "set-url", "origin", url)
+                status, output, error = self.qk()
+                self.assertEqual(status, 1, output + error)
+                self.assertIn(f"setup does not clone it, as {why}", output)
+                self.assertNotIn("hunter2", output + error)
+                self.assertNotIn("kit", str(run.call_args_list))
+                self.assertFalse((self.home / "Development/kit").exists())
+        for url in ("git@github.com:example/kit.git", "ssh://git@github.com/example/kit.git"):
+            git(kit, "remote", "set-url", "origin", url)
+            self.assertEqual(remote.sibling_sources(self.project, ["kit"]), [("kit", remote.sibling_clone(self.project, "kit"), url, None)])
+
+    def test_a_folder_that_holds_only_moved_evidence_is_kept_and_setup_says_how_to_make_it_a_checkout(self):
+        url = "https://github.com/example/kit.git"
+        self.served(self.sibling_project(url))
+        # #461: it is no checkout, and neither a clone nor a clean may touch it.
         (self.home / "Development/kit").mkdir()
         (self.home / "Development/kit/evidence.txt").write_text("keep")
-        status, output, error = self.qk("--check")
+        status, output, error = self.qk()
         self.assertEqual(status, 1, output + error)
         self.assertIn("MISSING checkout kit has no .git", output)
         self.assertIn(f"git init -b main; git remote add origin {url}; git fetch origin; git checkout main", output)
         self.assertIn("git remote set-head origin -a", output)
         self.assertIn("`git clone` refuses a folder that is not empty and `git clean -x` would delete", output)
-        self.assertEqual((self.home / "Development/kit/evidence.txt").read_text(), "keep")
-        # Once the owner has made it, another Mac is ready.
-        (self.home / "Development/kit/.git").mkdir()
-        status, output, error = self.qk("--check")
-        self.assertEqual(status, 0, output + error)
-        self.assertIn("ok      checkout kit", output)
+        self.assertEqual([path.name for path in (self.home / "Development/kit").iterdir()], ["evidence.txt"])
 
     def test_setup_checks_the_configured_checkout_directory(self):
         self.setup_version_checks()

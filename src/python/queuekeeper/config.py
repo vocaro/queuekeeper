@@ -118,6 +118,12 @@ def sibling_declarations(root):
     the checkout it actually selects."""
     try: found = project_siblings(root)
     except (OSError, ValueError, AttributeError): return {}
+    return with_further_siblings(root, found)
+
+
+def with_further_siblings(root, found):
+    """found, the siblings a configuration of the project at root declares, with those they declare in turn."""
+    found = dict(found)
     held = pins.held() or {}
     waiting = list(found)
     while waiting:
