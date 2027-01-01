@@ -652,7 +652,8 @@ def main(argv):
     listing.add_argument("--environments", action="store_true", help="include here and read each Mac's environment registry")
     downtime.arguments(operations, farm=True)
     environment_arguments(operations)
-    adding = operations.add_parser("add", help="add the Mac an SSH destination reaches, after reaching it")
+    adding = operations.add_parser("add", help="disable automatic system sleep on AC power and add the Mac",
+                                   description="Disable automatic system sleep on AC power and add the Mac without tool checks.")
     adding.add_argument("ssh", metavar="DESTINATION", help="a ~/.ssh/config alias, a host name or USER@HOST")
     adding.add_argument("--name", help="what to call the Mac (default: the local host name it gives)")
     renaming = operations.add_parser("rename", help="call a Mac by another name; its records stay its own")
@@ -675,10 +676,11 @@ def main(argv):
     preparing = operations.add_parser("setup", help="check a Mac or install selected toolchains. With --add, prepare "
                                       "an SSH destination and register it when ready")
     preparing.add_argument("name", metavar="NAME_OR_DESTINATION")
-    preparing.add_argument("--add", action="store_true", help="prepare an SSH destination, then add it only after "
-                           "the common tools, selected toolchains and trials pass (all projects by default)")
+    preparing.add_argument("--add", action="store_true", help="prepare an SSH destination, disable automatic system "
+                           "sleep on AC power and add it after tools and trials pass (all projects by default)")
     preparing.add_argument("--name", dest="farm_name", help="with --add, the name to give the new Mac")
-    preparing.add_argument("--plan", action="store_true", help="with --add, show what is needed without installing or adding")
+    preparing.add_argument("--plan", action="store_true", help="with --add, preview tool and AC sleep changes "
+                           "without applying them")
     preparing.add_argument("--project", action="append", default=[], help="install this project's toolchains (repeatable)")
     preparing.add_argument("--toolchain", action="append", default=[], metavar="LABEL",
                            help="install only this toolchain, of the projects named or of all (repeatable)")
@@ -752,7 +754,10 @@ def main(argv):
         if args.operation == "_restart-receiver": return farm_restart.receive_main(args.request)
         if args.operation == "vm": return change_environment(args)
         if args.operation == "add":
-            mac, found = add(args.ssh, args.name, join=remote.join, here=offload_host.hardware_id())
+            from . import mac_setup
+            here, found = mac_setup.inspect_mac(args.ssh)
+            proposed = candidate(args.ssh, args.name, found, here, read())
+            mac, found = mac_setup.register(args.ssh, proposed, here)
             print(f"Added {line(mac)}")
             if found.get("moved"): print(f"Moved {found['from']} there to {found['to']}, with its checkouts")
             if found.get("linked"):

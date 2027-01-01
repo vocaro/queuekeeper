@@ -989,6 +989,42 @@ def join(request):
     return {**found, **adopt_root(request["root"])}
 
 
+def ac_sleep():
+    """Read the saved AC profile even when running on battery. Never infer it from the current assertions."""
+    settings = output(["/usr/bin/pmset", "-g", "custom"], timeout=10)
+    ac, minutes = False, None
+    for line in (settings or "").splitlines():
+        if line.rstrip().endswith(":"):
+            ac = line.strip() == "AC Power:"
+        elif ac:
+            fields = line.split()
+            if fields[:1] != ["sleep"]: continue
+            if minutes is not None or len(fields) != 2 or not re.fullmatch("[0-9]+", fields[1]): return None
+            minutes = int(fields[1])
+    return minutes
+
+
+def farm_power(request):
+    """Only the inspected receiver may change its idle timer, and only on AC power."""
+    environment_operator()
+    identity = hardware_id()
+    if not isinstance(request, dict) or not identity or identity != request.get("expected"):
+        raise ValueError("cannot confirm the same Mac for the AC power check")
+    if not isinstance(request.get("apply"), bool):
+        raise ValueError("the AC power check needs a plan or an install")
+    previous = current = ac_sleep()
+    if previous is None:
+        raise ValueError("cannot read the AC sleep timer. Check `/usr/bin/pmset -g custom` on the receiving Mac")
+    if previous and request["apply"]:
+        changed = output(["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-c", "sleep", "0"], timeout=10)
+        if changed is None or ac_sleep() != 0:
+            raise ValueError(f"could not disable and verify automatic AC sleep (was {previous} min). Have an "
+                             "administrator run `sudo /usr/bin/pmset -c sleep 0` on the receiving Mac, check "
+                             "device management policy and repeat setup")
+        current = 0
+    return {"id": identity, "previous": previous, "sleep": current}
+
+
 SCREEN_KEYS = ("CGSSessionScreenIsLocked", "IOConsoleLocked")
 # A recorded `ioreg -n Root -d1 -a` to read in place of the IORegistry, for tests, which never lock a real screen.
 SCREEN_RECORDING = "QUEUEKEEPER_SCREEN_IOREG"
@@ -5489,6 +5525,9 @@ def answer(request):
             found["timingHistory"] = timing_history(admission_directory(), request["timingProject"])
         return found
     if "join" in request: return join(request["join"])
+    if "farmPower" in request:
+        try: return farm_power(request["farmPower"])
+        except ValueError as error: return {"error": str(error)}
     if "environments" in request:
         if len(request) != 1: return {"error": "a farm environment request must stand alone"}
         try: return environment_request(request["environments"])

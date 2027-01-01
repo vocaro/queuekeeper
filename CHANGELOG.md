@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk farm setup DESTINATION --add` and `qk farm add DESTINATION` disable and verify automatic system sleep on AC power before registration. Preview it with `--add --plan`. If macOS requires an administrator, setup gives the command to run on the receiving Mac (vocaro/queuekeeper#789).
 - The Flow map on the dashboard's Farm tab draws the borders of its outer boxes whole and centers each column's header (vocaro/queuekeeper#788).
 - On AC power, Queuekeeper also requests a system sleep hold so a Mac that takes work during a maintenance wake can finish it (vocaro/queuekeeper#786).
 - Queuekeeper prevents idle system sleep on the Mac running an admitted job, including a headless gate, until it releases the slots. This leaves the display and power settings alone (vocaro/queuekeeper#783).
