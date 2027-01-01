@@ -37,7 +37,10 @@ class OlderInterpreterTests(unittest.TestCase):
     def test_it_hands_over_to_the_first_python3_on_the_path_that_is_new_enough(self):
         # As a project does that runs its lanes' launcher under a pinned environment's interpreter, whose folder
         # is first on the PATH: the older python3 there is passed over.
-        result = self.run_launcher(os.pathsep.join(["/usr/bin", str(Path(sys.executable).parent), "/bin"]))
+        # A versioned Homebrew Python can keep its python3 link in a different folder from sys.executable.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "python3").symlink_to(sys.executable)
+            result = self.run_launcher(os.pathsep.join(["/usr/bin", folder, "/bin"]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout.strip(), r"^\d+\.\d+")
 
