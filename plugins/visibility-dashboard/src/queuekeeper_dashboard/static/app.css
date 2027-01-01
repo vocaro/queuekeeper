@@ -77,7 +77,7 @@ h3.label { margin-top: 12px; }
 .spark rect { fill: currentColor; fill-opacity: 0.5; } .spark rect.now { fill-opacity: 1; }
 /* The Queue tab's flow map. Agents take one of five hues by name, as the --p tokens give them. */
 .flow-map { overflow-x: auto; }
-.flow-map svg { display: block; width: 100%; min-width: 720px; height: auto; }
+.flow-map svg { display: block; width: 100%; min-width: 720px; max-width: 900px; height: auto; margin: 0 auto; }
 .flow-map text { fill: var(--text); font-size: 12px; }
 .flow-map text.head { fill: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: 0.07em; }
 .flow-map text.name { font-weight: 600; } .flow-map text.sub { fill: var(--muted); font-size: 11px; }
@@ -220,6 +220,8 @@ a.tag:hover { color: var(--text); }
 .macside { min-width: 0; }
 .vm-inventory { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; min-width: 0; }
 .farm-macs:has(.vm-inventory) { align-items: start; }
+/* Three Macs or more share a row where the window has room, as the page's usual width holds only two. */
+main:has(.farm-macs > :nth-child(3)) { max-width: 1400px; }
 .vm-profiles, .vm-guests { list-style: none; padding: 0; margin: 8px 0 0; }
 .vm-profile { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 7px; min-width: 0; }
 .vm-profile p { margin: 4px 0; }
@@ -359,8 +361,8 @@ header .about:hover { color: var(--accent); }
 .bar { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; margin: 6px 0; }
 .bar i { display: block; height: 100%; background: var(--good); }
 .bar i.over { background: var(--mark); }
-.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
-.columns .card { margin-top: 12px; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; margin-top: 12px; }
+.columns > .card { margin-top: 0; }
 /* Logs: a split view filling the window below the header, the browser of logs by round on the left and the chosen
    log on the right, each scrolling on its own; the log's text takes what height its header, failures and overview
    leave, and wraps, so neither the page nor the text scrolls sideways. Below 900px the two stack and the page scrolls. */
