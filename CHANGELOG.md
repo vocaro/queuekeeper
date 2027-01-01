@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk farm setup` and `qk remote setup` now clone the plugin and sibling folders that a project loads from and the other Mac lacks. To add them to a Mac already in the farm, run `qk farm setup NAME --project PROJECT`. A new Mac does not join until it has them. `--check` and `--plan` still change nothing (vocaro/queuekeeper#777).
+
 - When a desktop VM refuses cleanup because a process is still running, Queuekeeper keeps the authenticated `run.log` for diagnosis. The attempt still ends without a verdict (vocaro/queuekeeper#766).
 
 - Use `qk farm downtime NAME --remote` to list, add or remove rules on the receiving Mac over SSH.

@@ -16,6 +16,11 @@ def project(name, tools, lanes):
     return {"root": Path("/checkouts") / name, "revision": name[0] * 40, "toolchains": tools, "lanes": lanes}
 
 
+def sources(root, names):
+    """remote.sibling_sources for folders that have an origin, without reading any checkout of them."""
+    return [(name, f"git clone {name}", f"https://github.com/example/{name}.git", None) for name in names]
+
+
 def lane(*labels, **settings):
     return {"command": ["true"], **({"labels": list(labels)} if labels else {}), **settings}
 
@@ -35,6 +40,7 @@ class MacSetup(unittest.TestCase):
         self.planned = Mock(return_value=0)
         self.said, self.ends, self.trials = {}, {}, []
         self.zsh = Mock(return_value=[])
+        self.siblings = Mock(return_value=0)
 
     def exclude(self, host, kind, name, reason):
         self.assertEqual(kind, "lanes")
@@ -68,6 +74,8 @@ class MacSetup(unittest.TestCase):
                 patch.object(remote, "toolchain_refusal", side_effect=refuse), \
                 patch.object(remote, "setup", return_value=0) as common, \
                 patch.object(remote, "zsh_lines", side_effect=self.zsh), \
+                patch.object(remote, "setup_siblings", self.siblings), \
+                patch.object(remote, "sibling_sources", side_effect=sources), \
                 patch.object(remote, "plan_declared_toolchains", self.planned), \
                 patch.object(toolchain_install, "install", side_effect=self.install), \
                 patch.object(remote, "exclude", side_effect=self.exclude), \
@@ -109,6 +117,24 @@ class MacSetup(unittest.TestCase):
             with self.subTest(wrong=wrong), patch.object(mac_setup, "known", return_value=(self.projects, [])), \
                     patch.object(remote.farm, "find", return_value={"ssh": "x"}), self.assertRaises(ValueError):
                 mac_setup.main("studio", *wrong)
+
+    def test_the_folders_of_the_projects_named_are_cloned_before_any_trial_and_a_plan_only_lists_them(self):
+        # A project that declares no toolchain can be named for its folders alone.
+        self.projects["plain"]["siblings"] = ["kit", "tools"]
+        self.projects["game"]["siblings"] = ["kit"]
+        names = lambda: [source[0] for source in self.siblings.call_args.args[1]]
+        self.assertEqual(self.run_setup()[0], 0)
+        self.assertEqual((names(), self.siblings.call_args.args[2]), (["kit", "tools"], False))
+        self.assertEqual(self.run_setup(["plain"])[0], 0)
+        self.assertEqual((names(), self.siblings.call_args.args[2], self.installed), (["kit", "tools"], True, []))
+        self.siblings.reset_mock()
+        self.assertEqual(self.run_setup(["book"])[0], 0)
+        self.siblings.assert_not_called()
+        self.installed.clear()
+        self.siblings.return_value = 1
+        status, output = self.run_setup(["game"])
+        self.assertEqual((status, self.installed, self.trials, self.said), (1, [], [], {}), output)
+        self.assertIn("Setup stopped before any project's tools or trials", output)
 
     def test_one_failure_leaves_the_others_running_and_a_broken_tool_stops_them(self):
         self.reports["book"] = {"passed": False}
@@ -245,6 +271,19 @@ class NewMac(unittest.TestCase):
         self.events.clear()
         self.assertEqual(self.setup_mac()[0], 0)
         self.assertEqual((self.events, farm.destinations()), ([], ()))
+
+    def test_a_mac_without_a_folder_its_projects_load_from_does_not_join(self):
+        self.projects["book"]["siblings"] = ["kit"]
+        self.stub(remote, "sibling_sources", side_effect=sources)
+        siblings = self.stub(remote, "setup_siblings", return_value=1)
+        status, output = self.setup_mac()
+        self.assertEqual((status, self.events, farm.read()), (1, ["common"], []), output)
+        self.assertTrue(siblings.call_args.args[2])
+        self.assertEqual(self.setup_mac("--plan")[0], 1)
+        self.assertFalse(siblings.call_args.args[2])
+        siblings.return_value = 0
+        self.assertEqual(self.setup_mac()[0], 0)
+        self.assertEqual(farm.find("worker")["id"], "NEW")
 
     def test_a_plan_does_not_install_try_or_join(self):
         status, output = self.setup_mac("--plan", "--project", "book")

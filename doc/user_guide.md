@@ -5975,8 +5975,9 @@ The owner prepares each added Mac once:
 7. **A GitHub token**, if lanes fetch private sources (below).
 8. **Keychain**, if its runs sign: `qk keychain keep-unlocked --target MAC`
    ([Keychains on another Mac](#keychains-on-another-mac)).
-9. **Plugin folders.** Clone each folder the project's plugins load from beside it
-   ([Plugin folders beside a project](#plugin-folders-beside-a-project)).
+9. **Plugin and sibling folders.** Setup clones each folder a project loads from beside it
+   ([Plugin folders beside a project](#plugin-folders-beside-a-project)). Private ones need that Mac's Git
+   to have access to them.
 10. **Project toolchains.** Setup includes the [toolchains](#declared-toolchains) that projects declare.
     The Mac needs no label for them, and gets the work of
     their lanes once the tools pass the check. Setup first tries each such lane there once. If one fails on this Mac
@@ -6018,7 +6019,8 @@ Setup checks the common tools and the platform tools that Queuekeeper supplies f
 known here. It puts Homebrew first on the login path if needed and installs only missing formulae.
 If Homebrew would upgrade an installed package, review the changes before you approve them with
 `--allow-shared-changes`. The Apple check requires the same Xcode build at the same path.
-Setup leaves Xcode, simulator runtimes, credentials and power settings to the owner.
+Setup leaves Xcode, simulator runtimes, credentials and power settings to the owner. It clones the
+[folders beside a project](#plugin-folders-beside-a-project) that the project loads from and the Mac lacks.
 
 By default `--add` includes every known project's landed toolchains. Use `--project` and
 `--toolchain` to narrow those installs. This choice does not restrict which projects can use the
@@ -6038,10 +6040,12 @@ qk farm setup NAME --zsh-lines           # only add the zsh settings below; NAME
 
 The command covers every project with a main checkout in `~/Development` (or `QUEUEKEEPER_CHECKOUTS_DIR`), as it
 has landed, freshly fetched. By itself it installs nothing. It shows the [tools every project's gates
-use](#tools), then the [setup plan](#declared-toolchains) of each project that declares toolchains.
+use](#tools), the [folders beside a project](#plugin-folders-beside-a-project) that the Mac lacks, then the
+[setup plan](#declared-toolchains) of each project that declares toolchains.
 
-With `--project` or `--toolchain` it installs what you name, one project after another. A failure in one project
-does not stop the others, but an install that [breaks a tool of another
+With `--project` or `--toolchain` it first clones the missing folders of those projects, and stops if one cannot be
+cloned. A project needs no toolchain to be named. It then installs what you name, one project after another. A
+failure in one project does not stop the others, but an install that [breaks a tool of another
 project](#shared-host-installer-safety) stops the whole setup. Run the same command again to go on: it skips
 every tool that passes its check. Add `--allow-shared-changes` if the plan asks for it.
 
@@ -6054,8 +6058,8 @@ change to a toolchain's declaration starts no trial.
 
 It ends with the work the Mac can take now, lane by lane, from fresh checks, and why it cannot take the rest. You
 add no label: a Mac takes the lanes whose tools pass there. It also names the steps that it does not check, such
-as Xcode and keychains. The plan exits 1 if a step conflicts with another project or a project cannot be read, and
-an install exits 1 if anything named is not in place.
+as Xcode and keychains. The plan exits 1 if a step conflicts with another project, a folder is missing or
+a project cannot be read, and an install exits 1 if anything named is not in place.
 
 #### zsh settings for agents
 
@@ -6092,7 +6096,8 @@ For Apple projects it also compares the Xcode versions at this Mac's developer d
 Each check prints a line and the command fails while anything is missing. Without Homebrew it stops
 with nothing changed. With `--check`, setup only reads. It reports the installed versions of each
 formula you name on this Mac and the selected Mac. Formula version differences only warn. Setup
-also checks for the project's plugin folders and names the `git clone` to run.
+also clones the [folders beside the project](#plugin-folders-beside-a-project) that it loads from, and with
+`--check` names the `git clone` to run.
 
 #### When the connection drops during setup
 
@@ -6106,8 +6111,9 @@ connection. This holds for `qk remote setup` with formulae, with `--toolchain` a
 - If the result cannot be collected, setup fails and says that the outcome is unknown. Run the same command again: it
   checks what is there and installs what is missing.
 
-An install that takes too long is stopped: after 90 minutes for formulae, 4 hours for one runtime, and about 4½ hours
-for a toolchain. That Mac keeps each install's log for 7 days in `~/Development/queuekeeper-farm/setups`.
+An install that takes too long is stopped: after 90 minutes for formulae, 1 hour for the clones of the folders
+beside a project, 4 hours for one runtime, and about 4½ hours for a toolchain. That Mac keeps each install's
+log for 7 days in `~/Development/queuekeeper-farm/setups`.
 
 #### Declared toolchains
 
@@ -7426,8 +7432,12 @@ checkout. `qk run` names the commit as it starts and the receipt records its com
   branch of the origin holds runs on this Mac only. A nested command keeps its enclosing run's
   selection.
 - **Preparing the Macs.** Update Queuekeeper on both Macs before landing the configuration.
-  Clone the same sibling origin into `~/Development/FOLDER` on each Mac. `qk doctor` and
-  `qk remote setup` check for the clone. Publish the pinned commit so either Mac can fetch it.
+  Each Mac needs a clone of the same sibling origin in `~/Development/FOLDER`. `qk doctor` checks for it,
+  and `qk farm setup NAME --project PROJECT` makes those that are missing, from the origin this Mac's clone names.
+  `qk remote setup` does too in a project that declares no toolchain. Setup never changes a folder that exists, and it
+  leaves to you a clone whose origin is a local path or holds a credential. The other Mac's Git must be able to read
+  a private origin without a prompt. Publish the pinned commit so either Mac can fetch it. To pin a release, use the
+  commit its tag points to.
   An unavailable exact revision prevents the lane from starting with exit 70. A folder that
   exists with no `.git`, as moving evidence to a Mac can leave, is no checkout: `qk doctor`,
   `qk remote setup` and the lane's exit 70 name it. `git clone` refuses a folder that is not

@@ -16,7 +16,7 @@ from . import checkout, config, farm, git_state, offload_host, plugins, remote, 
 from . import toolchain_safety, toolchains, worktree_ownership
 from .placement import lane_needs, settings_reading
 
-BY_HAND = ("Xcode and its Metal Toolchain, simulator runtimes, a GitHub token, keychains, plugin folders and power "
+BY_HAND = ("Xcode and its Metal Toolchain, simulator runtimes, a GitHub token, keychains and power "
            "settings (\"Adding a Mac\" in the user guide)")
 
 
@@ -26,7 +26,7 @@ UNTRIED = "it has not passed there yet: `qk farm setup` tries it"
 
 def known():
     """(the landed configuration of each project with a main checkout here, freshly fetched, by name; what is wrong with
-    the others). Each is {"root", "revision", "toolchains", "lanes", "plugins"}, with the project's labels given."""
+    the others). Each is {"root", "revision", "toolchains", "lanes", "plugins", "siblings"}, with the project's labels given."""
     found, problems, roots = {}, [], toolchain_plan.checkouts()
     fetch = lambda root: git_state.git(root, "fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
     with ThreadPoolExecutor(8) as pool: fetches = list(pool.map(fetch, roots))
@@ -48,7 +48,8 @@ def known():
                 problems.append(f"{root.name}: more than one checkout declares {declared['name']}")
                 continue
             found[declared["name"]] = {"root": root, "revision": commit, "toolchains": tools, "lanes": lanes,
-                                       "plugins": config.plugins(declared.get("plugins", []))}
+                                       "plugins": config.plugins(declared.get("plugins", [])),
+                                       "siblings": list(config.with_further_siblings(root, config.siblings_in(declared)))}
         except (ValueError, KeyError, AttributeError, TypeError) as error:
             problems.append(f"{root.name}: its landed queuekeeper.json cannot be read: {error}")
     return found, problems
@@ -66,6 +67,16 @@ def chosen(projects, names, labels):
     absent = [label for label in labels if not any(label in wanted for wanted in found.values())]
     if absent: raise ValueError(f"No landed declaration of {', '.join(absent)} in {', '.join(names) or 'any known project'}")
     return found
+
+
+def siblings_of(projects, names):
+    """The folders beside the projects of names that they load from, each once, as remote.sibling_sources gives them."""
+    found = {}
+    for name in names:
+        wanted = [folder for folder in projects[name].get("siblings", ()) if folder not in found]
+        for source in remote.sibling_sources(projects[name]["root"], wanted) if wanted else ():
+            found[source[0]] = source
+    return list(found.values())
 
 
 def lanes_of(project):
@@ -224,7 +235,8 @@ def onboard(host, name, projects_named, labels, *, plan, approved):
     wanted = chosen(projects, projects_named, labels)
     platform_tools(projects)
     print(f"Checking {host} before adding it as {candidate['name']}", flush=True)
-    status = prepare(host, projects, wanted, [], install=not plan, approved=approved, adding=True)
+    status = prepare(host, projects, wanted, [], install=not plan, approved=approved, adding=True,
+                     siblings=siblings_of(projects, projects_named or (wanted if labels else projects)))
     if plan:
         print("Plan only. Repeat without --plan to install missing formulae and selected toolchains, then test and add the Mac.")
         print(f"Owner steps as needed: {BY_HAND}.")
@@ -256,10 +268,11 @@ def main(name, projects_named=(), labels=(), *, approved=False):
         raise ValueError(f"{toolchain_safety.APPROVE} goes with an install: name what to install with --project or --toolchain")
     projects, problems = known()
     wanted = chosen(projects, projects_named, labels)
-    return prepare(host, projects, wanted, problems, install=install, approved=approved)
+    return prepare(host, projects, wanted, problems, install=install, approved=approved,
+                   siblings=siblings_of(projects, projects_named or (wanted if labels else projects)))
 
 
-def prepare(host, projects, wanted, problems, *, install, approved, adding=False):
+def prepare(host, projects, wanted, problems, *, install, approved, adding=False, siblings=()):
     mac = remote.called(host)
     if adding:
         print(f"{mac}: {'installing' if install else 'plan for'} common tools"
@@ -278,6 +291,14 @@ def prepare(host, projects, wanted, problems, *, install, approved, adding=False
         common = remote.setup(host, [], True)
         if common: print(f"  To install them: `{shlex.join(['qk', 'remote', 'setup', '--host', mac])}`")
         show_zsh_lines(host)
+    unplaced = 0
+    if siblings:
+        # Before any trial: no lane of a project starts on a Mac that lacks a folder the project loads from.
+        print("\nFolders beside the projects that they load from:", flush=True)
+        unplaced = remote.setup_siblings(host, siblings, install)
+        if unplaced and install:
+            print("Setup stopped before any project's tools or trials. Resolve what is MISSING and run the same command again.")
+            return 1
     failed, stopped, waiting = [], None, {}
     if install:
         before = remote.capacity_there(host)
@@ -309,7 +330,7 @@ def prepare(host, projects, wanted, problems, *, install, approved, adding=False
         if report.get("broken"):
             stopped = project
             break  # The Mac's shared tools are damaged: nothing more is changed until they are repaired.
-    if adding and not install: return int(bool(failed or common))
+    if adding and not install: return int(bool(failed or common or unplaced))
     try: reading = remote.capacity_there(host)
     except remote.Unavailable as error: reading = str(error)
     if not adding:
@@ -338,4 +359,4 @@ def prepare(host, projects, wanted, problems, *, install, approved, adding=False
     elif wanted:
         print("Nothing was installed. To install, name projects or toolchains: "
               f"`{shlex.join(['qk', 'farm', 'setup', mac, '--project', next(iter(wanted))])}`")
-    return 1 if failed or problems or install and common else 0
+    return 1 if failed or problems or unplaced or install and common else 0
