@@ -3844,12 +3844,28 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     return exit_status(result)
 
 
+def interrupted_lane(result):
+    """An unsolicited termination of a qk unittest lane. Keep the command status for other tools,
+    explicit cancellations and commands which returned 143 on their own."""
+    if not isinstance(result, dict) or result.get("stage") != "work" or result.get("stopped") is not False:
+        return None
+    receipt, detached = result.get("receipt"), result.get("detached")
+    if detached is not None and (not isinstance(detached, dict) or detached.get("overran") is not False): return None
+    if (result.get("exitStatus") == -signal.SIGTERM
+            and result.get("stopReason") == "the run process exited by SIGTERM (sender unknown)"
+            and isinstance(receipt, dict) and receipt.get("outcome") == "failed-or-interrupted"
+            and queuekeeper_at(receipt.get("command"), "unittest") is not None):
+        return result["stopReason"]
+    return None
+
+
 def exit_status(result):
     """The status a dispatch returns for offload_host.py's result: the work's. A stop that came before the work
     began, once the provision lane had passed, leaves only that lane's 0, which says nothing of the work: such
     a run, like one stopped before any command, is 1."""
     status = result.get("exitStatus")
     if status is None or (status == 0 and result.get("stopped") and result.get("stage") != "work"): return 1
+    if interrupted_lane(result): return lane_results.UNMEASURED
     # A command a signal ended has a negative status; a shell reports it as 128 plus the signal.
     return 128 - status if status < 0 else status
 

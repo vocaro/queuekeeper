@@ -11,7 +11,7 @@ import stat
 import sys
 import time
 
-from . import gate_reuse, lane_report, lane_timing, lane_width
+from . import gate_reuse, lane_report, lane_results, lane_timing, lane_width
 
 VERSION = 1
 # The most of a log a result reads. The largest queue log on the owner's Macs on 2026-11-15 was 5 MB, so
@@ -42,6 +42,14 @@ def artifact(kind, path, host=None):
             "available": path.exists()}
 
 
+def dispatch_receipt(directory):
+    raw, clipped = diagnostic_excerpt(Path(directory) / "source.json")
+    if clipped: return {}
+    try: receipt = json.loads(raw)
+    except ValueError: return {}
+    return receipt if isinstance(receipt, dict) else {}
+
+
 def entry_artifacts(queue, entry):
     """Recorded artifact paths and current gates, without opening any log."""
     artifacts = []
@@ -49,12 +57,9 @@ def entry_artifacts(queue, entry):
     dispatch = entry.get("failedDispatch") or {}
     if dispatch.get("directory"):
         directory = Path(dispatch["directory"])
-        raw, _ = diagnostic_excerpt(directory / "source.json")
-        try: receipt = json.loads(raw)
-        except ValueError: receipt = {}
-        if isinstance(receipt, dict):
-            host = receipt.get("host") or receipt.get("mac")
-            if not isinstance(host, str): host = None
+        receipt = dispatch_receipt(directory)
+        host = receipt.get("host") or receipt.get("mac")
+        if not isinstance(host, str): host = None
         for kind, name in (("run-log", "run.log"), ("dispatch-log", "output.log"),
                            ("receipt", "source.json"), ("results", "results")):
             artifacts.append(artifact(kind, directory / name, host))
@@ -107,6 +112,9 @@ def entry_result(queue, entry):
     # A log longer than LOG_BYTES is read only at its end, and logTruncated says so. The cursor-based
     # logs command reads the complete file.
     diagnostic_logs = [item for item in artifacts if item["kind"] == "run-log"]
+    dispatch = entry.get("failedDispatch") or {}
+    stop = dispatch.get("interruption")
+    interrupted_counts = None
     primary = [item for item in artifacts if item.get("primary")]
     # Earlier failed/bisected rounds are history, not evidence about the final attempt. A
     # custom successful lane may have no measured gate, so its newest completed log is used.
@@ -117,15 +125,31 @@ def entry_result(queue, entry):
         text, clipped = diagnostic_excerpt(item["path"])
         texts.append((text, clipped))
         truncated |= clipped
-        ended = lane_report.run_summary(text, Path(item["path"]).name)
+        # A dispatched run.log contains test output. Even a complete qk run summary inside a test
+        # belongs to that test. The dispatcher's own summary is in the queue log.
+        if item["kind"] == "run-log" and state == "failed":
+            if not stop:
+                result = dispatch_receipt(dispatch["directory"]).get("result")
+                stop = lane_report.interruption(result, text if not clipped else "")
+            if stop:
+                if not clipped: interrupted_counts = lane_report.interrupted_counts(lane_report.counts(text), stop)
+                continue
+        ended = lane_report.run_summary(lane_results.collapsed(text), Path(item["path"]).name)
         if ended is not None: summaries.append(ended)
     # The summary qk run ends with counts every lane of a group, whose log also holds its qk unittest lane's own
     # output, which counts only that lane's tests (vocaro/queuekeeper#193); it is whole at a log's end. Without one,
     # the exact dispatch's complete test output is preferred to the queue's potentially repeated summary.
     # Only a log read whole is counted: the end of a log counts part of a run (vocaro/queuekeeper#163).
-    counts = next((found for ended in summaries if (found := lane_report.summary_counts(ended)) is not None), None) \
+    counts = interrupted_counts or next(
+        (found for ended in summaries if (found := lane_report.summary_counts(ended)) is not None), None) \
         or next((found for text, clipped in texts
                  if not clipped and (found := lane_report.counts(text)) is not None), None)
+    if stop and state == "failed" and not entry.get("noVerdict"):
+        # Older workers returned SIGTERM as a code failure. Reconstruct this dispatch from its own
+        # receipt and complete log, without changing the stored entry or counting a retry as a pass.
+        entry = {**entry, "noVerdict": True,
+                 "why": f"The remote gate gave no verdict: {lane_report.interruption_reason(stop)}. "
+                        "Inspect the interruption before landing again."}
     failures, unnamed = {}, 0
     for ended in summaries:
         for name, place in ended["names"]:
@@ -150,8 +174,11 @@ def entry_result(queue, entry):
                    "message": entry.get("why"), "tests": [
                        {"name": name, "location": place} for name, place in list(failures.items())[:SHOWN]],
                    "moreTests": max(0, len(failures) - SHOWN) + unnamed, "testsTruncated": truncated,
-                   "excerpt": ((entry.get("failedDispatch") or {}).get("excerpt") or [])[:SHOWN],
+                   "excerpt": (dispatch.get("excerpt") or [])[:SHOWN],
                    "conflictWith": partners}
+        if stop:
+            failure["interruption"] = stop
+            failure["excerpt"] = [lane_report.interruption_reason(stop), lane_report.said_tests(counts, 0)]
     return {"schemaVersion": VERSION, "project": str(queue.root),
             "id": entry["id"], "commit": entry.get("tip"),
             "state": state, "terminal": not pending, "landedAs": entry.get("landedAs"),

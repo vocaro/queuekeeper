@@ -215,6 +215,31 @@ class RemoteRecoveryTests(RemoteCase):
             self.assertEqual(receipt["result"]["stopReason"], reason)
             self.assertIn(f"exit {-signal.SIGTERM} ({reason}); results in", output)
 
+    def test_sigterm_to_the_supervisor_of_a_remote_unittest_lane_is_unmeasured(self):
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"]["resident"]["command"] = ["qk", "unittest", "-s", "pkg", "--jobs", "1"]
+        settings.write_text(json.dumps(project))
+        (self.project / "pkg/test_a.py").write_text(
+            "import unittest\nclass Finished(unittest.TestCase):\n    def test_one(self): pass\n")
+        # resident() reads the PID of the lane command, here the parent of this test's shard.
+        (self.project / "pkg/test_b.py").write_text(
+            "import os, pathlib, time, unittest\nclass Waiting(unittest.TestCase):\n"
+            "    def test_two(self):\n"
+            "        pathlib.Path('.build/resident.pid').write_text(str(os.getppid()))\n"
+            "        time.sleep(120)\n")
+        self.commit = commit_all(self.project)
+        with self.resident(kill=False) as (lane, dispatcher):
+            supervisor = subprocess.check_output(["ps", "-o", "ppid=", "-p", str(lane)], text=True)
+            os.kill(int(supervisor), signal.SIGTERM)
+            output = dispatcher.communicate(timeout=stretched(60))[0].decode()
+            self.assertEqual(dispatcher.returncode, lane_results.UNMEASURED, output)
+            directory = self.project / ".build/queuekeeper/remote/resident"
+            result = json.loads((directory / "source.json").read_text())["result"]
+            self.assertFalse(result["stopped"])
+            self.assertEqual(result["exitStatus"], -signal.SIGTERM)
+            self.assertIn("Not reached or not finished, 1 of 2 tests", (directory / "run.log").read_text())
+
     def test_dispatch_reports_an_orphan_run_but_omits_the_shared_adb_server(self):
         # The fake host's census, which setUp gave it, is what these listings rewrite.
         ps, lsof = self.tools / "ps.txt", self.tools / "lsof.txt"

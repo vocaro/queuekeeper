@@ -517,14 +517,18 @@ def load_line(receipt, verdict):
     return f"  load: {said}" if said else None
 
 
+def source_receipt(directory):
+    try: receipt = json.loads((Path(directory) / "source.json").read_text())
+    except (OSError, ValueError): return {}
+    return receipt if isinstance(receipt, dict) else {}
+
+
 def lane_receipt(directory, *, dispatched=False):
     """The lane's own receipt, or {} when it cannot be read.
 
     With dispatched, require the execution Mac's receipt under result, even when the sender recorded what it sent.
     """
-    try: receipt = json.loads((Path(directory) / "source.json").read_text())
-    except (OSError, ValueError): return {}
-    if not isinstance(receipt, dict): return {}
+    receipt = source_receipt(directory)
     there = receipt.get("result")
     if isinstance(there, dict) and isinstance(there.get("receipt"), dict): return there["receipt"]
     return {} if dispatched else receipt
@@ -545,6 +549,34 @@ def toolkit_line(receipt):
     changes = receipt["toolkit"].get("workingChangesSHA256")
     modified = isinstance(changes, str) and re.fullmatch(r"[0-9a-f]{64}", changes) and changes != remote.CLEAN
     return f"  Queuekeeper: {revision}" + (f" (working changes SHA-256 {changes})" if modified else "")
+
+
+def interruption(result, text):
+    """A terminated remote lane and the tests qk unittest says it did not finish. Its summary counts
+    processes, while the following line counts tests. Ignore both lines when quoted by a test."""
+    reason = remote.interrupted_lane(result)
+    if not reason: return None
+    outside = lane_results.unquoted(lane_results.set_apart(text)[0])
+    summaries = list(re.finditer(r"^queuekeeper unittest: \d+ tests .*?$", outside, re.M))
+    unfinished = None
+    if summaries and "UNMEASURED: " in summaries[-1][0]:
+        rest = outside[summaries[-1].end():]
+        match = re.search(r"^Not reached or not finished, (\d+) of (\d+) tests in \d+ modules \(stopped by SIGTERM\)",
+                          rest, re.M)
+        if match and int(match[1]) <= int(match[2]): unfinished = int(match[1])
+    return {"stopReason": reason, "unfinished": unfinished}
+
+
+def interruption_reason(stop):
+    unfinished = stop["unfinished"]
+    if unfinished is None: return stop["stopReason"]
+    return f"{stop['stopReason']}, {unfinished} test{'' if unfinished == 1 else 's'} did not finish"
+
+
+def interrupted_counts(found, stop):
+    """Unfinished tests are additional to the skips of the processes that finished."""
+    if not found or not stop or not stop["unfinished"]: return found
+    return {**found, "unmeasured": found["unmeasured"] + stop["unfinished"]}
 
 
 def stopped_there(directory):
@@ -690,6 +722,10 @@ class Report:
         texts = {name: path.read_text(errors="replace") if path.is_file() else "" for name, path in logs.items()}
         kept = records(directory / "results")
         joined = "\n".join(texts.values())
+        stop = None
+        if self.here is None and verdict == "unmeasured":
+            stop = interruption(source_receipt(directory).get("result"), joined)
+        if stop: why = interruption_reason(stop)
         # Each log with its lane-result records, a group's lane's from its own folder of results/.
         own = {name: directory / "results" if self.group is None else directory / "results" / name for name in texts}
         measures = {name: lane_record.measure(text, own[name]) for name, text in texts.items()}
@@ -730,7 +766,7 @@ class Report:
                 found = {**found, "failed": None, "passed": None}
             absent = [name for name, part in parts.items() if part is None] if present and self.group else ()
             unmeasured = sum(found.totals["unmeasured"] + unmeasured_count(found.residual) for found in measures.values())
-            lines.append(f"  tests: {said_tests(found, unmeasured, absent)}")
+            lines.append(f"  tests: {said_tests(interrupted_counts(found, stop), unmeasured, absent)}")
             # What each part with a selection of its own ran, which the total cannot show (vocaro/queuekeeper#663).
             for name, measured in measures.items():
                 if measured.apart:
