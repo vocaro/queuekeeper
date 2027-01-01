@@ -3673,7 +3673,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if record is not None:
         with dispatch_coordination():
             asked = withdrawal_intent(journal).is_file()
-            pending_withdrawal = (withdraw_offer or control_only) and result is None and asked
+            # A direct dispatch can lose its result and the withdrawal reply just as an offer can.
+            pending_withdrawal = result is None and asked
             # Taken back for a pause and withdrawn by its session at once: the session may have been told that nothing
             # will run, so the work goes to no other Mac.
             if asked: rested = None
@@ -3751,7 +3752,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         raise Paused(rested)
     # A run withdrawn before its first command there says what it was doing, whichever kind it is.
     doing = result.get("withdrawnWhile")
-    if (withdraw_offer or control_only or doing) and result.get("withdrawn") == journal \
+    if (withdraw_offer or control_only or doing or pending_withdrawal) and result.get("withdrawn") == journal \
             and result.get("exitStatus") == BUSY:
         own = file_results(base, name, dispatch, staging, receipt, latest=False, preserve=preserve)
         print(f"remote: {name} withdrawn on {host}{f' {doing}' if doing else ''}; "

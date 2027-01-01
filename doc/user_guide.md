@@ -4030,9 +4030,11 @@ A confirmed busy decline without an accepted withdrawal still permits fallback. 
 toolkits may refuse this protocol. A device-leased dispatch also supports withdrawal while waiting
 in admission. Acceptance ends it with exit 75, records the outcome in the device reservation,
 and prevents a notification-triggered rerun. The session keeps its reservation until it releases it.
-A lost reply leaves the withdrawal outcome unknown. Repeat the withdrawal by dispatch ID in
-its original session to recover the receiving admission’s durable receipt, even after the dispatcher
-and its journal have ended, when the receiving toolkit supports durable withdrawal receipts. Receipts
+A lost reply leaves the withdrawal command's outcome unknown. If the dispatcher also loses the
+run's result, it checks for a withdrawal receipt for that exact dispatch. A matching receipt
+ends the dispatch with exit 75. Without one the run is unmeasured (exit 3).
+Repeat the withdrawal by dispatch ID in its original session to recover the receiving admission’s
+durable receipt, even after the dispatcher and its journal have ended. Receipts
 are kept for at least seven days. If the run has ended there and no receipt is found, no withdrawal
 was accepted, or the Queuekeeper it ran with keeps no receipts: follow the dispatcher to its result,
 since repeating the command cannot help. A run that ends while its withdrawal is being asked is
