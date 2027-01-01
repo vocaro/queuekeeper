@@ -222,6 +222,16 @@ a.tag:hover { color: var(--text); }
 .farm-macs:has(.vm-inventory) { align-items: start; }
 /* Three Macs or more share a row where the window has room, as the page's usual width holds only two. */
 main:has(.farm-macs > :nth-child(3)) { max-width: 1400px; }
+/* Where only two columns fit, each Mac keeps the side its place in the list gives it and sits right under the one above
+   it there, as a grid's row would hold it below the taller of two panels. The widths are where .columns has two. */
+main:has(.farm-macs) { container: farm / inline-size; }
+@container farm (612px <= width < 924px) {
+  .farm-macs:has(> :nth-child(3)) { display: flow-root; }
+  .farm-macs:has(> :nth-child(3)) > .card { width: calc(50% - 6px); }
+  .farm-macs:has(> :nth-child(3)) > .card:nth-child(odd) { float: left; clear: left; }
+  .farm-macs:has(> :nth-child(3)) > .card:nth-child(even) { float: right; clear: right; }
+  .farm-macs > .card:nth-child(n + 3) { margin-top: 12px; }
+}
 .vm-profiles, .vm-guests { list-style: none; padding: 0; margin: 8px 0 0; }
 .vm-profile { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 7px; min-width: 0; }
 .vm-profile p { margin: 4px 0; }
