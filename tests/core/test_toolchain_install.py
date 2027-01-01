@@ -231,15 +231,18 @@ class Installation(unittest.TestCase):
             approved = json.loads(run.call_args.kwargs['data'])['request']['approved']
             for error, said_so in ((remote.Unavailable('cut off'), 'Nothing was installed: cut off'),
                                    (remote.Lost('no answer'), 'Installation outcome unknown: no answer')):
+                run.reset_mock()
                 run.side_effect = error
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(toolchain_install.install(self.directory, 'mac', ['book'], 'abc', json_output=True), 1)
+                run.assert_called_once()
                 self.assertEqual(json.loads(output.getvalue())['error'], said_so)
         self.assertTrue(approved)
         self.assertIn('qk farm pause studio', said.getvalue())
         self.assertIn("Homebrew's node: missing libraries, version 26.13.1 before, 26.13.1 now", said.getvalue())
         self.assertIn('--rev abc --allow-shared-changes', said.getvalue())
         self.assertNotIn('private-script-contents', ' '.join(sent.args[1]))
+        self.assertNotIn('admission', json.loads(sent.kwargs['data']))
         request = json.loads(sent.kwargs['data'])['request']
         self.assertFalse(request['approved'])
         self.assertEqual(request['scripts'], payload)

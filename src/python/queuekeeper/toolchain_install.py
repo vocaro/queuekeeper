@@ -20,6 +20,8 @@ LIMIT = 5400
 # For everything that one setup fetches before it takes the Mac. No other work waits for it.
 FETCH_LIMIT = 5400
 TRANSFER_LIMIT = 16 * 1024 * 1024
+# The receiver can ask for this only before fetching. Never replay an install after a lost reply.
+NEEDS_ADMISSION = {'needsAdmissionToolkit': True}
 
 
 def script_bytes(root, plan):
@@ -433,34 +435,45 @@ def install(root, there, names, revision, *, json_output=False, approved=False, 
                            'toolchain_install': source},
                'request': {'plan': toolchain_plan.for_target(plan), 'scripts': script_bytes(root, plan),
                            'approved': approved}, **({} if there else {'toolkit': str(TOOLKIT_ROOT)})}
-    if bootstrap:
-        # A new Mac can have Homebrew and Python but no checkout to take admission with. Carry just
+
+    def payload(with_admission):
+        # A farm Mac can have Homebrew and Python but no checkout to take admission with. Carry just
         # the launcher's own committed core, never a project's plugin, in the bounded setup request.
-        from . import git_state
-        archive = subprocess.run(['git', '-C', str(TOOLKIT_ROOT), 'archive', '--format=tar.gz', 'HEAD',
-                                  'bin/qk', 'src/python'], env=git_state.environment(), check=True,
-                                 stdout=subprocess.PIPE, timeout=120)
-        request['admission'] = base64.b64encode(archive.stdout).decode()
-    data = json.dumps(request)
-    if len(data.encode()) > TRANSFER_LIMIT:
-        raise ValueError('Toolchain installation request is too large')
+        if with_admission:
+            from . import git_state
+            archive = subprocess.run(['git', '-C', str(TOOLKIT_ROOT), 'archive', '--format=tar.gz', 'HEAD',
+                                      'bin/qk', 'src/python'], env=git_state.environment(), check=True,
+                                     stdout=subprocess.PIPE, timeout=120)
+            request['admission'] = base64.b64encode(archive.stdout).decode()
+        data = json.dumps(request).encode()
+        if len(data) > TRANSFER_LIMIT:
+            raise ValueError('Toolchain installation request is too large')
+        return data
+
+    data = payload(bootstrap)
     receiver_source = source[:source.rindex("\nif __name__ == '__main__':")] + '\nreceiver()\n'
     retry = shlex.join(['qk', 'remote', 'setup', *[word for name in names for word in ('--toolchain', name)],
                         *(['--upgrade'] if upgrade else ['--host', host]), '--rev', plan['revision'],
                         *([toolchain_safety.APPROVE] if approved else [])])
-    try:
+
+    def send(data):
         if there:
             # Apart from the connection, so that this Mac's sleep cannot cut an installer off (vocaro/queuekeeper#739).
-            status, output = detached.run(there, shlex.split(remote.host_command(receiver_source, '')), data=data.encode(),
+            status, output = detached.run(there, shlex.split(remote.host_command(receiver_source, '')), data=data,
                                           limit=FETCH_LIMIT + 2 * LIMIT + 120, lock=remote.SETUP_LOCK, separate=True,
                                           show=lambda line: print(line, file=sys.stderr, flush=True))
         else:
             # No limit of its own: each part has one, and giving up on it would leave an install in admission's queue.
-            completed = subprocess.run([sys.executable, '-c', receiver_source], input=data.encode(), stdout=subprocess.PIPE)
+            completed = subprocess.run([sys.executable, '-c', receiver_source], input=data, stdout=subprocess.PIPE)
             status, output = completed.returncode, completed.stdout
         if status:
             raise ValueError(f'Receiver exited {status}')
-        result = json.loads(remote.last_line(output.decode()))
+        return json.loads(remote.last_line(output.decode()))
+
+    try:
+        result = send(data)
+        if there and not bootstrap and result == NEEDS_ADMISSION:
+            result = send(payload(True))
         if not isinstance(result, dict) or not isinstance(result.get('passed'), bool):
             raise ValueError('Receiver returned an incomplete installation result')
         if result['passed'] and (not toolchains.complete(plan['toolchains'], result.get('toolchains'))
@@ -524,7 +537,10 @@ def receiver():
                         Path(os.environ.get('QUEUEKEEPER_CHECKOUTS_DIR', str(Path.home() / 'Development'))) / 'queuekeeper')
         if not checkout.is_absolute():
             raise ValueError('Queuekeeper checkouts directory must be absolute')
-        if 'admission' in request and not (checkout / 'bin/qk').is_file():
+        if not (checkout / 'bin/qk').is_file():
+            if 'admission' not in request:
+                print(json.dumps(NEEDS_ADMISSION))
+                return
             import io
             checkout = stage / 'admission'
             with tarfile.open(fileobj=io.BytesIO(base64.b64decode(request['admission'])), mode='r:gz') as archive:
