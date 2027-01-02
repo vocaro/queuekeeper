@@ -19,7 +19,7 @@ import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import lane_results, merge_queue, offload_host, processes, remote, resources
+from queuekeeper import farm, lane_results, merge_queue, offload_host, processes, remote, resources
 from queuekeeper_mobile import devices
 from queuekeeper import waiting
 import host_isolation
@@ -328,6 +328,74 @@ class RemoteRecoveryTests(RemoteCase):
         with self.dropping(marker, FAKE_CONNECTIONS=str(connections)):
             status, output, error = self.qk("remote", "run", lane)
         return status, output, error, len(connections.read_text().splitlines()) if connections.exists() else 0
+
+    def disconnected_gate(self, misses, *, queue_gate=True, pause=True, resume=False):
+        """Drop a running gate. Each entry in misses fails one reconnect and gives the TCP probe's
+        failure (None for a port that answers). The next connection can collect the real journal."""
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"]["gate"]["command"] = project["lanes"]["outlast"]["command"]
+        settings.write_text(json.dumps(project))
+        commit_all(self.project)
+        marker = self.checkout(0) / ".build/outlast.pid"
+        connections = Path(self.temp.name) / "connections"
+        rewind, reach = remote.Frames.rewind, remote.reach
+        attempts = 0
+
+        def reconnect(frames):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1 and pause: farm.pause("fake", "going away")
+            if attempts <= len(misses):
+                os.environ["FAKE_SSH_SAYS"] = "ssh: connect to host fake port 22: Host is down"
+            else:
+                os.environ.pop("FAKE_SSH_SAYS", None)
+            rewind(frames)
+
+        def probe(*args):
+            if 0 < attempts <= len(misses):
+                if resume and attempts == len(misses): farm.resume("fake")
+                return 0.1, misses[attempts - 1]
+            return reach(*args)
+
+        with self.dropping(marker, FAKE_CONNECTIONS=str(connections)), \
+                patch.object(remote.Frames, "rewind", reconnect), patch.object(remote, "reach", probe), \
+                patch.object(remote, "local_network_lost", return_value=None), patch.object(remote, "REATTACH_PAUSE", 0.1):
+            if queue_gate: os.environ[remote.QUEUE_GATE] = "1"
+            status, output, error = self.run_here("--offload-only", "gate")
+        self.assertTrue(connections.exists(), output + error)
+        return status, output + error, len(connections.read_text().splitlines())
+
+    def test_a_queue_gate_gives_up_early_when_a_paused_mac_stays_out_of_reach(self):
+        status, log, attempts = self.disconnected_gate(["Host is down", "No route to host", "no answer in 1 s"])
+        self.assertEqual(status, lane_results.UNMEASURED, log)
+        self.assertEqual(attempts, 3)
+        self.assertIn("fake is paused and its ssh port did not answer 3 consecutive reconnects", log)
+        self.assertIn("Its status on fake is unknown", log)
+        self.assertIn("Look for its journal", log)
+        self.assertFalse((self.project / ".build/queuekeeper/remote/gate/source.json").exists())
+        self.assertTrue(self.journals())
+
+    def test_an_answer_between_misses_keeps_a_paused_macs_gate_collectible(self):
+        status, log, attempts = self.disconnected_gate(["Host is down"] * 2 + [None] + ["Host is down"] * 2)
+        self.assertEqual(status, 0, log)
+        self.assertEqual(attempts, 6)
+
+    def test_a_queue_gate_keeps_trying_a_mac_in_service(self):
+        status, log, attempts = self.disconnected_gate(["Host is down"] * 3, pause=False)
+        self.assertEqual(status, 0, log)
+        self.assertEqual(attempts, 4)
+
+    def test_resuming_during_the_last_probe_keeps_the_gate_collectible(self):
+        status, log, attempts = self.disconnected_gate(["Host is down"] * 3, resume=True)
+        self.assertEqual(status, 0, log)
+        self.assertEqual(attempts, 4)
+        self.assertNotIn("fake", farm.resting())
+
+    def test_a_manual_gate_keeps_trying_a_paused_mac(self):
+        status, log, attempts = self.disconnected_gate(["Host is down"] * 3, queue_gate=False)
+        self.assertEqual(status, 0, log)
+        self.assertEqual(attempts, 4)
 
     def test_a_lane_that_passes_after_its_connection_is_lost_is_collected_as_passed(self):
         status, output, error, connections = self.outlasting("outlast")

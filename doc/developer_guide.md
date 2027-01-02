@@ -3648,6 +3648,14 @@ work another Mac sent run none. A second run of a lane from the same checkout ke
 - **Sleep or a dropped connection**: a started run goes on. `qk remote` reconnects and collects
   the log, result and returned files from the journal the other Mac keeps under `dispatches/`; a
   stop asked for meanwhile reaches it on the next connection. The receipt's `connection` says so.
+- **A queue gate on a paused Mac** can return `Lost` early. The dispatcher counts consecutive
+  reconnects that bring no frames and report a host down, no route to the host or a connection
+  timeout. Each must also pass `remote.paused_gate_unreachable`'s independent check of every address.
+  A proxy, an unresolved name or a local network permission failure leaves the normal wait in place.
+  At `PAUSED_GATE_MISSES` the dispatcher checks the pause and any stop request again. The queue can
+  then retry under its usual limit. The receiver keeps its journal and unattended bound. The farm's
+  `remote.offline` judgment requires that no dispatcher here still follow the Mac's work, so the
+  dispatcher cannot use that judgment to decide when to stop following it.
 - **Exceptions**: a run carrying a device reservation, whose record is this Mac's, and one whose
   dispatcher had not yet heard it start. For these the dispatcher writes a heartbeat every 20 s and
   the other Mac stops the run after `HEARTBEAT_SILENCE` (180 s), longer than ssh's two-minute
