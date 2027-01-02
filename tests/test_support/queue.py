@@ -51,32 +51,37 @@ print("\\n".join(found) or "nothing found")
 sys.exit(1 if found else 0)
 """
 # Fails when any tracked file is named bad*, passes otherwise; touches a counter so a test can count gates.
-LANE = """import os, pathlib, shutil, sys, time
+LANE = """import os, sys, time
+
+def read(path):
+    with open(path) as source: return source.read()
+
 if len(sys.argv) > 1:
-    counter_path, status = map(pathlib.Path, sys.argv[1:3])
+    counter_path, status = sys.argv[1:3]
 else:
-    base = pathlib.Path(os.environ["QUEUEKEEPER_FIXTURE_BASE"])
-    counter_path, status = base / "gates", base / "status"
+    base = os.environ["QUEUEKEEPER_FIXTURE_BASE"]
+    counter_path, status = os.path.join(base, "gates"), os.path.join(base, "status")
 # Appended, so that two gates at once, a bisect's halves (mq.Beside), count as two.
-with counter_path.open("a") as counter:
+with open(counter_path, "a") as counter:
     counter.write("x")
     counter.flush()
     run = counter.tell()  # which gate this is, however many start after it
 # The screen readings queuekeeper would log for the run, which a test writes beside the status (#293).
-screen = pathlib.Path(f"{status}.screen")
-if screen.exists(): print(screen.read_text(), flush=True)
+screen = f"{status}.screen"
+if os.path.exists(screen): print(read(screen), flush=True)
 # A screen that locks during the run: the reading queuekeeper takes once the lane ends (#293).
 if os.environ.get("FIXTURE_LOCK_DURING_RUN"):
+    import shutil
     shutil.copy(os.environ["FIXTURE_LOCK_DURING_RUN"], os.environ["QUEUEKEEPER_SCREEN_IOREG"])
-if status.exists(): sys.exit(int(status.read_text()))
+if os.path.exists(status): sys.exit(int(read(status)))
 # A tree with a file named hold gates until the test releases this run, or has gone (Stacked).
-released = pathlib.Path(f"{counter_path}.release.{run}")
-while pathlib.Path("hold").exists() and not released.exists() and counter_path.exists(): time.sleep(0.02)
+released = f"{counter_path}.release.{run}"
+while os.path.exists("hold") and not os.path.exists(released) and os.path.exists(counter_path): time.sleep(0.02)
 # A tree with a file named slow gates for that many seconds, so that an entry can arrive meanwhile (mq.Stack).
-if pathlib.Path("slow").exists(): time.sleep(float(pathlib.Path("slow").read_text()))
-bad = sorted(path.name for path in pathlib.Path(".").glob("bad*"))
+if os.path.exists("slow"): time.sleep(float(read("slow")))
+bad = sorted(name for name in os.listdir(".") if name.startswith("bad"))
 print("bad:", bad)
-both = pathlib.Path("left").exists() and pathlib.Path("right").exists()
+both = os.path.exists("left") and os.path.exists("right")
 sys.exit(1 if bad or both else 0)
 """
 

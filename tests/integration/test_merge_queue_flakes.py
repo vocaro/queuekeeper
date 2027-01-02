@@ -2201,22 +2201,24 @@ class DeclaredFlakyReruns(Fixture):
 # A lane of LanesAfterAFlake, NAME, whose one test `rerun` runs alone. RAN gets NAME for each whole run. The test fails
 # always when the tree has breaks-NAME, and only in a whole run, as a flake does, when BASE has flake-NAME, which one
 # run uses up and which also names a tracked file for that run to change.
-STEP = """import os, pathlib, sys
+STEP = """import os, sys
 
-BASE, name, alone = pathlib.Path({base!r}), sys.argv[1], len(sys.argv) > 2
-broken = pathlib.Path(f"breaks-{{name}}").exists()
+BASE, name, alone = {base!r}, sys.argv[1], len(sys.argv) > 2
+broken = os.path.exists(f"breaks-{{name}}")
 if not alone:
-    with (BASE / "ran").open("a") as ran: ran.write(name + "\\n")
-    once = BASE / f"flake-{{name}}"
-    if once.exists():
-        changes = once.read_text()
-        if changes: pathlib.Path(changes).write_text("left by the flake")
-        once.unlink()
+    with open(os.path.join(BASE, "ran"), "a") as ran: ran.write(name + "\\n")
+    once = os.path.join(BASE, f"flake-{{name}}")
+    if os.path.exists(once):
+        with open(once) as marker: changes = marker.read()
+        if changes:
+            with open(changes, "w") as tracked: tracked.write("left by the flake")
+        os.unlink(once)
         broken = True
-    folder = pathlib.Path(os.environ["QUEUEKEEPER_RESULTS_DIR"])
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "junit.xml").write_text(f"<testsuite><testcase classname='step' name='{{name}}'>"
-                                      + ("<failure/>" if broken else "") + "</testcase></testsuite>")
+    folder = os.environ["QUEUEKEEPER_RESULTS_DIR"]
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "junit.xml"), "w") as report:
+        report.write(f"<testsuite><testcase classname='step' name='{{name}}'>"
+                     + ("<failure/>" if broken else "") + "</testcase></testsuite>")
 sys.exit(1 if broken else 0)
 """
 
