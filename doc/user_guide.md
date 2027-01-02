@@ -1438,6 +1438,12 @@ take exclusive admission for the measurement. See [Choosing the request](#choosi
   or a pass on another Mac leaves the cause of the earlier run open. For a lost dispatch, check
   its [retained journal](#following-a-direct-run-on-another-mac) for a verdict or a recorded stop before
   attributing the loss to a Mac.
+- **If a paused Mac loses its connection during a gate**, the queue tries to reconnect immediately
+  and waits 15 seconds between attempts. After three consecutive failures to reach the Mac, each
+  confirmed by a separate SSH port check on every address, the queue stops waiting for that result.
+  The attempt counts toward `queue.noVerdictRuns` and the queue can retry on an eligible Mac. The
+  original run may still be running. Any answer, even a refused connection, resets the count. A pause
+  alone leaves the gate running. Manual runs keep their usual recovery window.
 - **An interrupted remote `qk unittest` lane** returns exit 3 when its supervisor died by
   SIGTERM from an unknown sender and the receiver recorded an interrupted lane. It counts toward
   `queue.noVerdictRuns` and retries with normal placement. A requested stop, an expired
@@ -4534,6 +4540,10 @@ on calling it paused. A Mac is offline when it is paused, nothing answers on its
 Mac sent there is still being followed. In every other case a Mac that cannot be read is `unknown` and the
 exit status is 1: one that is not paused, one that answers but fails, and one that went away with work this
 Mac sent.
+
+If a paused Mac goes away during a [queue gate](#no-verdict-is-not-a-failure), the queue can stop following the run
+after three failed reconnects with silent SSH port checks. An `offline` reading afterward does not confirm
+that the original run ended.
 
 Queuekeeper cannot see why a paused Mac is away, so a paused Mac that crashes or loses its network also
 reads as offline. It takes no work meanwhile, and a run that was lost with it says so itself, but look at

@@ -1091,6 +1091,35 @@ class OfflineTests(FarmCase):
             self.assertIn("still answers", self.judge("127.0.0.1", port)[1])
         self.assertIn("still answers", self.judge("127.0.0.1", port)[1])  # closed now, so refused
 
+    def test_counting_a_missed_gate_reconnect_needs_silence_from_ssh_and_every_address(self):
+        host = "studio.local"
+        self.add(host)
+        farm.pause("Studio", "going away")
+        down = "ssh: connect to host studio.local port 22: Host is down"
+        silent = {"addresses": [{"outcome": "No route to host"}, {"outcome": "no answer in 1 s"}]}
+        with patch.object(remote, "connection", return_value=silent) as probe, \
+                patch.object(remote, "local_network_lost", return_value=None) as denied:
+            for failure in ("ssh: connect to host studio.local port 22: Connection refused",
+                            "Host key verification failed.", "Connection timed out during banner exchange",
+                            "client_loop: send disconnect: Broken pipe"):
+                self.assertFalse(remote.paused_gate_unreachable(host, failure), failure)
+            probe.assert_not_called()
+            for failure in (down, "ssh: connect to host studio.local port 22: Operation timed out",
+                            "ssh: connect to host studio.local port 22: No route to host"):
+                self.assertTrue(remote.paused_gate_unreachable(host, failure), failure)
+            denied.return_value = "macOS denies it"
+            with patch.object(remote, "off_local_network", return_value=False):
+                self.assertFalse(remote.paused_gate_unreachable(host, down))
+            denied.return_value = None
+            for answer in ("connected", "Connection refused", "Operation not permitted", "Network is down"):
+                probe.return_value = {"addresses": [*silent["addresses"], {"outcome": answer}]}
+                self.assertFalse(remote.paused_gate_unreachable(host, down), answer)
+            for unknown in ({"unchecked": "proxy"}, {"unresolved": "unknown host"}, {"addresses": []}):
+                probe.return_value = unknown
+                self.assertFalse(remote.paused_gate_unreachable(host, down), unknown)
+            probe.side_effect = OSError("cannot open a socket")
+            self.assertFalse(remote.paused_gate_unreachable(host, down))
+
 
 if __name__ == "__main__":
     unittest.main()

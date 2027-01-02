@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- If a paused Mac loses its connection during a queue gate, three consecutive failed reconnects with silent SSH port checks let the queue retry under `queue.noVerdictRuns`. The first attempt stays unmeasured (vocaro/queuekeeper#796).
 - If a direct `qk remote admit` or `qk remote run` loses its result during withdrawal, it checks the receiver's receipt for that dispatch. A confirmed withdrawal exits 75 even when the reply to `qk admissions withdraw` was lost (vocaro/queuekeeper#411).
 - The queue retries a remote `qk unittest` lane interrupted by an unknown sender's SIGTERM within `queue.noVerdictRuns`. `qk queue result ID --json` preserves the stop reason, unfinished count and completed failures when the entry comes back (vocaro/queuekeeper#772).
 - `qk admissions now` reads the local Mac alongside the receivers. A stalled local reading returns `unknown` after 10 seconds with exit 1 and leaves the other readings available (vocaro/queuekeeper#776).

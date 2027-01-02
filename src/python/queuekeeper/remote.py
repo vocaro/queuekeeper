@@ -152,6 +152,8 @@ UNATTENDED_WAIT = 5400 + UNATTENDED_GRACE
 # Seconds between tries at a connection to collect a run from, and how long past that run's own bound a
 # dispatcher keeps trying, in this Mac's waking time (time.monotonic stops for sleep on macOS).
 REATTACH_PAUSE, REATTACH_GRACE = 15, 300
+# Consecutive failed reconnects, each confirmed by a separate probe, before the queue can retry a paused Mac's gate.
+PAUSED_GATE_MISSES = 3
 # Seconds of this Mac's waking time in which it asks whether a run that lost its connection has let go of its devices.
 DEVICES_WAIT = 3600
 # Seconds between the dispatcher's heartbeats on the run's standard input, and the seconds with none after which another
@@ -3580,9 +3582,11 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
 
         def carry(channel, begun=None):
             """Take what channel brings, until its end, saying a stop to another Mac when one comes. begun is called
-            before any of it is read. The connection ends and its pipes close however this returns."""
+            before any of it is read. Return ssh's last diagnostic only if it failed without bringing any frames
+            on this connection. The connection ends and its pipes close however this returns."""
             nonlocal watcher
             lines, told = queue.Queue(), False
+            answered, last = False, None
             def relay():
                 try:
                     with channel.stdout:
@@ -3608,6 +3612,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                         continue
                     if line is None: break
                     kind = frames.take(line)
+                    if not answered:
+                        answered = kind in frames.KINDS
+                        if not answered: last = line
                     if kind == b"J ":
                         # Before `attached`, which lets the run outlive this process.
                         if watcher is None and record is not None: watcher = watch_dispatcher(record, detached)
@@ -3619,7 +3626,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                             print(f"remote: until {host} admits it, `qk admissions withdraw {journal}` withdraws it",
                                   file=sys.stderr, flush=True)
                     elif kind == b"R ": tell(channel, b"received")
-                channel.wait()
+                if channel.wait() == 255 and not answered and last:
+                    return last.decode(errors="replace").strip()
             finally:
                 disconnect(channel, reader)
 
@@ -3630,7 +3638,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             print(f"remote: the connection to {host} ended. Reconnecting to collect the run's result",
                   file=sys.stderr, flush=True)
             if progress is not None: progress.disconnected()
-            limit, tries = time.monotonic() + detached + REATTACH_GRACE, 0
+            limit, tries, misses = time.monotonic() + detached + REATTACH_GRACE, 0, 0
             while frames.result is None and not frames.gone:
                 if stop_wanted(): limit = min(limit, stopping + STOP_WAIT)
                 if time.monotonic() >= limit: break
@@ -3641,10 +3649,19 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                         time.sleep(0.2)
                 tries += 1
                 frames.rewind()
-                carry(subprocess.Popen(
+                failure = carry(subprocess.Popen(
                     [*SSH, *moved(host), host, login(host_command(source, json.dumps(
                         {"reattach": {"root": ROOT, "id": journal}})))],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment()))
+                if queue_gate and failure and not stop_wanted() and paused_gate_unreachable(host, failure):
+                    misses += 1
+                    if misses >= PAUSED_GATE_MISSES and not stop_wanted() and host in farm.resting():
+                        print(f"remote: {host} is paused and its ssh port did not answer {misses} consecutive "
+                              "reconnects or their probes. Returning the gate to the queue without a verdict",
+                              file=sys.stderr, flush=True)
+                        break
+                else:
+                    misses = 0
             return tries
 
         channel = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -6127,6 +6144,22 @@ def unanswered(host, budget):
                 "link slow", f"read it again later, or see its load with `ssh {host} uptime`")
     if "unchecked" not in found: problem += ", and nothing took a connection on its ssh port either"
     return problem, "read it again once it is awake and on the network"
+
+
+def paused_gate_unreachable(host, failure):
+    """Count a missed reconnect only if both ssh and a fresh probe found the paused Mac silent. Unlike
+    offline(), this runs while the gate is still followed. Require a known address and a specific network
+    failure on every address, since a probe we cannot make is no reason to give up on the journal."""
+    silent = {os.strerror(code) for code in (errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ETIMEDOUT)}
+    match = re.fullmatch(r"ssh: connect to host \S+ port \d+: (.+)", failure)
+    if not match or match[1] not in silent or host not in farm.resting(): return False
+    try:
+        addresses = connection(host, ADMISSIONS_PROBE).get("addresses")
+        if not addresses or local_network_lost() and not off_local_network(host): return False
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    silent.add(f"no answer in {ADMISSIONS_PROBE} s")
+    return all(entry["outcome"] in silent for entry in addresses)
 
 
 def offline(mac, error):
