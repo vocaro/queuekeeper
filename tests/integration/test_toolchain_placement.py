@@ -31,12 +31,11 @@ class ToolchainPlacement(RemoteCase):
         self.tools.mkdir()
         declared = {"tools": {"tools": {"tool": {"verify": {
             "command": ["sh", "-c", HAS_TOOL, "sh", str(self.home), str(self.tools)]}}}}}
-        command = [sys.executable, "-c", (
-            "import os, sys\nfrom pathlib import Path\n"
-            f"with open({str(self.ran)!r}, 'a') as ran:\n"
-            f"    ran.write('there ' if os.environ['HOME'] == {str(self.home)!r} else 'here ')\n"
-            "print('Ran 1 tests')\n"
-            "sys.exit(1 if Path('bad').exists() else 0)")]
+        # The gate only records its location and checks the candidate's failure marker.
+        command = ["sh", "-c", (
+            'if [ "$HOME" = "$1" ]; then mac=there; else mac=here; fi; '
+            'printf "%s " "$mac" >> "$2" || exit 1; '
+            'echo "Ran 1 tests"; test ! -e bad'), "sh", str(self.home), str(self.ran)]
         self.settings = {"schemaVersion": 1, "name": "Example", "toolchains": declared,
                          "queue": {"followLandings": False},
                          "lanes": {"gate": {"parallel": ["part"]}, "part": {"command": command, "labels": ["tools"]}}}
